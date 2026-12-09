@@ -14,7 +14,10 @@ use crate::discover::{DiscoveryFallbackSignals, InitialConftestScan};
 fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'static str)> {
     let name = flag.split('=').next().unwrap_or(flag);
     match name {
-        // Unsupported pytest core features
+        // Unsupported pytest core features. Some flags below (`--ignore`, `--deselect`, `-l`,
+        // `--sw`, `--fixtures`, `--setup-show`) are native kyto flags: clap parses them, so they
+        // never reach this list from the CLI or `addopts`. They still arrive here from
+        // `PYTEST_ADDOPTS`, which kyto does not apply, so pytest must run them.
         "--doctest-modules"
         | "--doctest-glob"
         | "--doctest-continue-on-failure"
@@ -189,7 +192,7 @@ pub fn check_pre_discovery_fallback(
     // 4. Known unsupported pytest / plugin flags in CLI, addopts, or PYTEST_ADDOPTS
     for flag in &cli.extra_args {
         let name = flag.split('=').next().unwrap_or(flag);
-        if matches!(name, "--strict-markers" | "--strict-config" | "--strict") {
+        if matches!(name, "--strict-config" | "--strict") {
             return Some(FallbackReason::new(format!(
                 "CLI option '{flag}' requires pytest strict validation"
             )));
@@ -509,7 +512,13 @@ mod tests {
         ];
         assert!(check_pre_discovery_fallback(&cli, &cfg, &addopts_strict, &pctx, &scan).is_none());
 
-        for flag in ["--strict-markers", "--strict-config", "--strict"] {
+        // `--strict-markers` is native now; the other strict flags still fall back.
+        let cli_markers =
+            Cli::parse_from_with_extra_args(&["kyto".into(), "--strict-markers".into()]).unwrap();
+        assert!(cli_markers.strict_markers);
+        assert!(check_pre_discovery_fallback(&cli_markers, &cfg, &[], &pctx, &scan).is_none());
+
+        for flag in ["--strict-config", "--strict"] {
             let cli_strict =
                 Cli::parse_from_with_extra_args(&["kyto".to_string(), flag.to_string()]).unwrap();
             let reason = check_pre_discovery_fallback(&cli_strict, &cfg, &[], &pctx, &scan)

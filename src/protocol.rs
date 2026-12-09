@@ -101,6 +101,16 @@ pub enum HostCommand {
         fallback_auto: bool,
         #[serde(default)]
         suppressed_plugins: Vec<String>,
+        #[serde(default)]
+        deselect: Vec<String>,
+        #[serde(default)]
+        strict_markers: bool,
+        #[serde(default)]
+        showlocals: bool,
+        #[serde(default)]
+        setup_show: bool,
+        #[serde(default)]
+        stepwise_start: Option<String>,
     },
     CollectModule {
         rel_path: String,
@@ -113,6 +123,10 @@ pub enum HostCommand {
     /// Collect all modules in one session so `pytest_collection_modifyitems` and `--randomly`
     /// operate across the entire test suite.
     CollectSession {
+        modules: Vec<ModulePayload>,
+    },
+    /// `--fixtures`: import the modules and list every fixture they can see.
+    ShowFixtures {
         modules: Vec<ModulePayload>,
     },
     RunModule {
@@ -156,6 +170,23 @@ impl TestOutcome {
     pub fn is_failure(&self) -> bool {
         matches!(self, TestOutcome::Failed | TestOutcome::Error)
     }
+}
+
+/// One fixture for `--fixtures`, as pytest lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FixtureInfo {
+    pub name: String,
+    pub scope: String,
+    /// `path:line` of the fixture function, or empty for kyto built-ins.
+    pub location: String,
+    /// Python module that defines the fixture (heads each group of fixtures).
+    pub module: String,
+    /// Node id the fixture belongs to: "" for built-ins and the root conftest.
+    pub baseid: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub doc: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,6 +282,11 @@ pub enum WorkerEvent {
     SessionCollected {
         nodeids: Vec<String>,
         deselected: usize,
+        #[serde(default)]
+        errors: Vec<(String, String)>,
+    },
+    FixturesListed {
+        fixtures: Vec<FixtureInfo>,
         #[serde(default)]
         errors: Vec<(String, String)>,
     },

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
+import os
 import sys
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from kyto_worker.fixtures import _extract_fixture_def
 from kyto_worker.outcomes import _MODULE_LEVEL_SKIP_ERROR
 from kyto_worker.tracebacks import _format_traceback
 
@@ -117,6 +120,45 @@ class _RunnerCommandsMixin:
                 "errors": errors,
             }
         )
+
+    def handle_show_fixtures(self, cmd: Dict[str, Any]) -> None:
+        """`--fixtures`: import every module and report the fixtures it can see."""
+        errors: List[Tuple[str, str]] = []
+        found: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+
+        def add(fd: Any, baseid: str, builtin: bool = False) -> None:
+            info = _fixture_info(fd, baseid, builtin, self.config_obj, self.rootdir)
+            found.setdefault((info["name"], info["location"], baseid), info)
+
+        for fd in self.builtin_fixtures.values():
+            add(fd, "", builtin=True)
+        for m in cmd.get("modules", []):
+            rel_path = m["rel_path"]
+            try:
+                self._load_conftests(m.get("conftests", []))
+                mod = self._load_test_module(m["abs_path"], m.get("rewritten_source"))
+            except self.skipped_types:
+                continue
+            except BaseException as exc:
+                _, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                errors.append((rel_path, lr or f"{type(exc).__name__}: {exc}"))
+                continue
+            for aname, obj in list(vars(mod).items()):
+                fd = _extract_fixture_def(aname, obj, 100)
+                if fd is not None:
+                    add(fd, rel_path)
+                elif inspect.isclass(obj) and getattr(obj, "__module__", None) == mod.__name__:
+                    for cname, cobj in list(vars(obj).items()):
+                        raw = cobj.__func__ if isinstance(cobj, (staticmethod, classmethod)) else cobj
+                        cfd = _extract_fixture_def(cname, raw, 200)
+                        if cfd is not None:
+                            add(cfd, f"{rel_path}::{aname}")
+        for real, fds in self.conftest_fixtures_cache.items():
+            base = os.path.relpath(os.path.dirname(real), self.rootdir).replace("\\", "/")
+            for fd in fds:
+                add(fd, "" if base == "." else base)
+
+        self.send({"event": "fixtures_listed", "fixtures": list(found.values()), "errors": errors})
 
     def _execute_node_list(
         self,
@@ -509,3 +551,36 @@ class _RunnerCommandsMixin:
             self._active_loop.close()
         self.tmp_path_factory.cleanup()
         self.send({"event": "session_done", "errors": errors})
+
+
+def _fixture_info(fd: Any, baseid: str, builtin: bool, config: Any, rootdir: str) -> Dict[str, Any]:
+    """One `--fixtures` entry; the location is `path:line` of the first decorator, as pytest shows."""
+    func = fd.func
+    try:
+        func = inspect.unwrap(func)
+    except Exception:
+        pass
+    location = ""
+    if not builtin:
+        try:
+            path = inspect.getfile(func)
+            try:
+                path = os.path.relpath(path, rootdir)
+            except ValueError:
+                pass
+            location = f"{path.replace(os.sep, '/')}:{func.__code__.co_firstlineno}"
+        except Exception:
+            location = ""
+    try:
+        scope = fd.resolve_scope(config)
+    except Exception:
+        scope = "function"
+    return {
+        "name": fd.name,
+        "scope": scope,
+        "location": location,
+        "module": getattr(func, "__module__", None) or "",
+        "baseid": baseid,
+        "builtin": builtin,
+        "doc": inspect.getdoc(func) or "",
+    }

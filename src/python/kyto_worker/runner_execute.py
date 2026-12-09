@@ -386,6 +386,10 @@ class _RunnerExecuteMixin:
             # ---- PHASE 2: CALL (only if setup passed) ----
             if rep_setup.passed:
                 self._current_log_phase = "call"
+                if self.setup_show:
+                    used = sorted(getattr(node, "fixturenames", None) or [])
+                    used_txt = f" (fixtures used: {', '.join(used)})" if used else ""
+                    self._send_setup_show(f"{' ' * 8}{node.nodeid}{used_txt}")
                 if self.randomly_seed is not None and self.randomly_reset_seed:
                     _reseed_random(self.randomly_seed)
 

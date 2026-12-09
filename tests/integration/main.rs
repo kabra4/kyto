@@ -11,6 +11,7 @@ mod fixtures;
 mod import_modes;
 mod interop;
 mod ipc_signals;
+mod pytest_flags;
 mod regressions;
 mod reporting;
 mod runner;

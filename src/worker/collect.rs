@@ -16,7 +16,9 @@ use crate::protocol::{ConftestPayload, HostCommand, WorkerEvent};
 use super::config::WorkerRuntimeConfig;
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
 use super::process::{ReadEventResult, WorkerProcess};
-use super::results::{DynamicCollectionResult, ParsedCustomOptions, SessionCollectionResult};
+use super::results::{
+    DynamicCollectionResult, FixtureListing, ParsedCustomOptions, SessionCollectionResult,
+};
 use super::script::ensure_worker_script;
 
 /// Parse & disambiguate unknown CLI options against `conftest.py`'s `pytest_addoption(parser)`.
@@ -216,5 +218,39 @@ pub fn collect_session_modules(
         0
     };
     let _ = worker.shutdown_gracefully(exit_code, interrupted);
+    Ok(res)
+}
+
+/// `--fixtures`: import the modules in one worker and return every fixture they can see.
+pub fn list_fixtures(
+    cfg: &WorkerRuntimeConfig,
+    modules: &[SelectedModule],
+    cache: &CacheStore,
+    interrupted: &Arc<AtomicBool>,
+) -> Result<FixtureListing> {
+    let worker_script = ensure_worker_script()?;
+    let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
+    let payloads = prepare_module_payloads(modules, false, cache);
+    let mut worker =
+        WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
+    worker.send_cmd(&HostCommand::ShowFixtures { modules: payloads })?;
+    let res = match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {
+        ReadEventResult::Event(WorkerEvent::FixturesListed { fixtures, errors }) => {
+            FixtureListing { fixtures, errors }
+        }
+        ReadEventResult::Interrupted => {
+            worker.kill_and_wait();
+            return Ok(FixtureListing::default());
+        }
+        _ => FixtureListing {
+            fixtures: Vec::new(),
+            errors: vec![(
+                "session".into(),
+                "worker exited unexpectedly while listing fixtures".into(),
+            )],
+        },
+    };
+    let code = if res.errors.is_empty() { 0 } else { 2 };
+    let _ = worker.shutdown_gracefully(code, interrupted);
     Ok(res)
 }

@@ -2,9 +2,62 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import Any, Iterable, List, Optional
 
 from kyto_worker.shim_types import _ShimMark
+
+# Markers known without config: pytest's own and those of plugins kyto implements.
+# Keep in sync with `BUILTIN_MARKERS` in `src/run/mod.rs`.
+_BUILTIN_MARKERS = frozenset(
+    {
+        "filterwarnings",
+        "skip",
+        "skipif",
+        "xfail",
+        "parametrize",
+        "usefixtures",
+        "tryfirst",
+        "trylast",
+        "timeout",
+        "flaky",
+        "no_cover",
+    }
+)
+
+
+class Failed(Exception):
+    """`--strict-markers`: a test uses a marker missing from the `markers` config option.
+    Named like pytest's `Failed` so reports read the same."""
+
+    pytrace = False
+
+
+def _check_registered_marks(marks: Iterable[Any], config: Any) -> None:
+    """Raise like pytest does under `--strict-markers` when a mark is not registered."""
+    registered = None
+    for m in marks:
+        name = getattr(m, "name", None)
+        if not name or name in _BUILTIN_MARKERS:
+            continue
+        if registered is None:
+            registered = _registered_marker_names(config)
+        if name not in registered:
+            raise Failed(f"{name!r} not found in `markers` configuration option")
+
+
+def _registered_marker_names(config: Any) -> set:
+    try:
+        lines = config.getini("markers") if config is not None else []
+    except Exception:
+        lines = []
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    names = set()
+    for line in lines or []:
+        name = str(line).split(":", 1)[0].split("(", 1)[0].strip()
+        if name:
+            names.add(name)
+    return names
 
 
 def _normalize_mark(m: Any) -> Optional[Any]:

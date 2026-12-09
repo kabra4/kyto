@@ -12,7 +12,9 @@ mod results;
 mod script;
 mod session;
 
-pub use collect::{collect_dynamic_modules, collect_session_modules, parse_custom_options};
+pub use collect::{
+    collect_dynamic_modules, collect_session_modules, list_fixtures, parse_custom_options,
+};
 pub use config::{WorkerRuntimeConfig, build_worker_runtime_config};
 pub use errors::{WorkerFallbackRequired, WorkerInitError};
 pub use pool::run_test_modules;
@@ -20,5 +22,6 @@ pub use python::{
     PythonSource, ResolvedPython, find_in_path, resolve_python, resolve_python_executable,
 };
 pub use results::{
-    DynamicCollectionResult, ParsedCustomOptions, RunOutcome, SessionCollectionResult,
+    DynamicCollectionResult, FixtureListing, ParsedCustomOptions, RunOutcome,
+    SessionCollectionResult,
 };

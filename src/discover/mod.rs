@@ -28,7 +28,7 @@ pub use model::{
     InitialConftestScan, SUPPORTED_PYTEST_HOOKS, SelectedModule,
 };
 pub use parse::parse_file_discovery;
-pub use walk::{find_ancestor_conftests, make_rel_path};
+pub use walk::{IgnoreRules, find_ancestor_conftests, make_rel_path};
 
 use select::matches_node_selector;
 use walk::walk_test_files_and_conftests;
@@ -39,6 +39,7 @@ pub fn discover_tests(
     k_expr: Option<&FilterExpr>,
     m_expr: Option<&FilterExpr>,
     lastfailed_only: Option<&[String]>,
+    ignore_rules: &IgnoreRules,
     cache: &mut CacheStore,
 ) -> Result<DiscoverySummary> {
     let file_globs = config.build_file_globset()?;
@@ -88,7 +89,7 @@ pub fn discover_tests(
                 .push(spec.node_suffix.clone());
         } else if canon.is_dir() {
             let (found_tests, found_conftests) =
-                walk_test_files_and_conftests(&canon, &file_globs, &norecurse_globs)?;
+                walk_test_files_and_conftests(&canon, &file_globs, &norecurse_globs, ignore_rules)?;
             for found in found_tests {
                 file_selectors.entry(found).or_default().push(None);
             }

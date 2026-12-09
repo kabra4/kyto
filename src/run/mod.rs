@@ -3,9 +3,11 @@
 mod addopts;
 mod collect_only;
 mod delegate;
+mod fixtures;
 mod interrupt;
 mod seed;
 mod select;
+mod stepwise;
 
 pub use interrupt::install_interrupt_handler;
 
@@ -21,13 +23,14 @@ use addopts::apply_addopts;
 use collect_only::run_collect_only;
 use delegate::fall_back;
 use seed::resolve_randomly_seed;
-use select::static_nodeid_selected;
+use fixtures::run_show_fixtures;
+use select::{apply_static_deselect, static_nodeid_selected};
 
 use crate::cache::{CacheStore, hash_bytes};
 use crate::cli::{Cli, FallbackMode, TargetSpec};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
-use crate::discover::{discover_tests, find_initial_conftests_for_addoption};
+use crate::discover::{IgnoreRules, discover_tests, find_initial_conftests_for_addoption};
 use crate::expr::FilterExpr;
 use crate::fallback::{
     FallbackReason, PluginContext, PluginScanResult, check_initial_conftests_fallback,
@@ -70,6 +73,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     } else {
         Vec::new()
     };
+
+    cli.strict_markers |= config_strict_markers(&config);
 
     if let Some(ref cov_cfg) = cli.cov_config {
         config.load_coveragerc_fallback(Some(cov_cfg))?;
@@ -240,6 +245,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None => None,
     };
 
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let ignore_rules = match IgnoreRules::new(&cwd, &cli.ignore, &cli.ignore_glob) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("kyto: invalid --ignore-glob pattern: {err}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    };
+
     // Fingerprint discovery-relevant config fields so config changes invalidate discovery cache.
     let cfg_fp = hash_bytes(
         format!(
@@ -280,6 +294,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         k_expr.as_ref(),
         m_expr.as_ref(),
         lf_filter,
+        &ignore_rules,
         &mut cache,
     ) {
         Ok(d) => d,
@@ -290,6 +305,21 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
     let discovery_dur = disc_start.elapsed();
     let _ = cache.save_discovery();
+    apply_static_deselect(&mut discovery, &cli.deselect);
+    if cli.strict_markers {
+        // Only the worker knows markers registered in `pytest_configure`, so modules with an
+        // unregistered static marker must be imported, even for `--collect-only`.
+        let registered = registered_markers(&config);
+        for m in &mut discovery.modules {
+            if m.items
+                .iter()
+                .flat_map(|it| &it.markers)
+                .any(|mk| !registered.contains(mk.as_str()))
+            {
+                m.needs_runtime_collection = true;
+            }
+        }
+    }
 
     // Debug helper: --show-rewrite prints Rust-rewritten Python for discovered files.
     if cli.show_rewrite && !cli.doctor {
@@ -336,7 +366,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 tests += item
                     .static_nodeids()
                     .iter()
-                    .filter(|nid| static_nodeid_selected(m, item, nid, k_expr.as_ref()))
+                    .filter(|nid| {
+                        static_nodeid_selected(m, item, nid, k_expr.as_ref(), &cli.deselect)
+                    })
                     .count();
             }
         }
@@ -350,6 +382,27 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     let fallback_auto = fallback_mode == FallbackMode::Auto;
     let suppressed_plugins = pctx.suppressed_list();
+
+    if cli.fixtures {
+        return run_show_fixtures(
+            &cli,
+            &config,
+            resolved_py.as_ref(),
+            plugin_scan.pytest_detected,
+            fallback_auto,
+            &suppressed_plugins,
+            &discovery,
+            &cache,
+            &interrupted,
+            &in_pdb,
+        );
+    }
+
+    let stepwise_plan = if cli.stepwise_enabled() {
+        Some(stepwise::prepare(&cli, &cache, &mut discovery))
+    } else {
+        None
+    };
 
     // --collect-only mode
     if cli.collect_only {
@@ -460,7 +513,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
     };
 
-    let runtime_cfg = build_worker_runtime_config(
+    let mut runtime_cfg = build_worker_runtime_config(
         &cli,
         &config,
         python_exe,
@@ -481,6 +534,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         fallback_auto,
         suppressed_plugins.clone(),
     )?;
+    runtime_cfg.stepwise_start = stepwise_plan.as_ref().and_then(|p| p.start.clone());
 
     let effective_workers = runtime_cfg.workers.min(discovery.modules.len()).max(1);
     let report_flags = ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
@@ -511,6 +565,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 discovery_dur,
                 randomly_seed,
             );
+            if let Some(plan) = stepwise_plan.as_ref().filter(|_| cli.quiet == 0) {
+                println!("stepwise: {}", plan.status);
+            }
         },
         |rec| {
             reporter.on_test_result(rec);
@@ -607,6 +664,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         let _ = cache.save_lastfailed(&updated_failed);
     }
 
+    if let Some(plan) = stepwise_plan.as_ref().filter(|_| !cli.no_cache) {
+        stepwise::save(&cli, &cache, plan, &run_outcome.results);
+    }
+
     // Write JUnit XML if requested
     if let Some(ref xml_path) = cli.junitxml {
         write_junit_xml(xml_path, &run_outcome.results, total_elapsed)?;
@@ -633,3 +694,47 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Ok(exit_code::OK)
     }
 }
+
+/// `strict_markers` from config; unset falls back to `strict`, as in pytest.
+fn config_strict_markers(config: &KytoConfig) -> bool {
+    let get = |key: &str| {
+        config.ini_values.get(key).and_then(|v| match v {
+            serde_json::Value::Bool(b) => Some(*b),
+            serde_json::Value::String(s) => Some(matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )),
+            _ => None,
+        })
+    };
+    get("strict_markers").or_else(|| get("strict")).unwrap_or(false)
+}
+
+/// Marker names known without importing anything: config `markers` plus pytest's own and
+/// those of plugins kyto implements.
+fn registered_markers(config: &KytoConfig) -> HashSet<&str> {
+    let mut set: HashSet<&str> = BUILTIN_MARKERS.iter().copied().collect();
+    for line in &config.markers {
+        let name = line.split(':').next().unwrap_or(line);
+        let name = name.split('(').next().unwrap_or(name).trim();
+        if !name.is_empty() {
+            set.insert(name);
+        }
+    }
+    set
+}
+
+/// Keep in sync with `_BUILTIN_MARKERS` in the worker's `marks.py`.
+const BUILTIN_MARKERS: &[&str] = &[
+    "filterwarnings",
+    "skip",
+    "skipif",
+    "xfail",
+    "parametrize",
+    "usefixtures",
+    "tryfirst",
+    "trylast",
+    "timeout",
+    "flaky",
+    "no_cover",
+];
