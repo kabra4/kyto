@@ -7,9 +7,25 @@ fn kyto_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_kyto"))
 }
 
-/// Temp dir under the long-name temp path. On Windows CI `%TEMP%` is an 8.3 short path
-/// (`C:\Users\RUNNER~1\...`) that pytest can't match against its collected `Dir` nodes.
-fn temp_dir() -> TempDir {
+/// Test temp dir. Two Windows CI quirks:
+/// - `%TEMP%` is an 8.3 short path (`C:\Users\RUNNER~1\...`) that pytest can't match
+///   against its collected `Dir` nodes, so use the canonical long path.
+/// - pytest lists the target's parent dir while collecting; a shared `%TEMP%` has entries
+///   that parallel tests delete mid-scan (`FileNotFoundError`). So each dir gets its own
+///   private parent.
+struct TestDir {
+    // Fields drop in order: the dir goes before its parent.
+    dir: TempDir,
+    _parent: TempDir,
+}
+
+impl TestDir {
+    fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
+fn temp_dir() -> TestDir {
     let base = std::env::temp_dir();
     let base = fs::canonicalize(&base).unwrap_or(base);
     #[cfg(windows)]
@@ -17,7 +33,15 @@ fn temp_dir() -> TempDir {
         Some(stripped) => PathBuf::from(stripped),
         None => base,
     };
-    TempDir::new_in(base).unwrap()
+    let parent = tempfile::Builder::new()
+        .prefix("kyto-it-")
+        .tempdir_in(base)
+        .unwrap();
+    let dir = TempDir::new_in(parent.path()).unwrap();
+    TestDir {
+        dir,
+        _parent: parent,
+    }
 }
 
 fn fixture_suite_dir() -> PathBuf {
