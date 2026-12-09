@@ -1,0 +1,21 @@
+ci/Dockerfile
+  s_d5c0e5f0e1032a::t_c4f24c6c593a93 1-10
+ci/local.sh
+  s_d5c0e5f0e1032a::t_94de822669f53d 1-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e936a00d428282925865259d34fd037da6dd37dc",
+  "prompts": {},
+  "sessions": {
+    "s_d5c0e5f0e1032a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc632a76-0dec-4b10-a35d-4e5409a9778b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
