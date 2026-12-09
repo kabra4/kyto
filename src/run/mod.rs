@@ -100,6 +100,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         }
     };
 
+    if cli.verify && !cli.doctor {
+        return crate::verify::run(&cli, resolved_py.as_ref(), fallback_mode);
+    }
+
     // `kyto doctor` runs every check, even when `--fallback=never|always` would skip them.
     let check_fallback = fallback_mode == FallbackMode::Auto || cli.doctor;
 
