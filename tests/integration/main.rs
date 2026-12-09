@@ -1,0 +1,17 @@
+//! Integration tests: run the kyto binary against Python test projects.
+
+mod assertions;
+mod builtin_plugins;
+mod common;
+mod conftest_hooks;
+mod coverage;
+mod doctor;
+mod fallback;
+mod fixtures;
+mod import_modes;
+mod interop;
+mod ipc_signals;
+mod regressions;
+mod reporting;
+mod runner;
+mod warnings;
