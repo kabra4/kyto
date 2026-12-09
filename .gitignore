@@ -1,0 +1,8 @@
+/target/
+/dist/
+.amerim_cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+.venv/
+*.whl

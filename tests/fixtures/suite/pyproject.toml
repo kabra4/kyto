@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["."]
+markers = [
+    "slow: slow test",
+    "unit: unit test",
+    "db: database test",
+]
