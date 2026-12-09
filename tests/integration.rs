@@ -3544,6 +3544,125 @@ def test_never_collected():
     }
 }
 
+#[test]
+fn conftest_package_does_not_shadow_top_level_app_and_platformdirs_is_dormant() {
+    // 1. Package `tests/__init__.py` + `tests/conftest.py` with `tests/loads/` must NOT insert
+    //    `tests/` onto `sys.path` and shadow top-level `loads/`.
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("pytest.ini"), "[pytest]\n").unwrap();
+    fs::create_dir_all(tmp.path().join("loads")).unwrap();
+    fs::write(tmp.path().join("loads/__init__.py"), "").unwrap();
+    fs::write(tmp.path().join("loads/service.py"), "ANSWER = 42\n").unwrap();
+
+    fs::create_dir_all(tmp.path().join("tests/loads")).unwrap();
+    fs::write(tmp.path().join("tests/__init__.py"), "").unwrap();
+    fs::write(tmp.path().join("tests/loads/__init__.py"), "").unwrap();
+    fs::write(
+        tmp.path().join("tests/conftest.py"),
+        r#"import os
+import sys
+import pytest
+from loads.service import ANSWER
+
+assert ANSWER == 42
+_tests_dir = os.path.realpath(os.path.dirname(__file__))
+assert all(os.path.realpath(p) != _tests_dir for p in sys.path if p), (
+    f"tests package dir leaked onto sys.path: {sys.path}"
+)
+
+@pytest.fixture
+def service_answer():
+    return ANSWER
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("tests/loads/test_no_shadow.py"),
+        r#"from loads.service import ANSWER
+
+def test_imports_top_level_package(service_answer):
+    assert ANSWER == 42
+    assert service_answer == 42
+"#,
+    )
+    .unwrap();
+
+    for mode in ["prepend", "append"] {
+        let out = Command::new(kyto_bin())
+            .args(["--no-fallback", "--color=no", &format!("--import-mode={mode}"), "tests/loads/test_no_shadow.py"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "import-mode={mode} failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        );
+    }
+
+    // Non-package `tests_nopkg/conftest.py` (no `__init__.py`) still puts its dir on `sys.path`
+    // because `pkg_root == parent_dir`.
+    let tmp_nopkg = TempDir::new().unwrap();
+    fs::create_dir_all(tmp_nopkg.path().join("tests_nopkg")).unwrap();
+    fs::write(tmp_nopkg.path().join("tests_nopkg/helper.py"), "VALUE = 7\n").unwrap();
+    fs::write(
+        tmp_nopkg.path().join("tests_nopkg/conftest.py"),
+        "import helper\nassert helper.VALUE == 7\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp_nopkg.path().join("tests_nopkg/test_sibling.py"),
+        "import helper\ndef test_helper():\n    assert helper.VALUE == 7\n",
+    )
+    .unwrap();
+    let out_nopkg = Command::new(kyto_bin())
+        .args(["--no-fallback", "--color=no", "tests_nopkg/test_sibling.py"])
+        .current_dir(tmp_nopkg.path())
+        .output()
+        .unwrap();
+    let stdout_nopkg = String::from_utf8_lossy(&out_nopkg.stdout);
+    let stderr_nopkg = String::from_utf8_lossy(&out_nopkg.stderr);
+    assert!(
+        out_nopkg.status.success() && stdout_nopkg.contains("1 passed"),
+        "non-package conftest sibling import failed:\nSTDOUT:\n{stdout_nopkg}\nSTDERR:\n{stderr_nopkg}"
+    );
+
+    // 2. Installed `platformdirs` pytest11 entry point on PYTHONPATH must stay dormant in both
+    //    Rust pre-discovery and Python worker runtime plugin scanning when unused.
+    let fake_site = TempDir::new().unwrap();
+    let dist_info = fake_site.path().join("platformdirs-4.4.0.dist-info");
+    fs::create_dir_all(&dist_info).unwrap();
+    fs::write(
+        dist_info.join("entry_points.txt"),
+        "[pytest11]\nplatformdirs = platformdirs.pytest_plugin\n",
+    )
+    .unwrap();
+    let tmp_pd = TempDir::new().unwrap();
+    fs::write(
+        tmp_pd.path().join("test_pd_unused.py"),
+        "def test_runs_natively():\n    assert 1 + 1 == 2\n",
+    )
+    .unwrap();
+
+    let out_pd = Command::new(kyto_bin())
+        .args(["--fallback=auto", "--color=no", "test_pd_unused.py"])
+        .env("PYTHONPATH", fake_site.path())
+        .current_dir(tmp_pd.path())
+        .output()
+        .unwrap();
+    let stdout_pd = String::from_utf8_lossy(&out_pd.stdout);
+    let stderr_pd = String::from_utf8_lossy(&out_pd.stderr);
+    assert!(
+        out_pd.status.success()
+            && stdout_pd.contains("kyto test session")
+            && stdout_pd.contains("1 passed")
+            && !stderr_pd.contains("falling back to pytest"),
+        "expected native kyto run with unused platformdirs plugin:\nSTDOUT:\n{stdout_pd}\nSTDERR:\n{stderr_pd}"
+    );
+}
+
+
 
 
 

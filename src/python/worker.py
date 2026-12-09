@@ -822,6 +822,7 @@ _KYTO_DORMANT_PLUGINS = frozenset({
     "inline-snapshot",
     "benchmark", "pytest-benchmark",
     "playwright", "pytest-playwright",
+    "platformdirs",
 })
 
 
@@ -4969,7 +4970,6 @@ class _WorkerRunner:
             if real in self.conftest_cache:
                 mods.append(self.conftest_cache[real])
                 continue
-            parent_dir = os.path.dirname(real)
             anchor: Optional[pathlib.Path] = None
             if self.import_mode == "importlib":
                 mod_name, anchor = self._compute_importlib_module_name(abs_p)
@@ -4983,13 +4983,9 @@ class _WorkerRunner:
                 if self.import_mode == "prepend":
                     if pkg_root not in sys.path:
                         sys.path.insert(0, pkg_root)
-                    if parent_dir not in sys.path:
-                        sys.path.insert(0, parent_dir)
                 elif self.import_mode == "append":
                     if pkg_root not in sys.path:
                         sys.path.append(pkg_root)
-                    if parent_dir not in sys.path:
-                        sys.path.append(parent_dir)
                 existing = sys.modules.get(cand_name)
                 if existing is None or os.path.realpath(getattr(existing, "__file__", "") or "") == real:
                     mod_name = cand_name
