@@ -1096,6 +1096,13 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
 }
 
 /// Check config INI/TOML keys that unambiguously require a third-party pytest plugin.
+///
+/// Pytest 9 native `[tool.pytest]` keys such as `minversion`, `strict_xfail` (natively supported
+/// via `config.xfail_strict`), `strict_markers`, `strict_config`, `strict`, and the nested
+/// `"ini_options"` subtable are intentionally excluded: config-level strict options follow the
+/// same policy as `addopts` `--strict-markers` / `--strict-config` / `--strict` (no forced
+/// fallback on boilerplate project configs; explicit CLI `--strict-*` flags still trigger
+/// fallback in `check_pre_discovery_fallback`).
 fn check_unsupported_config_options(
     config: &KytoConfig,
     pctx: &PluginContext,
@@ -1877,5 +1884,77 @@ foo = bar:baz
         let reason = check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan)
             .expect("should trigger fallback when @pytest.mark.anyio is used");
         assert!(reason.detail.contains("anyio"), "reason: {reason}");
+    }
+
+    #[test]
+    fn pytest9_native_config_keys_do_not_trigger_false_fallback() {
+        let cli = Cli::parse_from_with_extra_args(&["kyto".to_string()]).unwrap();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult::default();
+
+        // Pytest 9 native `[tool.pytest]` keys (minversion, strict_xfail, strict_markers,
+        // strict_config, strict, and defensive `"ini_options"`) must not trigger fallback.
+        let mut cfg = KytoConfig::default();
+        cfg.ini_values
+            .insert("minversion".into(), serde_json::json!("9.0"));
+        cfg.ini_values
+            .insert("strict_xfail".into(), serde_json::json!(true));
+        cfg.ini_values
+            .insert("strict_markers".into(), serde_json::json!(true));
+        cfg.ini_values
+            .insert("strict_config".into(), serde_json::json!(true));
+        cfg.ini_values
+            .insert("strict".into(), serde_json::json!(true));
+        cfg.ini_values
+            .insert("ini_options".into(), serde_json::json!({}));
+        assert!(
+            check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none(),
+            "pytest 9 native keys should not trigger pre-discovery fallback"
+        );
+
+        // False values for strict_markers / strict_config also must not trigger fallback.
+        let mut cfg_false = KytoConfig::default();
+        cfg_false
+            .ini_values
+            .insert("strict_markers".into(), serde_json::json!(false));
+        cfg_false
+            .ini_values
+            .insert("strict_config".into(), serde_json::json!(false));
+        assert!(check_pre_discovery_fallback(&cli, &cfg_false, &[], &pctx, &scan).is_none());
+
+        // Consistent with config-level `addopts` `--strict-markers` / `--strict-config` (no fallback)
+        // vs explicit CLI `--strict-markers` / `--strict-config` / `--strict` (triggers fallback).
+        let addopts_strict = vec![
+            "--strict-markers".to_string(),
+            "--strict-config".to_string(),
+            "--strict".to_string(),
+        ];
+        assert!(check_pre_discovery_fallback(&cli, &cfg, &addopts_strict, &pctx, &scan).is_none());
+
+        for flag in ["--strict-markers", "--strict-config", "--strict"] {
+            let cli_strict =
+                Cli::parse_from_with_extra_args(&["kyto".to_string(), flag.to_string()]).unwrap();
+            let reason = check_pre_discovery_fallback(&cli_strict, &cfg, &[], &pctx, &scan)
+                .expect("explicit CLI strict flag should trigger fallback");
+            assert!(
+                reason.detail.contains(flag),
+                "expected fallback reason to mention {flag}, got: {reason}"
+            );
+        }
+
+        // Third-party plugin options in pytest 9 native config still trigger fallback.
+        let mut cfg_asyncio = KytoConfig::default();
+        cfg_asyncio
+            .ini_values
+            .insert("minversion".into(), serde_json::json!("9.0"));
+        cfg_asyncio
+            .ini_values
+            .insert("strict_xfail".into(), serde_json::json!(true));
+        cfg_asyncio
+            .ini_values
+            .insert("asyncio_mode".into(), serde_json::json!("auto"));
+        let reason = check_pre_discovery_fallback(&cli, &cfg_asyncio, &[], &pctx, &scan)
+            .expect("asyncio_mode should still trigger fallback");
+        assert!(reason.detail.contains("asyncio_mode"), "reason: {reason}");
     }
 }

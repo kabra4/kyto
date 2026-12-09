@@ -754,8 +754,18 @@ class _KytoOutcome(BaseException):
         self.msg = msg
 
 
+_MODULE_LEVEL_SKIP_ERROR = (
+    "Using pytest.skip outside of a test will skip the entire module. "
+    "If that's your intention, pass allow_module_level=True. "
+    "If you want to skip a specific test or an entire class, "
+    "use the @pytest.mark.skip or @pytest.mark.skipif decorators."
+)
+
+
 class _KytoSkipped(_KytoOutcome):
-    pass
+    def __init__(self, msg: str = "", allow_module_level: bool = False) -> None:
+        super().__init__(msg)
+        self.allow_module_level = bool(allow_module_level)
 
 
 class _KytoFailed(_KytoOutcome):
@@ -1305,7 +1315,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
         return _ShimApprox(expected, rel=rel, abs=abs, nan_ok=nan_ok)
 
     def skip(reason: str = "", allow_module_level: bool = False) -> None:
-        raise _KytoSkipped(reason)
+        raise _KytoSkipped(reason, allow_module_level=allow_module_level)
 
     def fail(reason: str = "", pytrace: bool = True) -> None:
         raise _KytoFailed(reason)
@@ -1320,7 +1330,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
         try:
             return importlib.import_module(modname)
         except ImportError:
-            raise _KytoSkipped(reason or f"could not import {modname!r}")
+            raise _KytoSkipped(reason or f"could not import {modname!r}", allow_module_level=True)
 
     def hookimpl(
         function: Optional[Callable[..., Any]] = None,
@@ -3753,7 +3763,7 @@ def _rewrite_python_ast_asserts(source: str, filename: str) -> types.CodeType:
     tree = ast.parse(source, filename=filename)
     tree = _PythonAssertRewriter().visit(tree)
     ast.fix_missing_locations(tree)
-    return compile(tree, filename, "exec")
+    return compile(tree, filename, "exec", dont_inherit=True)
 
 
 class _RewrittenLoader(importlib.abc.SourceLoader):
@@ -3770,7 +3780,7 @@ class _RewrittenLoader(importlib.abc.SourceLoader):
 
     def exec_module(self, module: types.ModuleType) -> None:
         module.__dict__["__kyto_rt__"] = __kyto_rt__
-        code = compile(self.source, self.path, "exec")
+        code = compile(self.source, self.path, "exec", dont_inherit=True)
         exec(code, module.__dict__)
 
 
@@ -4836,13 +4846,25 @@ class _WorkerRunner:
                 )
                 pkg_mod.__dict__["__kyto_rt__"] = __kyto_rt__
                 sys.modules[cur_mod_name] = pkg_mod
+                gp = None
+                attr = ""
                 if "." in cur_mod_name:
                     gp_name, attr = cur_mod_name.rsplit(".", 1)
                     gp = sys.modules.get(gp_name)
                     if gp is not None:
                         setattr(gp, attr, pkg_mod)
                 src = init_py.read_text(encoding="utf-8")
-                exec(compile(src, str(init_py), "exec"), pkg_mod.__dict__)
+                try:
+                    exec(compile(src, str(init_py), "exec", dont_inherit=True), pkg_mod.__dict__)
+                except BaseException:
+                    if sys.modules.get(cur_mod_name) is pkg_mod:
+                        sys.modules.pop(cur_mod_name, None)
+                    if gp is not None and getattr(gp, attr, None) is pkg_mod:
+                        try:
+                            delattr(gp, attr)
+                        except Exception:
+                            pass
+                    raise
             else:
                 # PEP 420 namespace package (no `__init__.py`)
                 ns_mod = types.ModuleType(cur_mod_name)
@@ -4904,6 +4926,8 @@ class _WorkerRunner:
         mod.__dict__["__kyto_rt__"] = __kyto_rt__
         sys.modules[mod_name] = mod
 
+        parent_mod = None
+        attr_name = ""
         if "." in mod_name:
             parent_name, attr_name = mod_name.rsplit(".", 1)
             parent_mod = sys.modules.get(parent_name)
@@ -4913,18 +4937,28 @@ class _WorkerRunner:
                 except Exception:
                     pass
 
-        code = compile(src, abs_path, "exec")
-        if self.capture and self._active_capsys is None:
-            imp_cap = _CapSys()
-            imp_cap.start()
-            self._active_capsys = imp_cap
-            try:
+        try:
+            code = compile(src, abs_path, "exec", dont_inherit=True)
+            if self.capture and self._active_capsys is None:
+                imp_cap = _CapSys()
+                imp_cap.start()
+                self._active_capsys = imp_cap
+                try:
+                    exec(code, mod.__dict__)
+                finally:
+                    imp_cap.stop()
+                    self._active_capsys = None
+            else:
                 exec(code, mod.__dict__)
-            finally:
-                imp_cap.stop()
-                self._active_capsys = None
-        else:
-            exec(code, mod.__dict__)
+        except BaseException:
+            if sys.modules.get(mod_name) is mod:
+                sys.modules.pop(mod_name, None)
+            if parent_mod is not None and getattr(parent_mod, attr_name, None) is mod:
+                try:
+                    delattr(parent_mod, attr_name)
+                except Exception:
+                    pass
+            raise
         return mod
 
     def _load_conftests(self, conftest_payloads: List[Dict[str, Any]]) -> List[types.ModuleType]:
@@ -6635,6 +6669,10 @@ class _WorkerRunner:
 
     # ---- Command Handlers ----
 
+    @staticmethod
+    def _is_module_level_skip_allowed(exc: BaseException) -> bool:
+        return getattr(exc, "allow_module_level", True) is not False
+
     def handle_collect_module(self, cmd: Dict[str, Any]) -> None:
         rel_path = cmd["rel_path"]
         try:
@@ -6656,6 +6694,27 @@ class _WorkerRunner:
                     "error": None,
                 }
             )
+        except self.skipped_types as exc:
+            if not self._is_module_level_skip_allowed(exc):
+                self.send(
+                    {
+                        "event": "collected",
+                        "rel_path": rel_path,
+                        "nodeids": [],
+                        "deselected": 0,
+                        "error": _MODULE_LEVEL_SKIP_ERROR,
+                    }
+                )
+            else:
+                self.send(
+                    {
+                        "event": "collected",
+                        "rel_path": rel_path,
+                        "nodeids": [],
+                        "deselected": 0,
+                        "error": None,
+                    }
+                )
         except BaseException as exc:
             _, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
             self.send(
@@ -6688,8 +6747,9 @@ class _WorkerRunner:
                 )
                 all_nodes.extend(nodes)
                 total_deselected += desel
-            except self.skipped_types:
-                pass
+            except self.skipped_types as exc:
+                if not self._is_module_level_skip_allowed(exc):
+                    errors.append((rel_path, _MODULE_LEVEL_SKIP_ERROR))
             except BaseException as exc:
                 _, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
                 errors.append((rel_path, lr or f"{type(exc).__name__}: {exc}"))
@@ -6776,6 +6836,30 @@ class _WorkerRunner:
                 apply_hooks=True,
             )
         except self.skipped_types as exc:
+            if not self._is_module_level_skip_allowed(exc):
+                err_msg = _MODULE_LEVEL_SKIP_ERROR
+                self.send(
+                    {
+                        "event": "test_result",
+                        "nodeid": rel_path,
+                        "outcome": "error",
+                        "duration_ms": 0.0,
+                        "setup_duration_ms": 0.0,
+                        "teardown_duration_ms": 0.0,
+                        "phase": "collect",
+                        "message": err_msg,
+                        "longrepr": err_msg,
+                        "stdout": "",
+                        "stderr": "",
+                        "reruns": 0,
+                        "reason": None,
+                        "is_subtest": False,
+                        "subtest_context": None,
+                        "subtest_passed_count": 0,
+                    }
+                )
+                self.send({"event": "module_done", "rel_path": rel_path, "deselected": 0, "error": err_msg})
+                return
             reason = getattr(exc, "msg", None) or str(exc) or "module skipped"
             self.send(
                 {
@@ -6853,6 +6937,30 @@ class _WorkerRunner:
                 all_nodes.extend(nodes)
                 total_deselected += desel
             except self.skipped_types as exc:
+                if not self._is_module_level_skip_allowed(exc):
+                    err_msg = _MODULE_LEVEL_SKIP_ERROR
+                    if rel_path not in skip_set:
+                        self.send(
+                            {
+                                "event": "test_result",
+                                "nodeid": rel_path,
+                                "outcome": "error",
+                                "duration_ms": 0.0,
+                                "setup_duration_ms": 0.0,
+                                "teardown_duration_ms": 0.0,
+                                "phase": "collect",
+                                "message": err_msg,
+                                "longrepr": err_msg,
+                                "stdout": "",
+                                "stderr": "",
+                                "reruns": 0,
+                                "reason": None,
+                                "is_subtest": False,
+                                "subtest_context": None,
+                                "subtest_passed_count": 0,
+                            }
+                        )
+                    continue
                 reason = getattr(exc, "msg", None) or str(exc) or "module skipped"
                 if rel_path not in skip_set:
                     self.send(

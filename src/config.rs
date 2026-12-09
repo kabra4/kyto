@@ -228,22 +228,47 @@ impl KytoConfig {
         let doc: toml::Value = toml::from_str(content)
             .with_context(|| format!("failed to parse TOML config {}", path.display()))?;
 
-        // Support top-level keys in standalone `kyto.toml` (as well as `[tool.kyto]`).
         let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+
+        // Support top-level keys in standalone `kyto.toml` (as well as `[tool.kyto]`).
         if fname == "kyto.toml" {
             if let Some(root_tbl) = doc.as_table() {
                 self.apply_toml_table(root_tbl);
             }
         }
 
-        // First apply [tool.pytest.ini_options], then [tool.kyto] (if present) as override.
-        if let Some(tbl) = doc
+        // Support `[pytest]` table in standalone `pytest.toml` / `.pytest.toml`
+        // (and any non-`pyproject.toml` TOML config file passed explicitly via `-c`).
+        if fname != "pyproject.toml" && fname != "kyto.toml" {
+            if let Some(tbl) = doc.get("pytest").and_then(|p| p.as_table()) {
+                self.apply_toml_table(tbl);
+            }
+        }
+
+        // In `pyproject.toml` (or custom TOML files with `[tool.*]` tables):
+        // 1. Apply legacy `[tool.pytest.ini_options]`.
+        // 2. Apply pytest 9 native `[tool.pytest]` keys (excluding the `"ini_options"` subtable
+        //    so it never leaks into `self.ini_values`, and so native `[tool.pytest]` takes
+        //    precedence over `[tool.pytest.ini_options]` if both are present).
+        // 3. Apply `[tool.pytest_env]`.
+        // 4. Apply `[tool.kyto]` as override.
+        if let Some(pytest_tbl) = doc
             .get("tool")
             .and_then(|t| t.get("pytest"))
-            .and_then(|p| p.get("ini_options"))
-            .and_then(|o| o.as_table())
+            .and_then(|p| p.as_table())
         {
-            self.apply_toml_table(tbl);
+            if let Some(ini_opts) = pytest_tbl.get("ini_options").and_then(|o| o.as_table()) {
+                self.apply_toml_table(ini_opts);
+            }
+            let mut native_opts = toml::map::Map::new();
+            for (k, v) in pytest_tbl {
+                if k.as_str() != "ini_options" {
+                    native_opts.insert(k.clone(), v.clone());
+                }
+            }
+            if !native_opts.is_empty() {
+                self.apply_toml_table(&native_opts);
+            }
         }
         if let Some(tbl) = doc
             .get("tool")
@@ -292,10 +317,19 @@ impl KytoConfig {
         if let Some(v) = toml_string_list(tbl.get("markers")) {
             self.markers = v;
         }
-        if let Some(b) = tbl.get("xfail_strict").and_then(|v| v.as_bool()) {
+        if let Some(b) = toml_bool(tbl.get("xfail_strict")) {
             self.xfail_strict = b;
         }
-        if let Some(b) = tbl.get("randomly").and_then(|v| v.as_bool()) {
+        if let Some(b) = toml_bool(tbl.get("strict_xfail")) {
+            self.xfail_strict = b;
+        }
+        if toml_bool(tbl.get("strict")) == Some(true)
+            && !self.ini_values.contains_key("xfail_strict")
+            && !self.ini_values.contains_key("strict_xfail")
+        {
+            self.xfail_strict = true;
+        }
+        if let Some(b) = toml_bool(tbl.get("randomly")) {
             self.randomly = b;
         }
         if let Some(v) = tbl.get("randomly_seed") {
@@ -307,7 +341,12 @@ impl KytoConfig {
         }
         if let Some(t) = tbl
             .get("timeout")
-            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+            .and_then(|v| {
+                v.as_float()
+                    .or_else(|| v.as_integer().map(|i| i as f64))
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            })
+            .filter(|t| t.is_finite() && *t >= 0.0)
         {
             self.timeout = Some(t);
         }
@@ -339,7 +378,7 @@ impl KytoConfig {
         if let Some(s) = tbl.get("import_mode").and_then(|v| v.as_str()) {
             self.import_mode = Some(s.trim().to_string());
         }
-        if let Some(b) = tbl.get("log_cli").and_then(|v| v.as_bool()) {
+        if let Some(b) = toml_bool(tbl.get("log_cli")) {
             self.log_cli = b;
         }
         if let Some(v) = tbl.get("log_cli_level") {
@@ -534,12 +573,22 @@ impl KytoConfig {
                     .collect();
             }
             if let Some(v) = map.get("xfail_strict") {
-                self.xfail_strict =
-                    matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+                self.xfail_strict = parse_ini_bool(v);
+            }
+            if let Some(v) = map.get("strict_xfail") {
+                self.xfail_strict = parse_ini_bool(v);
+            }
+            if map.get("strict").map(|v| parse_ini_bool(v)).unwrap_or(false)
+                && !self.ini_values.contains_key("xfail_strict")
+                && !self.ini_values.contains_key("strict_xfail")
+            {
+                self.xfail_strict = true;
             }
             if let Some(v) = map.get("timeout") {
                 if let Ok(t) = v.trim().parse::<f64>() {
-                    self.timeout = Some(t);
+                    if t.is_finite() && t >= 0.0 {
+                        self.timeout = Some(t);
+                    }
                 }
             }
             if let Some(v) = map.get("addopts") {
@@ -768,23 +817,23 @@ fn find_root_and_config(start: &Path, fallback: &Path) -> (PathBuf, Option<PathB
     let mut git_root: Option<PathBuf> = None;
 
     while let Some(dir) = cur {
-        let pytest_ini = dir.join("pytest.ini");
-        if pytest_ini.is_file() {
-            return (dir.to_path_buf(), Some(pytest_ini));
-        }
-
-        let kyto_toml = dir.join("kyto.toml");
-        if kyto_toml.is_file() {
-            return (dir.to_path_buf(), Some(kyto_toml));
+        for dedicated in [
+            "pytest.ini",
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "kyto.toml",
+        ] {
+            let p = dir.join(dedicated);
+            if p.is_file() {
+                return (dir.to_path_buf(), Some(p));
+            }
         }
 
         let pyproject = dir.join("pyproject.toml");
         if pyproject.is_file() {
             if let Ok(text) = fs::read_to_string(&pyproject) {
-                if text.contains("[tool.pytest.ini_options]")
-                    || text.contains("[tool.kyto]")
-                    || text.contains("[tool.pytest_env]")
-                {
+                if pyproject_has_pytest_or_kyto_config(&text) {
                     return (dir.to_path_buf(), Some(pyproject));
                 }
             }
@@ -810,6 +859,64 @@ fn find_root_and_config(start: &Path, fallback: &Path) -> (PathBuf, Option<PathB
     }
 
     (git_root.unwrap_or_else(|| fallback.to_path_buf()), None)
+}
+
+fn pyproject_has_pytest_or_kyto_config(text: &str) -> bool {
+    if let Ok(doc) = toml::from_str::<toml::Value>(text) {
+        let Some(tool) = doc.get("tool").and_then(|t| t.as_table()) else {
+            return false;
+        };
+        if tool.get("kyto").and_then(|v| v.as_table()).is_some()
+            || tool.get("pytest_env").and_then(|v| v.as_table()).is_some()
+        {
+            return true;
+        }
+        if let Some(pytest_tbl) = tool.get("pytest").and_then(|v| v.as_table()) {
+            if pytest_tbl
+                .get("ini_options")
+                .and_then(|v| v.as_table())
+                .is_some()
+            {
+                return true;
+            }
+            if pytest_tbl.keys().any(|k| k.as_str() != "ini_options") {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Malformed TOML fallback: only match explicit uncommented table headers so
+    // `apply_toml` can surface the TOML parse error to the user.
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        matches!(
+            trimmed,
+            "[tool.pytest]" | "[tool.pytest.ini_options]" | "[tool.kyto]" | "[tool.pytest_env]"
+        )
+    })
+}
+
+fn toml_bool(val: Option<&toml::Value>) -> Option<bool> {
+    let v = val?;
+    if let Some(b) = v.as_bool() {
+        return Some(b);
+    }
+    if let Some(s) = v.as_str() {
+        return match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Some(true),
+            "false" | "0" | "no" | "off" => Some(false),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn parse_ini_bool(v: &str) -> bool {
+    matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
 }
 
 fn toml_string_list(val: Option<&toml::Value>) -> Option<Vec<String>> {
@@ -1115,5 +1222,234 @@ fallback_ignore_plugins = ["acme"]
             .unwrap();
         assert_eq!(kyto_toml_cfg.fallback, Some(FallbackMode::Never));
         assert_eq!(kyto_toml_cfg.fallback_ignore_plugins, vec!["acme"]);
+    }
+
+    #[test]
+    fn loads_pyproject_native_tool_pytest_table_fastapi_format() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pyproject = tmp.path().join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            r#"
+[project]
+name = "fastapi-like"
+
+[tool.pytest]
+minversion = "9.0"
+addopts = [
+  "--strict-config",
+  "--strict-markers",
+  "--ignore=docs_src",
+]
+strict_xfail = true
+filterwarnings = [
+    "error",
+]
+timeout = "20"
+"#,
+        )
+        .unwrap();
+
+        let cfg = KytoConfig::load(None, None, &[tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(
+            cfg.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&pyproject))
+        );
+        assert_eq!(
+            cfg.addopts,
+            vec!["--strict-config", "--strict-markers", "--ignore=docs_src"]
+        );
+        assert!(cfg.xfail_strict);
+        assert_eq!(cfg.filterwarnings, vec!["error"]);
+        assert_eq!(cfg.timeout, Some(20.0));
+        assert_eq!(
+            cfg.ini_values.get("minversion").and_then(|v| v.as_str()),
+            Some("9.0")
+        );
+        assert_eq!(
+            cfg.ini_values.get("strict_xfail").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert!(!cfg.ini_values.contains_key("ini_options"));
+
+        // Float string timeout and INI strict_xfail alias
+        let mut cfg_float_str = KytoConfig::default();
+        cfg_float_str
+            .apply_toml(
+                r#"
+[tool.pytest]
+timeout = "20.5"
+"#,
+                Path::new("pyproject.toml"),
+            )
+            .unwrap();
+        assert_eq!(cfg_float_str.timeout, Some(20.5));
+
+        let mut cfg_ini = KytoConfig::default();
+        cfg_ini.apply_ini("[pytest]\nstrict_xfail = true\ntimeout = 15.5\n");
+        assert!(cfg_ini.xfail_strict);
+        assert_eq!(cfg_ini.timeout, Some(15.5));
+    }
+
+    #[test]
+    fn pyproject_ini_options_does_not_leak_ini_options_and_discovery_avoids_false_positives() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pyproject = tmp.path().join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            r#"
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+xfail_strict = true
+timeout = 10
+"#,
+        )
+        .unwrap();
+
+        let cfg = KytoConfig::load(None, None, &[tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(
+            cfg.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&pyproject))
+        );
+        assert_eq!(cfg.testpaths, vec!["tests"]);
+        assert!(cfg.xfail_strict);
+        assert_eq!(cfg.timeout, Some(10.0));
+        assert!(!cfg.ini_values.contains_key("ini_options"));
+
+        // When both [tool.pytest.ini_options] and native [tool.pytest] exist, native overrides
+        // ini_options, [tool.kyto] overrides both, and "ini_options" never enters ini_values.
+        let mut both_cfg = KytoConfig::default();
+        both_cfg
+            .apply_toml(
+                r#"
+[tool.pytest.ini_options]
+testpaths = ["legacy_tests"]
+timeout = 10
+xfail_strict = false
+
+[tool.pytest]
+timeout = "25"
+strict_xfail = true
+
+[tool.kyto]
+fallback = "never"
+"#,
+                Path::new("pyproject.toml"),
+            )
+            .unwrap();
+        assert_eq!(both_cfg.testpaths, vec!["legacy_tests"]);
+        assert_eq!(both_cfg.timeout, Some(25.0));
+        assert!(both_cfg.xfail_strict);
+        assert_eq!(both_cfg.fallback, Some(FallbackMode::Never));
+        assert!(!both_cfg.ini_values.contains_key("ini_options"));
+
+        // Empty [tool.pytest] and comments must not cause false-positive config selection.
+        assert!(!pyproject_has_pytest_or_kyto_config(
+            "[project]\nname = \"demo\"\n\n[tool.pytest]\n"
+        ));
+        assert!(!pyproject_has_pytest_or_kyto_config(
+            "[project]\nname = \"demo\"\n# [tool.pytest]\ndescription = \"uses [tool.pytest]\"\n"
+        ));
+        assert!(pyproject_has_pytest_or_kyto_config(
+            "[tool.pytest.ini_options]\n"
+        ));
+        assert!(pyproject_has_pytest_or_kyto_config(
+            "[tool.pytest]\nminversion = \"9.0\"\n"
+        ));
+
+        let tmp_empty = tempfile::TempDir::new().unwrap();
+        let empty_pyproject = tmp_empty.path().join("pyproject.toml");
+        fs::write(
+            &empty_pyproject,
+            "[project]\nname = \"demo\"\n\n[tool.pytest]\n",
+        )
+        .unwrap();
+        let cfg_empty = KytoConfig::load(None, None, &[tmp_empty.path().to_path_buf()]).unwrap();
+        assert_ne!(
+            cfg_empty.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&empty_pyproject))
+        );
+
+        let tmp_comment = tempfile::TempDir::new().unwrap();
+        let comment_pyproject = tmp_comment.path().join("pyproject.toml");
+        fs::write(
+            &comment_pyproject,
+            "[project]\nname = \"demo\"\n# [tool.pytest]\ndescription = \"uses [tool.pytest]\"\n",
+        )
+        .unwrap();
+        let cfg_comment =
+            KytoConfig::load(None, None, &[tmp_comment.path().to_path_buf()]).unwrap();
+        assert_ne!(
+            cfg_comment.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&comment_pyproject))
+        );
+
+        // Empty [tool.pytest.ini_options] remains recognized (matches pytest / existing tests).
+        let tmp_empty_ini = tempfile::TempDir::new().unwrap();
+        let empty_ini_pyproject = tmp_empty_ini.path().join("pyproject.toml");
+        fs::write(&empty_ini_pyproject, "[tool.pytest.ini_options]\n").unwrap();
+        let cfg_empty_ini =
+            KytoConfig::load(None, None, &[tmp_empty_ini.path().to_path_buf()]).unwrap();
+        assert_eq!(
+            cfg_empty_ini.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&empty_ini_pyproject))
+        );
+        assert!(!cfg_empty_ini.ini_values.contains_key("ini_options"));
+    }
+
+    #[test]
+    fn loads_standalone_pytest_toml_and_dot_pytest_toml() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pytest_toml = tmp.path().join("pytest.toml");
+        fs::write(
+            &pytest_toml,
+            r#"
+[pytest]
+minversion = "9.0"
+addopts = ["-q", "--tb=short"]
+strict_xfail = true
+filterwarnings = ["error"]
+timeout = "30.5"
+"#,
+        )
+        .unwrap();
+        // Also place a pyproject.toml in the same dir to verify pytest.toml takes precedence.
+        fs::write(
+            tmp.path().join("pyproject.toml"),
+            "[tool.pytest]\ntimeout = \"5\"\n",
+        )
+        .unwrap();
+
+        let cfg = KytoConfig::load(None, None, &[tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(
+            cfg.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&pytest_toml))
+        );
+        assert_eq!(cfg.addopts, vec!["-q", "--tb=short"]);
+        assert!(cfg.xfail_strict);
+        assert_eq!(cfg.filterwarnings, vec!["error"]);
+        assert_eq!(cfg.timeout, Some(30.5));
+        assert_eq!(
+            cfg.ini_values.get("minversion").and_then(|v| v.as_str()),
+            Some("9.0")
+        );
+        assert!(!cfg.ini_values.contains_key("pytest"));
+        assert!(!cfg.ini_values.contains_key("ini_options"));
+
+        // Verify `.pytest.toml` discovery as well.
+        let tmp_dot = tempfile::TempDir::new().unwrap();
+        let dot_pytest_toml = tmp_dot.path().join(".pytest.toml");
+        fs::write(
+            &dot_pytest_toml,
+            "[pytest]\nstrict_xfail = true\ntimeout = \"12\"\n",
+        )
+        .unwrap();
+        let cfg_dot = KytoConfig::load(None, None, &[tmp_dot.path().to_path_buf()]).unwrap();
+        assert_eq!(
+            cfg_dot.config_source.as_deref().map(canonicalize_lossy),
+            Some(canonicalize_lossy(&dot_pytest_toml))
+        );
+        assert!(cfg_dot.xfail_strict);
+        assert_eq!(cfg_dot.timeout, Some(12.0));
     }
 }
