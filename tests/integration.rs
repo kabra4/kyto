@@ -506,7 +506,9 @@ def pytest_unconfigure(config):
         "kyto failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     );
 
-    let log = fs::read_to_string(&log_file).unwrap();
+    let log = fs::read_to_string(&log_file)
+        .unwrap()
+        .replace("\r\n", "\n");
     let expected = [
         "addoption",
         "configure:True",
@@ -786,7 +788,9 @@ def test_will_fail():
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    let seen = fs::read_to_string(&results_file).unwrap();
+    let seen = fs::read_to_string(&results_file)
+        .unwrap()
+        .replace("\r\n", "\n");
     assert_eq!(seen, "test_will_pass:passed\ntest_will_fail:failed\n");
 
     // Also test modern pytest 8+ `@pytest.hookimpl(wrapper=True)` mutating report outcome!
@@ -2345,7 +2349,11 @@ def test_custom_assertrepr_compare():
     assert!(stdout.contains("Differing items:"), "stdout:\n{stdout}");
     assert!(stdout.contains("'b': 2 != 99"), "stdout:\n{stdout}");
     // Helper submodule `helper_pkg/checks.py` got nested `len([1, 2, 3])` capture!
-    assert!(stdout.contains("helper_pkg/checks.py:2: in check_len"), "stdout:\n{stdout}");
+    let stdout_norm = stdout.replace('\\', "/");
+    assert!(
+        stdout_norm.contains("helper_pkg/checks.py:2: in check_len"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("where 3 = len([1, 2, 3])"), "stdout:\n{stdout}");
     // Custom `pytest_assertrepr_compare` hook output!
     assert!(stdout.contains("assert Comparing Box instances:"), "stdout:\n{stdout}");
