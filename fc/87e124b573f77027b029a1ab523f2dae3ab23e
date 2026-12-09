@@ -1,0 +1,23 @@
+.github/dependabot.yml
+  s_3d13f16dfbd7f1::t_7e3199fb047564 7-9
+.github/workflows/ci.yml
+  s_3d13f16dfbd7f1::t_ef5e97d6bf4f76 34-35,50,55
+.github/workflows/release.yml
+  s_3d13f16dfbd7f1::t_f5e0b06ab469fb 29-30,35,49-50,55,68-69,74,84-85,112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fc87e124b573f77027b029a1ab523f2dae3ab23e",
+  "prompts": {},
+  "sessions": {
+    "s_3d13f16dfbd7f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "71e2ab17-a433-4d14-b094-fd4ec605f4b4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
