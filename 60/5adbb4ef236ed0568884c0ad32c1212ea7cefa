@@ -1,0 +1,66 @@
+src/config/ini_format.rs
+  s_7bc9863f5455fd::t_8150dcc3c6c4c1 156
+  s_7bc9863f5455fd::t_1aa10501a41ebd 8
+  s_7bc9863f5455fd::t_97397bcbd03b17 11
+  s_7bc9863f5455fd::t_814e07d8b7dc10 1-7,9-10,12-155,157-265
+src/config/toml_format.rs
+  s_7bc9863f5455fd::t_d05ee591e0e40f 12
+  s_7bc9863f5455fd::t_dc20c6be1c04a9 9
+  s_7bc9863f5455fd::t_023560bf0a5c88 269
+  s_7bc9863f5455fd::t_f56c67c1f47a9e 1-8,10-11,13-268,270-348
+src/config/discovery.rs
+  s_7bc9863f5455fd::t_f514a8fefe1461 82
+  s_7bc9863f5455fd::t_73e5aff6c2e892 6
+  s_7bc9863f5455fd::t_38b134009f1b22 33
+  s_7bc9863f5455fd::t_7771ccafc073ac 1-5,7-32,34-81,83-128
+src/config/tests.rs
+  s_7bc9863f5455fd::t_dccb28bfaa6e7d 3
+  s_7bc9863f5455fd::t_3994e1ca6712d0 5
+  s_7bc9863f5455fd::t_47fcbd6b6f819d 1-2,4,6-425
+src/config/words.rs
+  s_7bc9863f5455fd::t_687ec215943070 3
+  s_7bc9863f5455fd::t_8763315f7fa6a2 1-2
+  s_7bc9863f5455fd::t_fc2a655ed95a74 4-6
+  s_6a12e1e5391077::t_abaaa653c8262c 7-36
+src/config/env.rs
+  s_7bc9863f5455fd::t_e69e638d12cccf 18
+  s_7bc9863f5455fd::t_37a76fe68e630b 15-17
+  s_7bc9863f5455fd::t_5ff787ee902a02 19-21
+  s_6a12e1e5391077::t_cb26badc559e2b 1-14,22-53
+src/config/options.rs
+  s_7bc9863f5455fd::t_a73d3d6b07a66f 1-136
+src/config/mod.rs
+  s_71763daab61c23::t_45aab56634ae69 1-12,17,19-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "605adbb4ef236ed0568884c0ad32c1212ea7cefa",
+  "prompts": {},
+  "sessions": {
+    "s_6a12e1e5391077": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a497b7628160a4ace",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_71763daab61c23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab16726cfc59cdd74",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7bc9863f5455fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3588752-07bb-4e6e-b314-66202f04a417",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
