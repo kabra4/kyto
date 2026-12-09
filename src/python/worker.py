@@ -9,7 +9,9 @@ and provides a built-in fallback pytest shim when pytest is not installed.
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
+import bdb
 import contextlib
 import difflib
 import fnmatch
@@ -28,6 +30,7 @@ import logging
 import math
 import os
 import pathlib
+import pdb
 import random
 import re
 import shutil
@@ -43,9 +46,13 @@ import warnings
 from collections import namedtuple
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-# Keep real stdio handles for uncaptured output or capfd.
+# Keep real stdio handles for uncaptured output, capfd, and interactive pdb/breakpoint().
+_REAL_STDIN = sys.stdin
 _REAL_STDOUT = sys.stdout
 _REAL_STDERR = sys.stderr
+
+_DEFAULT_LOG_FORMAT = "%(levelname)-8s %(name)s:%(filename)s:%(lineno)d %(message)s"
+_DEFAULT_LOG_DATE_FORMAT = "%H:%M:%S"
 
 CaptureResult = namedtuple("CaptureResult", ["out", "err"])
 
@@ -147,6 +154,48 @@ def _apply_cmp(lhs: Any, op: str, rhs: Any) -> bool:
     raise ValueError(f"Unknown comparison operator: {op}")
 
 
+def _apply_binop(lhs: Any, op: str, rhs: Any) -> Any:
+    if op == "+":
+        return lhs + rhs
+    if op == "-":
+        return lhs - rhs
+    if op == "*":
+        return lhs * rhs
+    if op == "/":
+        return lhs / rhs
+    if op == "//":
+        return lhs // rhs
+    if op == "%":
+        return lhs % rhs
+    if op == "**":
+        return lhs ** rhs
+    if op == "<<":
+        return lhs << rhs
+    if op == ">>":
+        return lhs >> rhs
+    if op == "|":
+        return lhs | rhs
+    if op == "^":
+        return lhs ^ rhs
+    if op == "&":
+        return lhs & rhs
+    if op == "@":
+        return lhs @ rhs
+    raise ValueError(f"Unknown binary operator: {op}")
+
+
+def _apply_unary(op: str, val: Any) -> Any:
+    if op == "-":
+        return -val
+    if op == "+":
+        return +val
+    if op == "~":
+        return ~val
+    if op == "not":
+        return not val
+    raise ValueError(f"Unknown unary operator: {op}")
+
+
 def _raise_assertion(detail: str, msg_fn: Optional[Callable[[], Any]]) -> None:
     __tracebackhide__ = True
     if msg_fn is not None:
@@ -155,11 +204,380 @@ def _raise_assertion(detail: str, msg_fn: Optional[Callable[[], Any]]) -> None:
     raise AssertionError(detail)
 
 
+# ---- Lazy Sub-Expression Evaluation Tree (zero repr() cost on passing asserts!) ----
+
+class _EBase:
+    __slots__ = ("v",)
+    compound: bool = True
+
+    def __init__(self, v: Any) -> None:
+        self.v = v
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        return _safe_repr(self.v), []
+
+
+class _ELit(_EBase):
+    __slots__ = ()
+    compound: bool = False
+
+
+class _EVal(_EBase):
+    __slots__ = ("lbl",)
+    compound: bool = False
+
+    def __init__(self, v: Any, lbl: str) -> None:
+        self.v = v
+        self.lbl = lbl
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        return self.lbl, []
+
+
+class _EAttr(_EBase):
+    __slots__ = ("obj_e", "attr")
+
+    def __init__(self, v: Any, obj_e: Any, attr: str) -> None:
+        self.v = v
+        self.obj_e = obj_e
+        self.attr = attr
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        o = _unwrap_e(self.obj_e)
+        o_r = _safe_repr(o.v, 80)
+        sub_lines: List[str] = []
+        if o.compound:
+            orig, nested = o.render_origin()
+            sub_lines.append(f"where {o_r} = {orig}")
+            sub_lines.extend(f"  {ln}" for ln in nested)
+        return f"{o_r}.{self.attr}", sub_lines
+
+
+class _ESub(_EBase):
+    __slots__ = ("obj_e", "key_e")
+
+    def __init__(self, v: Any, obj_e: Any, key_e: Any) -> None:
+        self.v = v
+        self.obj_e = obj_e
+        self.key_e = key_e
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        o = _unwrap_e(self.obj_e)
+        k = _unwrap_e(self.key_e)
+        o_r = _safe_repr(o.v, 80)
+        k_r = _safe_repr(k.v, 60)
+        sub_lines: List[str] = []
+        for child, child_r in ((o, o_r), (k, k_r)):
+            if child.compound:
+                orig, nested = child.render_origin()
+                sub_lines.append(f"where {child_r} = {orig}")
+                sub_lines.extend(f"  {ln}" for ln in nested)
+        return f"{o_r}[{k_r}]", sub_lines
+
+
+class _ECall(_EBase):
+    __slots__ = ("fn_e", "args_e", "kwargs_e", "fn_lbl")
+
+    def __init__(
+        self,
+        v: Any,
+        fn_e: Any,
+        args_e: Tuple[Any, ...],
+        kwargs_e: List[Tuple[str, Any]],
+        fn_lbl: str,
+    ) -> None:
+        self.v = v
+        self.fn_e = fn_e
+        self.args_e = args_e
+        self.kwargs_e = kwargs_e
+        self.fn_lbl = fn_lbl
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        sub_lines: List[str] = []
+        if isinstance(self.fn_e, _EAttr):
+            fn_disp, fn_nested = self.fn_e.render_origin()
+            sub_lines.extend(fn_nested)
+        elif isinstance(self.fn_e, _EBase) and self.fn_e.compound:
+            fn_disp, fn_nested = self.fn_e.render_origin()
+            sub_lines.extend(fn_nested)
+        else:
+            fn_disp = self.fn_lbl
+
+        rendered_args: List[str] = []
+        for a in self.args_e:
+            ae = _unwrap_e(a)
+            ar = _safe_repr(ae.v, 80)
+            rendered_args.append(ar)
+            if ae.compound:
+                orig, nested = ae.render_origin()
+                sub_lines.append(f"where {ar} = {orig}")
+                sub_lines.extend(f"  {ln}" for ln in nested)
+
+        for k, v in self.kwargs_e:
+            ve = _unwrap_e(v)
+            vr = _safe_repr(ve.v, 80)
+            rendered_args.append(f"{k}={vr}")
+            if ve.compound:
+                orig, nested = ve.render_origin()
+                sub_lines.append(f"where {vr} = {orig}")
+                sub_lines.extend(f"  {ln}" for ln in nested)
+
+        return f"{fn_disp}({', '.join(rendered_args)})", sub_lines
+
+
+class _EBin(_EBase):
+    __slots__ = ("lhs_e", "op", "rhs_e")
+
+    def __init__(self, v: Any, lhs_e: Any, op: str, rhs_e: Any) -> None:
+        self.v = v
+        self.lhs_e = lhs_e
+        self.op = op
+        self.rhs_e = rhs_e
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        l = _unwrap_e(self.lhs_e)
+        r = _unwrap_e(self.rhs_e)
+        l_r = _safe_repr(l.v, 80)
+        r_r = _safe_repr(r.v, 80)
+        sub_lines: List[str] = []
+        for child, child_r in ((l, l_r), (r, r_r)):
+            if child.compound:
+                orig, nested = child.render_origin()
+                sub_lines.append(f"where {child_r} = {orig}")
+                sub_lines.extend(f"  {ln}" for ln in nested)
+        return f"({l_r} {self.op} {r_r})", sub_lines
+
+
+class _EUnary(_EBase):
+    __slots__ = ("op", "op_e")
+
+    def __init__(self, v: Any, op: str, op_e: Any) -> None:
+        self.v = v
+        self.op = op
+        self.op_e = op_e
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        o = _unwrap_e(self.op_e)
+        o_r = _safe_repr(o.v, 80)
+        sub_lines: List[str] = []
+        if o.compound:
+            orig, nested = o.render_origin()
+            sub_lines.append(f"where {o_r} = {orig}")
+            sub_lines.extend(f"  {ln}" for ln in nested)
+        disp = f"not {o_r}" if self.op == "not" else f"{self.op}{o_r}"
+        return disp, sub_lines
+
+
+class _ECmp(_EBase):
+    __slots__ = ("lhs_e", "op", "rhs_e")
+
+    def __init__(self, v: Any, lhs_e: Any, op: str, rhs_e: Any) -> None:
+        self.v = v
+        self.lhs_e = lhs_e
+        self.op = op
+        self.rhs_e = rhs_e
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        l = _unwrap_e(self.lhs_e)
+        r = _unwrap_e(self.rhs_e)
+        l_r = _safe_repr(l.v, 80)
+        r_r = _safe_repr(r.v, 80)
+        sub_lines: List[str] = []
+        for child, child_r in ((l, l_r), (r, r_r)):
+            if child.compound:
+                orig, nested = child.render_origin()
+                sub_lines.append(f"where {child_r} = {orig}")
+                sub_lines.extend(f"  {ln}" for ln in nested)
+        return f"({l_r} {self.op} {r_r})", sub_lines
+
+
+class _EChain(_EBase):
+    __slots__ = ("parts",)
+
+    def __init__(self, v: Any, parts: List[Tuple[Any, str, Any]]) -> None:
+        self.v = v
+        self.parts = parts
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        if not self.parts:
+            return _safe_repr(self.v), []
+        lhs_e, op, rhs_e = self.parts[-1]
+        return _ECmp(self.v, lhs_e, op, rhs_e).render_origin()
+
+
+class _EBool(_EBase):
+    __slots__ = ("op", "evaluated")
+
+    def __init__(self, v: Any, op: str, evaluated: List[Any]) -> None:
+        self.v = v
+        self.op = op
+        self.evaluated = evaluated
+
+    def render_origin(self) -> Tuple[str, List[str]]:
+        sub_lines: List[str] = []
+        parts: List[str] = []
+        for item in self.evaluated:
+            e = _unwrap_e(item)
+            er = _safe_repr(e.v, 80)
+            parts.append(er)
+            if e.compound:
+                orig, nested = e.render_origin()
+                sub_lines.append(f"where {er} = {orig}")
+                sub_lines.extend(f"  {ln}" for ln in nested)
+        return f"({f' {self.op} '.join(parts)})", sub_lines
+
+
+def _unwrap_e(x: Any) -> _EBase:
+    if isinstance(x, _EBase):
+        return x
+    return _ELit(x)
+
+
+def _raw_val(x: Any) -> Any:
+    return x.v if isinstance(x, _EBase) else x
+
+
+def _append_operand_explanation(
+    lines: List[str],
+    operand: Any,
+    fallback_lbl: str,
+    prefix: str,
+) -> None:
+    if isinstance(operand, _EBase):
+        val_r = _safe_repr(operand.v)
+        if isinstance(operand, _ELit):
+            return
+        if isinstance(operand, _EVal):
+            if operand.lbl != val_r:
+                lines.append(f" +  {prefix} {val_r} = {operand.lbl}")
+            return
+        orig, nested = operand.render_origin()
+        if orig != val_r:
+            lines.append(f" +  {prefix} {val_r} = {orig}")
+        for ln in nested:
+            lines.append(f" +    {ln}")
+    else:
+        val_r = _safe_repr(operand)
+        if fallback_lbl and fallback_lbl != val_r:
+            lines.append(f" +  {prefix} {val_r} = {fallback_lbl}")
+
+
 class _KytoAssertionRuntime:
-    """Fast runtime helpers called by Rust-rewritten Python `assert` statements."""
+    """Fast runtime helpers called by Rust-rewritten & `register_assert_rewrite` Python `assert` statements."""
+
+    def __init__(self) -> None:
+        self._runner: Optional[Any] = None
+
+    def bind_runner(self, runner: Any) -> None:
+        self._runner = runner
+
+    def _call_assertrepr_compare(self, op: str, lhs: Any, rhs: Any) -> Optional[List[str]]:
+        runner = self._runner
+        if runner is None or runner.hook_manager is None or runner.config_obj is None:
+            return None
+        if not runner.hook_manager.has_hooks("pytest_assertrepr_compare"):
+            return None
+        try:
+            results = runner.hook_manager.call_hook(
+                "pytest_assertrepr_compare",
+                {"config": runner.config_obj, "op": op, "left": lhs, "right": rhs},
+                lifo=True,
+                allowed_conftest_ids=runner._active_conftest_ids,
+            )
+            if isinstance(results, list):
+                for res in results:
+                    if isinstance(res, (list, tuple)) and len(res) > 0:
+                        return [str(x) for x in res]
+        except Exception as exc:
+            return [
+                f"{_safe_repr(lhs)} {op} {_safe_repr(rhs)}",
+                f"(pytest_assertrepr_compare raised {type(exc).__name__}: {exc})",
+            ]
+        return None
+
+    # ---- Lazy sub-expression builders ----
 
     @staticmethod
+    def e_val(val: Any, lbl: str) -> _EVal:
+        return _EVal(val, lbl)
+
+    @staticmethod
+    def e_attr(obj_e: Any, attr: str) -> _EAttr:
+        __tracebackhide__ = True
+        return _EAttr(getattr(_raw_val(obj_e), attr), obj_e, attr)
+
+    @staticmethod
+    def e_sub(obj_e: Any, key_e: Any) -> _ESub:
+        __tracebackhide__ = True
+        return _ESub(_raw_val(obj_e)[_raw_val(key_e)], obj_e, key_e)
+
+    @staticmethod
+    def e_call(
+        fn_e: Any,
+        args_e: Tuple[Any, ...],
+        kwargs_e: List[Tuple[str, Any]],
+        fn_lbl: str,
+    ) -> _ECall:
+        __tracebackhide__ = True
+        fn = _raw_val(fn_e)
+        args = tuple(_raw_val(a) for a in args_e)
+        kwargs = {k: _raw_val(v) for k, v in kwargs_e}
+        return _ECall(fn(*args, **kwargs), fn_e, args_e, kwargs_e, fn_lbl)
+
+    @staticmethod
+    def e_bin(lhs_e: Any, op: str, rhs_e: Any) -> _EBin:
+        __tracebackhide__ = True
+        return _EBin(_apply_binop(_raw_val(lhs_e), op, _raw_val(rhs_e)), lhs_e, op, rhs_e)
+
+    @staticmethod
+    def e_unary(op: str, op_e: Any) -> _EUnary:
+        __tracebackhide__ = True
+        return _EUnary(_apply_unary(op, _raw_val(op_e)), op, op_e)
+
+    @staticmethod
+    def e_cmp(lhs_e: Any, op: str, rhs_e: Any) -> _ECmp:
+        __tracebackhide__ = True
+        return _ECmp(_apply_cmp(_raw_val(lhs_e), op, _raw_val(rhs_e)), lhs_e, op, rhs_e)
+
+    @staticmethod
+    def e_chain(first_e: Any, steps: List[Tuple[str, Callable[[], Any]]]) -> _EChain:
+        __tracebackhide__ = True
+        prev = first_e
+        parts: List[Tuple[Any, str, Any]] = []
+        for op, rhs_fn in steps:
+            rhs = rhs_fn()
+            parts.append((prev, op, rhs))
+            if not _apply_cmp(_raw_val(prev), op, _raw_val(rhs)):
+                return _EChain(False, parts)
+            prev = rhs
+        return _EChain(True, parts)
+
+    @staticmethod
+    def e_boolop(op: str, thunks: List[Callable[[], Any]]) -> _EBool:
+        __tracebackhide__ = True
+        evaluated: List[Any] = []
+        if op == "and":
+            last_v: Any = True
+            for thunk in thunks:
+                item = thunk()
+                evaluated.append(item)
+                last_v = _raw_val(item)
+                if not last_v:
+                    return _EBool(last_v, op, evaluated)
+            return _EBool(last_v, op, evaluated)
+        last_v = False
+        for thunk in thunks:
+            item = thunk()
+            evaluated.append(item)
+            last_v = _raw_val(item)
+            if last_v:
+                return _EBool(last_v, op, evaluated)
+        return _EBool(last_v, op, evaluated)
+
+    # ---- Top-level assertion evaluators ----
+
     def assert_cmp(
+        self,
         lhs: Any,
         op: str,
         rhs: Any,
@@ -169,22 +587,30 @@ class _KytoAssertionRuntime:
         msg_fn: Optional[Callable[[], Any]] = None,
     ) -> None:
         __tracebackhide__ = True
-        if _apply_cmp(lhs, op, rhs):
+        lv = _raw_val(lhs)
+        rv = _raw_val(rhs)
+        if _apply_cmp(lv, op, rv):
             return
-        lhs_r = _safe_repr(lhs)
-        rhs_r = _safe_repr(rhs)
+
+        custom_lines = self._call_assertrepr_compare(op, lv, rv)
+        if custom_lines:
+            lines = [f"assert {custom_lines[0]}"]
+            for extra in custom_lines[1:]:
+                lines.append(f"  {extra}")
+            _raise_assertion("\n".join(lines), msg_fn)
+
+        lhs_r = _safe_repr(lv)
+        rhs_r = _safe_repr(rv)
         lines = [f"assert {lhs_r} {op} {rhs_r}"]
-        if lhs_lbl != lhs_r:
-            lines.append(f" +  where {lhs_r} = {lhs_lbl}")
-        if rhs_lbl != rhs_r:
-            lines.append(f" +  and   {rhs_r} = {rhs_lbl}")
+        _append_operand_explanation(lines, lhs, lhs_lbl, "where")
+        _append_operand_explanation(lines, rhs, rhs_lbl, "and  ")
         if op == "==":
-            diff_lines = _format_eq_diff(lhs, rhs)
+            diff_lines = _format_eq_diff(lv, rv)
             lines.extend(diff_lines)
         _raise_assertion("\n".join(lines), msg_fn)
 
-    @staticmethod
     def assert_chain(
+        self,
         first: Any,
         steps: List[Tuple[str, Callable[[], Any], str]],
         first_lbl: str,
@@ -196,17 +622,23 @@ class _KytoAssertionRuntime:
         prev_lbl = first_lbl
         for op, rhs_fn, rhs_lbl in steps:
             rhs = rhs_fn()
-            if not _apply_cmp(prev, op, rhs):
-                lhs_r = _safe_repr(prev)
-                rhs_r = _safe_repr(rhs)
+            lv = _raw_val(prev)
+            rv = _raw_val(rhs)
+            if not _apply_cmp(lv, op, rv):
+                custom_lines = self._call_assertrepr_compare(op, lv, rv)
+                if custom_lines:
+                    lines = [f"assert {custom_lines[0]}"]
+                    for extra in custom_lines[1:]:
+                        lines.append(f"  {extra}")
+                    _raise_assertion("\n".join(lines), msg_fn)
+                lhs_r = _safe_repr(lv)
+                rhs_r = _safe_repr(rv)
                 lines = [
                     f"assert {lhs_r} {op} {rhs_r}",
                     f" +  in chained comparison: {full_lbl}",
                 ]
-                if prev_lbl != lhs_r:
-                    lines.append(f" +  where {lhs_r} = {prev_lbl}")
-                if rhs_lbl != rhs_r:
-                    lines.append(f" +  and   {rhs_r} = {rhs_lbl}")
+                _append_operand_explanation(lines, prev, prev_lbl, "where")
+                _append_operand_explanation(lines, rhs, rhs_lbl, "and  ")
                 _raise_assertion("\n".join(lines), msg_fn)
             prev = rhs
             prev_lbl = rhs_lbl
@@ -219,12 +651,12 @@ class _KytoAssertionRuntime:
         msg_fn: Optional[Callable[[], Any]] = None,
     ) -> None:
         __tracebackhide__ = True
-        if not val:
+        rv = _raw_val(val)
+        if not rv:
             return
-        val_r = _safe_repr(val)
+        val_r = _safe_repr(rv)
         lines = [f"assert not {val_r}"]
-        if val_lbl != val_r:
-            lines.append(f" +  where {val_r} = {val_lbl}")
+        _append_operand_explanation(lines, val, val_lbl, "where")
         _raise_assertion("\n".join(lines), msg_fn)
 
     @staticmethod
@@ -239,21 +671,23 @@ class _KytoAssertionRuntime:
         if op == "and":
             for thunk, lbl in zip(thunks, labels):
                 val = thunk()
-                if not val:
-                    val_r = _safe_repr(val)
-                    lines = [f"assert ({full_lbl})", f" +  where {val_r} = {lbl}"]
+                rv = _raw_val(val)
+                if not rv:
+                    lines = [f"assert ({full_lbl})"]
+                    _append_operand_explanation(lines, val, lbl, "where")
                     _raise_assertion("\n".join(lines), msg_fn)
             return
         if op == "or":
             seen = []
             for thunk, lbl in zip(thunks, labels):
                 val = thunk()
-                if val:
+                if _raw_val(val):
                     return
                 seen.append((val, lbl))
             lines = [f"assert ({full_lbl})"]
-            for val, lbl in seen:
-                lines.append(f" +  where {_safe_repr(val)} = {lbl}")
+            for idx, (val, lbl) in enumerate(seen):
+                prefix = "where" if idx == 0 else "and  "
+                _append_operand_explanation(lines, val, lbl, prefix)
             _raise_assertion("\n".join(lines), msg_fn)
 
     @staticmethod
@@ -267,15 +701,18 @@ class _KytoAssertionRuntime:
         msg_fn: Optional[Callable[[], Any]] = None,
     ) -> None:
         __tracebackhide__ = True
-        kwargs = dict(kwargs_list)
-        res = func(*args, **kwargs)
+        fn = _raw_val(func)
+        raw_args = tuple(_raw_val(a) for a in args)
+        raw_kwargs = {k: _raw_val(v) for k, v in kwargs_list}
+        res = fn(*raw_args, **raw_kwargs)
         if res:
             return
+        ec = _ECall(res, func, args, kwargs_list, func_lbl)
         res_r = _safe_repr(res)
-        arg_reprs = [_safe_repr(a, 80) for a in args]
-        kw_reprs = [f"{k}={_safe_repr(v, 80)}" for k, v in kwargs_list]
-        call_rendered = f"{func_lbl}({', '.join(arg_reprs + kw_reprs)})"
+        call_rendered, nested = ec.render_origin()
         lines = [f"assert {res_r}", f" +  where {res_r} = {call_rendered}"]
+        for ln in nested:
+            lines.append(f" +    {ln}")
         _raise_assertion("\n".join(lines), msg_fn)
 
     @staticmethod
@@ -285,16 +722,26 @@ class _KytoAssertionRuntime:
         msg_fn: Optional[Callable[[], Any]] = None,
     ) -> None:
         __tracebackhide__ = True
-        if val:
+        rv = _raw_val(val)
+        if rv:
             return
-        val_r = _safe_repr(val)
+        val_r = _safe_repr(rv)
         lines = [f"assert {val_r}"]
-        if full_lbl != val_r:
-            lines.append(f" +  where {val_r} = {full_lbl}")
+        _append_operand_explanation(lines, val, full_lbl, "where")
         _raise_assertion("\n".join(lines), msg_fn)
 
 
 __kyto_rt__ = _KytoAssertionRuntime()
+_ACTIVE_REWRITE_FINDER: Optional["_RewrittenMetaFinder"] = None
+
+
+def _kyto_register_assert_rewrite(*names: str) -> None:
+    """Register module/package names for pytest-compatible assertion rewriting on import."""
+    for name in names:
+        if not isinstance(name, str):
+            raise TypeError(f"expected module names as *args, got {name!r}")
+    if _ACTIVE_REWRITE_FINDER is not None:
+        _ACTIVE_REWRITE_FINDER.register_module_names(*names)
 
 
 # ---------------------------------------------------------------------------
@@ -654,6 +1101,8 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     try:
         import pytest as real_pytest  # type: ignore
 
+        # Wire real pytest's `register_assert_rewrite` into Kyto's import finder!
+        real_pytest.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[assignment]
         return getattr(real_pytest, "__version__", "unknown")
     except ImportError:
         pass
@@ -663,7 +1112,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     def fixture(
         fixture_function: Optional[Callable[..., Any]] = None,
         *,
-        scope: str = "function",
+        scope: Any = "function",
         params: Optional[Iterable[Any]] = None,
         autouse: bool = False,
         ids: Any = None,
@@ -761,7 +1210,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
             return function
         return lambda fn: fn
 
-    mod.__version__ = "kyto-shim-0.1"  # type: ignore[attr-defined]
+    mod.__version__ = "kyto-shim-0.5"  # type: ignore[attr-defined]
     mod.fixture = fixture  # type: ignore[attr-defined]
     mod.mark = _ShimMarkGenerator()  # type: ignore[attr-defined]
     mod.param = param  # type: ignore[attr-defined]
@@ -780,6 +1229,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     mod.Stash = _Stash  # type: ignore[attr-defined]
     mod.StashKey = _StashKey  # type: ignore[attr-defined]
     mod.ExitCode = _ExitCode  # type: ignore[attr-defined]
+    mod.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[attr-defined]
 
     sys.modules["pytest"] = mod
     return None
@@ -1045,20 +1495,88 @@ class _CapFD:
                 self.start()
 
 
+def _parse_log_level(raw: Optional[str]) -> Optional[int]:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    upper = s.upper()
+    mapping = {
+        "CRITICAL": logging.CRITICAL,
+        "FATAL": logging.FATAL,
+        "ERROR": logging.ERROR,
+        "WARN": logging.WARNING,
+        "WARNING": logging.WARNING,
+        "INFO": logging.INFO,
+        "DEBUG": logging.DEBUG,
+        "NOTSET": logging.NOTSET,
+    }
+    if upper in mapping:
+        return mapping[upper]
+    raise _KytoUsageError(f"invalid log level: {raw!r}")
+
+
 class _CapLogHandler(logging.Handler):
-    def __init__(self) -> None:
+    def __init__(self, fmt: Optional[str] = None, datefmt: Optional[str] = None) -> None:
         super().__init__()
         self.records: List[logging.LogRecord] = []
+        self.setFormatter(
+            logging.Formatter(fmt or _DEFAULT_LOG_FORMAT, datefmt or _DEFAULT_LOG_DATE_FORMAT)
+        )
 
     def emit(self, record: logging.LogRecord) -> None:
         self.records.append(record)
 
 
+class _LiveLogHandler(logging.Handler):
+    """Streaming handler for `--log-cli-level` emitting `live_log` IPC events in real time."""
+
+    def __init__(
+        self,
+        runner: "_WorkerRunner",
+        level: int,
+        fmt: Optional[str] = None,
+        datefmt: Optional[str] = None,
+    ) -> None:
+        super().__init__(level=level)
+        self._runner = runner
+        self.setFormatter(
+            logging.Formatter(fmt or _DEFAULT_LOG_FORMAT, datefmt or _DEFAULT_LOG_DATE_FORMAT)
+        )
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = self.format(record)
+            self._runner.send(
+                {
+                    "event": "live_log",
+                    "nodeid": self._runner._current_log_nodeid,
+                    "phase": self._runner._current_log_phase,
+                    "line": line,
+                }
+            )
+        except Exception:
+            pass
+
+
 class _CapLog:
-    def __init__(self) -> None:
-        self.handler = _CapLogHandler()
+    def __init__(
+        self,
+        level: Optional[int] = None,
+        fmt: Optional[str] = None,
+        datefmt: Optional[str] = None,
+    ) -> None:
+        self.handler = _CapLogHandler(fmt=fmt, datefmt=datefmt)
         self._saved_levels: Dict[Optional[str], int] = {}
         self._root = logging.getLogger()
+        if level is not None:
+            self.handler.setLevel(level)
+            self.set_level(level)
         self._root.addHandler(self.handler)
 
     @property
@@ -1797,33 +2315,116 @@ class _KytoCoverageTracer:
 # ---------------------------------------------------------------------------
 
 SCOPE_ORDER = {"session": 0, "package": 1, "module": 2, "class": 3, "function": 4}
+_SCOPED_GROUP_ORDER = ("class", "module", "package", "session")
+
+
+def _canonical_param_key(pidx: int, pval: Any) -> Any:
+    if pidx >= 0:
+        return ("idx", pidx)
+    try:
+        hash(pval)
+        return ("val", type(pval), pval)
+    except TypeError:
+        return ("id", id(pval))
 
 
 class _FixtureDef:
-    __slots__ = ("name", "func", "scope", "autouse", "params", "ids", "is_builtin", "owner_order")
+    __slots__ = (
+        "name",
+        "func",
+        "raw_scope",
+        "_resolved_scope",
+        "_resolved_config_id",
+        "autouse",
+        "params",
+        "ids",
+        "is_builtin",
+        "owner_order",
+        "is_method",
+    )
 
     def __init__(
         self,
         name: str,
         func: Callable[..., Any],
-        scope: str = "function",
+        scope: Any = "function",
         autouse: bool = False,
         params: Optional[List[Any]] = None,
         ids: Any = None,
         is_builtin: bool = False,
         owner_order: int = 0,
+        is_method: bool = False,
     ) -> None:
         self.name = name
         self.func = func
-        self.scope = scope if scope in SCOPE_ORDER else "function"
+        self.raw_scope = scope
+        self._resolved_scope: Optional[str] = scope if isinstance(scope, str) and scope in SCOPE_ORDER else None
+        self._resolved_config_id: Optional[int] = None
         self.autouse = autouse
         self.params = params
         self.ids = ids
         self.is_builtin = is_builtin
         self.owner_order = owner_order
+        self.is_method = is_method
+
+    @property
+    def scope(self) -> str:
+        if self._resolved_scope is not None:
+            return self._resolved_scope
+        if isinstance(self.raw_scope, str) and self.raw_scope in SCOPE_ORDER:
+            return self.raw_scope
+        return "function"
+
+    def resolve_scope(self, config: Optional[Any]) -> str:
+        if isinstance(self.raw_scope, str):
+            if self.raw_scope not in SCOPE_ORDER:
+                raise ValueError(f"fixture '{self.name}' got unknown scope {self.raw_scope!r}")
+            self._resolved_scope = self.raw_scope
+            return self.raw_scope
+        if callable(self.raw_scope):
+            cfg_id = id(config) if config is not None else None
+            if self._resolved_scope is not None and self._resolved_config_id == cfg_id:
+                return self._resolved_scope
+            res = self.raw_scope(fixture_name=self.name, config=config)
+            if not isinstance(res, str) or res not in SCOPE_ORDER:
+                raise ValueError(
+                    f"fixture '{self.name}' dynamic scope callable returned invalid scope {res!r}"
+                )
+            self._resolved_scope = res
+            self._resolved_config_id = cfg_id
+            return res
+        raise ValueError(f"fixture '{self.name}' got invalid scope {self.raw_scope!r}")
 
 
-def _extract_fixture_def(attr_name: str, obj: Any, owner_order: int) -> Optional[_FixtureDef]:
+class _ActiveFixtureEntry:
+    __slots__ = ("fd_id", "name", "scope", "scope_key", "param_key", "value", "finalizers", "deps")
+
+    def __init__(
+        self,
+        fd_id: Any,
+        name: str,
+        scope: str,
+        scope_key: Any,
+        param_key: Any,
+        value: Any,
+        deps: Optional[set] = None,
+    ) -> None:
+        self.fd_id = fd_id
+        self.name = name
+        self.scope = scope
+        self.scope_key = scope_key
+        self.param_key = param_key
+        self.value = value
+        self.finalizers: List[Callable[[], Any]] = []
+        self.deps: set = set(deps or ())
+
+
+def _extract_fixture_def(
+    attr_name: str,
+    obj: Any,
+    owner_order: int,
+    is_method: bool = False,
+) -> Optional[_FixtureDef]:
     # Guard proxy objects (e.g., werkzeug LocalProxy like flask.current_app / flask.g)
     # whose `__getattr__` raises RuntimeError outside an active context!
     try:
@@ -1838,34 +2439,32 @@ def _extract_fixture_def(attr_name: str, obj: Any, owner_order: int) -> Optional
         if fn is None:
             return None
         scope = getattr(marker, "scope", "function")
-        if callable(scope):
-            scope = "function"
         params = getattr(marker, "params", None)
         return _FixtureDef(
             name=getattr(marker, "name", None) or getattr(obj, "name", None) or attr_name,
             func=fn,
-            scope=str(scope),
+            scope=scope,
             autouse=bool(getattr(marker, "autouse", False)),
             params=list(params) if params is not None else None,
             ids=getattr(marker, "ids", None),
             owner_order=owner_order,
+            is_method=is_method,
         )
 
     # pytest 7.x / early 8.x: _pytestfixturefunction attribute on function
     legacy = getattr(obj, "_pytestfixturefunction", None)
     if legacy is not None:
         scope = getattr(legacy, "scope", "function")
-        if callable(scope):
-            scope = "function"
         params = getattr(legacy, "params", None)
         return _FixtureDef(
             name=getattr(legacy, "name", None) or attr_name,
             func=obj,
-            scope=str(scope),
+            scope=scope,
             autouse=bool(getattr(legacy, "autouse", False)),
             params=list(params) if params is not None else None,
             ids=getattr(legacy, "ids", None),
             owner_order=owner_order,
+            is_method=is_method,
         )
 
     # Kyto built-in shim
@@ -1874,11 +2473,12 @@ def _extract_fixture_def(attr_name: str, obj: Any, owner_order: int) -> Optional
         return _FixtureDef(
             name=shim.get("name") or attr_name,
             func=obj,
-            scope=str(shim.get("scope", "function")),
+            scope=shim.get("scope", "function"),
             autouse=bool(shim.get("autouse", False)),
             params=shim.get("params"),
             ids=shim.get("ids"),
             owner_order=owner_order,
+            is_method=is_method,
         )
 
     return None
@@ -2149,7 +2749,18 @@ def _call_hook_fn(fn: Callable[..., Any], kwargs: Dict[str, Any]) -> Any:
 
 
 class _HookEntry:
-    __slots__ = ("name", "fn", "hookwrapper", "wrapper", "tryfirst", "trylast", "order", "is_builtin")
+    __slots__ = (
+        "name",
+        "fn",
+        "hookwrapper",
+        "wrapper",
+        "tryfirst",
+        "trylast",
+        "order",
+        "is_builtin",
+        "plugin_id",
+        "is_conftest",
+    )
 
     def __init__(
         self,
@@ -2158,6 +2769,8 @@ class _HookEntry:
         meta: Dict[str, Any],
         order: int,
         is_builtin: bool = False,
+        plugin_id: int = 0,
+        is_conftest: bool = False,
     ) -> None:
         self.name = name
         self.fn = fn
@@ -2167,6 +2780,8 @@ class _HookEntry:
         self.trylast = meta["trylast"]
         self.order = order
         self.is_builtin = is_builtin
+        self.plugin_id = plugin_id
+        self.is_conftest = is_conftest
 
 
 class _HookCallerProxy:
@@ -2192,6 +2807,7 @@ class _HookManager:
         "pytest_collection_modifyitems",
         "pytest_deselected",
         "pytest_runtest_makereport",
+        "pytest_assertrepr_compare",
     )
 
     def __init__(self) -> None:
@@ -2201,7 +2817,7 @@ class _HookManager:
         self.deselected_items: List[Any] = []
         self.proxy = _HookCallerProxy(self)
 
-    def register_plugin(self, plugin: Any, is_builtin: bool = False) -> None:
+    def register_plugin(self, plugin: Any, is_builtin: bool = False, is_conftest: bool = False) -> None:
         pid = id(plugin)
         if pid in self._registered_ids:
             return
@@ -2221,14 +2837,31 @@ class _HookManager:
             if not hook_name.startswith("pytest_"):
                 continue
             self._seq += 1
-            entry = _HookEntry(hook_name, fn, meta, self._seq, is_builtin=is_builtin)
+            entry = _HookEntry(
+                hook_name,
+                fn,
+                meta,
+                self._seq,
+                is_builtin=is_builtin,
+                plugin_id=pid,
+                is_conftest=is_conftest,
+            )
             self._entries.setdefault(hook_name, []).append(entry)
 
     def has_hooks(self, hook_name: str) -> bool:
         return bool(self._entries.get(hook_name))
 
-    def _ordered_entries(self, hook_name: str, lifo: bool = True) -> List[_HookEntry]:
+    def _ordered_entries(
+        self,
+        hook_name: str,
+        lifo: bool = True,
+        allowed_conftest_ids: Optional[set] = None,
+    ) -> List[_HookEntry]:
         entries = list(self._entries.get(hook_name, []))
+        if allowed_conftest_ids is not None:
+            entries = [
+                e for e in entries if (not e.is_conftest or e.plugin_id in allowed_conftest_ids)
+            ]
         # Priority buckets: tryfirst (0) -> normal user (1) -> normal builtin (2) -> trylast (3)
         def _key(e: _HookEntry) -> Tuple[int, int]:
             if e.tryfirst:
@@ -2253,13 +2886,16 @@ class _HookManager:
         firstresult: bool = False,
         default_impl: Optional[Callable[..., Any]] = None,
         lifo: bool = True,
+        allowed_conftest_ids: Optional[set] = None,
     ) -> Any:
         if hook_name == "pytest_deselected":
             items = kwargs.get("items")
             if items:
                 self.deselected_items.extend(items)
 
-        ordered = self._ordered_entries(hook_name, lifo=lifo)
+        ordered = self._ordered_entries(
+            hook_name, lifo=lifo, allowed_conftest_ids=allowed_conftest_ids
+        )
         wrappers = [e for e in ordered if e.hookwrapper or e.wrapper]
         impls = [e for e in ordered if not e.hookwrapper and not e.wrapper]
 
@@ -2540,12 +3176,15 @@ class _TestNode:
         marks: List[Any],
         callspec_params: Dict[str, Any],
         indirect_params: Dict[str, Any],
-        fixture_param_choices: Dict[str, Tuple[int, Any]],
+        fixture_param_choices: Dict[Any, Tuple[int, Any]],
         is_unittest: bool,
         config: _KytoConfigObj,
         session: Optional[_Session] = None,
         conftests: Optional[List[Dict[str, Any]]] = None,
         fixturenames: Optional[List[str]] = None,
+        callspec_param_scopes: Optional[Dict[str, str]] = None,
+        scoped_param_keys: Optional[Dict[str, List[Any]]] = None,
+        active_param_keys: Optional[Dict[Any, Any]] = None,
     ) -> None:
         self.nodeid = nodeid
         self.name = name
@@ -2558,8 +3197,11 @@ class _TestNode:
         self.function = func
         self.own_markers = list(marks)
         self.callspec_params = callspec_params
+        self.callspec_param_scopes: Dict[str, str] = dict(callspec_param_scopes or {})
         self.indirect_params = indirect_params
         self.fixture_param_choices = fixture_param_choices
+        self.scoped_param_keys: Dict[str, List[Any]] = dict(scoped_param_keys or {})
+        self.active_param_keys: Dict[Any, Any] = dict(active_param_keys or {})
         self.is_unittest = is_unittest
         self.config = config
         self.session = session
@@ -2567,6 +3209,7 @@ class _TestNode:
         self.fixturenames: List[str] = list(fixturenames or [])
         self.user_properties: List[Tuple[str, Any]] = []
         self.stash = _Stash()
+        self._instance: Any = None
 
         try:
             _, lineno = inspect.getsourcelines(func)
@@ -2578,7 +3221,8 @@ class _TestNode:
         merged_params = dict(callspec_params)
         merged_params.update(indirect_params)
         for k, (_, v) in fixture_param_choices.items():
-            merged_params.setdefault(k, v)
+            if isinstance(k, str):
+                merged_params.setdefault(k, v)
         if merged_params:
             id_part = name[name.find("[") + 1 : -1] if "[" in name and name.endswith("]") else ""
             self.callspec = _CallSpec(merged_params, id_part)
@@ -2588,6 +3232,13 @@ class _TestNode:
         if cls is not None:
             self.keywords[cls.__name__] = 1
         self.keywords[os.path.basename(rel_path)] = 1
+
+    def get_class_instance(self) -> Any:
+        if self.cls is None:
+            return None
+        if self._instance is None:
+            self._instance = self.cls()
+        return self._instance
 
     def iter_markers(self, name: Optional[str] = None):
         for m in self.own_markers:
@@ -2622,12 +3273,16 @@ class _FixtureRequest:
         scope_key: Any,
         param: Any = None,
         has_param: bool = False,
+        fixture_stack_idx: Optional[int] = None,
+        owner_entry: Optional[_ActiveFixtureEntry] = None,
     ) -> None:
         self._runner = runner
         self.node = node
         self.scope = scope
         self.fixturename = fixturename
         self._scope_key = scope_key
+        self._fixture_stack_idx = fixture_stack_idx
+        self._owner_entry = owner_entry
         if has_param:
             self.param = param
         self.config = node.config
@@ -2639,10 +3294,22 @@ class _FixtureRequest:
         self.fspath = node.fspath
 
     def addfinalizer(self, finalizer: Callable[[], Any]) -> None:
-        self._runner.add_finalizer(self.scope, self._scope_key, finalizer)
+        if self._owner_entry is not None:
+            self._owner_entry.finalizers.append(finalizer)
+        else:
+            self._runner.add_finalizer(self.scope, self._scope_key, finalizer)
 
     def getfixturevalue(self, argname: str) -> Any:
-        return self._runner.resolve_fixture(argname, self.node, requesting_scope=self.scope)
+        max_idx: Optional[int] = None
+        if argname == self.fixturename and self._fixture_stack_idx is not None:
+            max_idx = self._fixture_stack_idx - 1
+        return self._runner.resolve_fixture(
+            argname,
+            self.node,
+            requesting_scope=self.scope,
+            max_stack_idx=max_idx,
+            requester_entry=self._owner_entry,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2656,19 +3323,281 @@ class _Metafunc:
         self.module = module
         self.cls = cls
         self.config = config
-        self.calls: List[Tuple[List[str], List[Any], Any, Any]] = []
+        self.calls: List[Tuple[List[str], List[Any], Any, Any, Optional[str]]] = []
 
     def parametrize(self, argnames: Any, argvalues: Iterable[Any], indirect: Any = False, ids: Any = None, scope: Any = None) -> None:
         if isinstance(argnames, str):
             names = [a.strip() for a in argnames.split(",") if a.strip()]
         else:
             names = list(argnames)
-        self.calls.append((names, list(argvalues), ids, indirect))
+        sc = str(scope) if scope is not None and str(scope) in SCOPE_ORDER else None
+        self.calls.append((names, list(argvalues), ids, indirect, sc))
 
 
 # ---------------------------------------------------------------------------
-# Rewritten Source Import Hook
+# Rewritten Source Import Hook & `pytest.register_assert_rewrite` AST Rewriter
 # ---------------------------------------------------------------------------
+
+_AST_CMP_OPS: Dict[type, str] = {
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+    ast.Is: "is",
+    ast.IsNot: "is not",
+    ast.In: "in",
+    ast.NotIn: "not in",
+}
+
+_AST_BIN_OPS: Dict[type, str] = {
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.MatMult: "@",
+    ast.Div: "/",
+    ast.Mod: "%",
+    ast.Pow: "**",
+    ast.LShift: "<<",
+    ast.RShift: ">>",
+    ast.BitOr: "|",
+    ast.BitXor: "^",
+    ast.BitAnd: "&",
+    ast.FloorDiv: "//",
+}
+
+_AST_UNARY_OPS: Dict[type, str] = {
+    ast.Invert: "~",
+    ast.Not: "not",
+    ast.UAdd: "+",
+    ast.USub: "-",
+}
+
+
+def _ast_is_scope_sensitive(node: ast.AST) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, (ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr)):
+            return True
+    return False
+
+
+def _ast_contains_slice(node: ast.AST) -> bool:
+    if isinstance(node, ast.Slice):
+        return True
+    if isinstance(node, ast.Tuple):
+        return any(_ast_contains_slice(e) for e in node.elts)
+    return False
+
+
+def _ast_is_rewritable_call(call: ast.Call) -> bool:
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return False
+    if any(kw.arg is None for kw in call.keywords):
+        return False
+    if isinstance(call.func, ast.Name) and call.func.id in ("super", "locals", "vars", "eval", "exec"):
+        return False
+    if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Call):
+        if isinstance(call.func.value.func, ast.Name) and call.func.value.func.id == "super":
+            return False
+    return True
+
+
+def _ast_unparse_label(node: ast.AST) -> str:
+    try:
+        return " ".join(ast.unparse(node).split())
+    except Exception:
+        return ""
+
+
+class _PythonAssertRewriter(ast.NodeTransformer):
+    """Stdlib AST assertion rewriter for `pytest.register_assert_rewrite(...)` helper modules."""
+
+    def _rt_call(self, method: str, args: List[ast.expr]) -> ast.Call:
+        return ast.Call(
+            func=ast.Attribute(
+                value=ast.Name(id="__kyto_rt__", ctx=ast.Load()),
+                attr=method,
+                ctx=ast.Load(),
+            ),
+            args=args,
+            keywords=[],
+        )
+
+    def _thunk(self, expr: ast.expr) -> ast.Lambda:
+        return ast.Lambda(
+            args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]),
+            body=expr,
+        )
+
+    def _rewrite_subexpr(self, expr: ast.expr, depth: int = 0) -> ast.expr:
+        if depth >= 6:
+            return self._rt_call("e_val", [expr, ast.Constant(_ast_unparse_label(expr))])
+        if isinstance(expr, ast.Constant):
+            return expr
+        if isinstance(expr, ast.Name):
+            return self._rt_call("e_val", [expr, ast.Constant(expr.id)])
+        if isinstance(expr, ast.Attribute):
+            return self._rt_call("e_attr", [self._rewrite_subexpr(expr.value, depth + 1), ast.Constant(expr.attr)])
+        if isinstance(expr, ast.Subscript) and not _ast_contains_slice(expr.slice):
+            return self._rt_call(
+                "e_sub",
+                [self._rewrite_subexpr(expr.value, depth + 1), self._rewrite_subexpr(expr.slice, depth + 1)],
+            )
+        if isinstance(expr, ast.Call) and _ast_is_rewritable_call(expr):
+            fn_node = expr.func if isinstance(expr.func, ast.Name) else self._rewrite_subexpr(expr.func, depth + 1)
+            args_t = ast.Tuple(elts=[self._rewrite_subexpr(a, depth + 1) for a in expr.args], ctx=ast.Load())
+            kws_l = ast.List(
+                elts=[
+                    ast.Tuple(elts=[ast.Constant(kw.arg or ""), self._rewrite_subexpr(kw.value, depth + 1)], ctx=ast.Load())
+                    for kw in expr.keywords
+                ],
+                ctx=ast.Load(),
+            )
+            return self._rt_call("e_call", [fn_node, args_t, kws_l, ast.Constant(_ast_unparse_label(expr.func))])
+        if isinstance(expr, ast.BinOp) and type(expr.op) in _AST_BIN_OPS:
+            return self._rt_call(
+                "e_bin",
+                [
+                    self._rewrite_subexpr(expr.left, depth + 1),
+                    ast.Constant(_AST_BIN_OPS[type(expr.op)]),
+                    self._rewrite_subexpr(expr.right, depth + 1),
+                ],
+            )
+        if isinstance(expr, ast.UnaryOp) and type(expr.op) in _AST_UNARY_OPS:
+            return self._rt_call(
+                "e_unary",
+                [ast.Constant(_AST_UNARY_OPS[type(expr.op)]), self._rewrite_subexpr(expr.operand, depth + 1)],
+            )
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and len(expr.comparators) == 1:
+            op_s = _AST_CMP_OPS.get(type(expr.ops[0]))
+            if op_s is not None:
+                return self._rt_call(
+                    "e_cmp",
+                    [
+                        self._rewrite_subexpr(expr.left, depth + 1),
+                        ast.Constant(op_s),
+                        self._rewrite_subexpr(expr.comparators[0], depth + 1),
+                    ],
+                )
+        if isinstance(expr, ast.BoolOp) and not any(_ast_is_scope_sensitive(v) for v in expr.values):
+            op_s = "and" if isinstance(expr.op, ast.And) else "or"
+            thunks = ast.List(
+                elts=[self._thunk(self._rewrite_subexpr(v, depth + 1)) for v in expr.values],
+                ctx=ast.Load(),
+            )
+            return self._rt_call("e_boolop", [ast.Constant(op_s), thunks])
+        return self._rt_call("e_val", [expr, ast.Constant(_ast_unparse_label(expr))])
+
+    def visit_Assert(self, node: ast.Assert) -> ast.AST:
+        if node.msg is not None and _ast_is_scope_sensitive(node.msg):
+            return node
+        msg_node: ast.expr = ast.Constant(None) if node.msg is None else self._thunk(node.msg)
+        full_lbl = ast.Constant(_ast_unparse_label(node.test))
+        test = node.test
+
+        call_expr: ast.expr
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            op_s = _AST_CMP_OPS.get(type(test.ops[0]), "==")
+            call_expr = self._rt_call(
+                "assert_cmp",
+                [
+                    self._rewrite_subexpr(test.left),
+                    ast.Constant(op_s),
+                    self._rewrite_subexpr(test.comparators[0]),
+                    ast.Constant(_ast_unparse_label(test.left)),
+                    ast.Constant(_ast_unparse_label(test.comparators[0])),
+                    full_lbl,
+                    msg_node,
+                ],
+            )
+        elif (
+            isinstance(test, ast.Compare)
+            and len(test.ops) > 1
+            and not any(_ast_is_scope_sensitive(c) for c in test.comparators)
+        ):
+            steps = ast.List(
+                elts=[
+                    ast.Tuple(
+                        elts=[
+                            ast.Constant(_AST_CMP_OPS.get(type(op), "==")),
+                            self._thunk(self._rewrite_subexpr(c)),
+                            ast.Constant(_ast_unparse_label(c)),
+                        ],
+                        ctx=ast.Load(),
+                    )
+                    for op, c in zip(test.ops, test.comparators)
+                ],
+                ctx=ast.Load(),
+            )
+            call_expr = self._rt_call(
+                "assert_chain",
+                [
+                    self._rewrite_subexpr(test.left),
+                    steps,
+                    ast.Constant(_ast_unparse_label(test.left)),
+                    full_lbl,
+                    msg_node,
+                ],
+            )
+        elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            call_expr = self._rt_call(
+                "assert_not",
+                [
+                    self._rewrite_subexpr(test.operand),
+                    ast.Constant(_ast_unparse_label(test.operand)),
+                    full_lbl,
+                    msg_node,
+                ],
+            )
+        elif isinstance(test, ast.BoolOp) and not any(_ast_is_scope_sensitive(v) for v in test.values):
+            op_s = "and" if isinstance(test.op, ast.And) else "or"
+            thunks = ast.List(
+                elts=[self._thunk(self._rewrite_subexpr(v)) for v in test.values],
+                ctx=ast.Load(),
+            )
+            labels = ast.List(
+                elts=[ast.Constant(_ast_unparse_label(v)) for v in test.values],
+                ctx=ast.Load(),
+            )
+            call_expr = self._rt_call(
+                "assert_boolop",
+                [ast.Constant(op_s), thunks, labels, full_lbl, msg_node],
+            )
+        elif isinstance(test, ast.Call) and _ast_is_rewritable_call(test):
+            fn_node = test.func if isinstance(test.func, ast.Name) else self._rewrite_subexpr(test.func)
+            args_t = ast.Tuple(elts=[self._rewrite_subexpr(a) for a in test.args], ctx=ast.Load())
+            kws_l = ast.List(
+                elts=[
+                    ast.Tuple(elts=[ast.Constant(kw.arg or ""), self._rewrite_subexpr(kw.value)], ctx=ast.Load())
+                    for kw in test.keywords
+                ],
+                ctx=ast.Load(),
+            )
+            arg_lbls = ast.List(elts=[ast.Constant(_ast_unparse_label(a)) for a in test.args], ctx=ast.Load())
+            call_expr = self._rt_call(
+                "assert_call",
+                [fn_node, args_t, kws_l, ast.Constant(_ast_unparse_label(test.func)), arg_lbls, full_lbl, msg_node],
+            )
+        else:
+            call_expr = self._rt_call("assert_truthy", [self._rewrite_subexpr(test), full_lbl, msg_node])
+
+        new_stmt = ast.Expr(value=call_expr)
+        ast.copy_location(new_stmt, node)
+        ast.fix_missing_locations(new_stmt)
+        # Ensure all generated sub-nodes carry the original assert line number for exact tracebacks!
+        for sub in ast.walk(new_stmt):
+            if hasattr(sub, "lineno"):
+                sub.lineno = node.lineno  # type: ignore[attr-defined]
+        return new_stmt
+
+
+def _rewrite_python_ast_asserts(source: str, filename: str) -> types.CodeType:
+    tree = ast.parse(source, filename=filename)
+    tree = _PythonAssertRewriter().visit(tree)
+    ast.fix_missing_locations(tree)
+    return compile(tree, filename, "exec")
+
 
 class _RewrittenLoader(importlib.abc.SourceLoader):
     def __init__(self, fullname: str, path: str, source: str) -> None:
@@ -2688,23 +3617,83 @@ class _RewrittenLoader(importlib.abc.SourceLoader):
         exec(code, module.__dict__)
 
 
+class _RewrittenASTLoader(importlib.abc.Loader):
+    """Loader for helper modules registered via `pytest.register_assert_rewrite(...)`."""
+
+    def __init__(self, fullname: str, path: str, code: types.CodeType, orig_lines: List[str]) -> None:
+        self.fullname = fullname
+        self.path = path
+        self.code = code
+        self.orig_lines = orig_lines
+
+    def create_module(self, spec: Any) -> None:
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        real = os.path.realpath(self.path)
+        size = sum(len(l) for l in self.orig_lines)
+        linecache.cache[self.path] = (size, None, self.orig_lines, self.path)
+        if real != self.path:
+            linecache.cache[real] = (size, None, self.orig_lines, real)
+        module.__dict__["__kyto_rt__"] = __kyto_rt__
+        exec(self.code, module.__dict__)
+
+
 class _RewrittenMetaFinder(importlib.abc.MetaPathFinder):
     def __init__(self) -> None:
         self.by_path: Dict[str, str] = {}
+        self.registered_modules: List[str] = []
+        self._rewritten_modnames: set = set()
+        self._in_find: bool = False
 
     def register(self, abs_path: str, rewritten_source: str) -> None:
         self.by_path[os.path.realpath(abs_path)] = rewritten_source
 
+    def register_module_names(self, *names: str) -> None:
+        for name in names:
+            if name not in self.registered_modules:
+                self.registered_modules.append(name)
+            if name in sys.modules and name not in self._rewritten_modnames:
+                warnings.warn(
+                    f"Module already imported so cannot be rewritten: {name}",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
+    def _matches_registered(self, fullname: str) -> bool:
+        for reg in self.registered_modules:
+            if fullname == reg or fullname.startswith(reg + "."):
+                return True
+        return False
+
     def find_spec(self, fullname: str, path: Any, target: Any = None):
-        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
-        if spec is None or not spec.origin:
+        if self._in_find:
             return None
-        real = os.path.realpath(spec.origin)
-        src = self.by_path.get(real)
-        if src is not None:
-            spec.loader = _RewrittenLoader(fullname, spec.origin, src)
-            return spec
-        return None
+        self._in_find = True
+        try:
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+            if spec is None or not spec.origin:
+                return None
+            real = os.path.realpath(spec.origin)
+            src = self.by_path.get(real)
+            if src is not None:
+                self._rewritten_modnames.add(fullname)
+                spec.loader = _RewrittenLoader(fullname, spec.origin, src)
+                return spec
+            if self._matches_registered(fullname) and spec.origin.endswith(".py") and os.path.isfile(real):
+                try:
+                    with open(real, "r", encoding="utf-8") as fh:
+                        orig_src = fh.read()
+                    orig_lines = orig_src.splitlines(keepends=True)
+                    code = _rewrite_python_ast_asserts(orig_src, spec.origin)
+                    self._rewritten_modnames.add(fullname)
+                    spec.loader = _RewrittenASTLoader(fullname, spec.origin, code, orig_lines)
+                    return spec
+                except Exception:
+                    return None
+            return None
+        finally:
+            self._in_find = False
 
 
 # ---------------------------------------------------------------------------
@@ -2790,10 +3779,157 @@ def _format_traceback(exc_type: type, exc_val: BaseException, exc_tb: Any, style
 # Worker Runner Engine
 # ---------------------------------------------------------------------------
 
+_WARNING_ACTIONS = ("default", "error", "ignore", "always", "module", "once")
+
+
+def _resolve_warning_category(cat_name: str) -> type:
+    if not cat_name:
+        return Warning
+    if "." not in cat_name:
+        import builtins
+
+        cand = getattr(builtins, cat_name, None)
+        if cand is None:
+            pt = sys.modules.get("pytest")
+            if pt is not None:
+                cand = getattr(pt, cat_name, None)
+        if cand is None:
+            raise _KytoUsageError(f"invalid warning category: {cat_name!r}")
+    else:
+        mod_name, attr = cat_name.rsplit(".", 1)
+        try:
+            mod = importlib.import_module(mod_name)
+            cand = getattr(mod, attr)
+        except Exception as exc:
+            raise _KytoUsageError(f"invalid warning category {cat_name!r}: {exc}") from exc
+    if not isinstance(cand, type) or not issubclass(cand, Warning):
+        raise _KytoUsageError(f"invalid warning category: {cat_name!r} is not a Warning subclass")
+    return cand
+
+
+def _parse_warning_filter(arg: str) -> Tuple[str, str, type, str, int]:
+    """Parse a pytest `filterwarnings` / `-W` filter specification into `(action, msg, cat, mod, lineno)`."""
+    parts = arg.split(":")
+    if len(parts) > 5:
+        raise _KytoUsageError(f"too many fields in warning filter: {arg!r}")
+    while len(parts) < 5:
+        parts.append("")
+    raw_action, raw_msg, raw_cat, raw_mod, raw_lineno = [p.strip() for p in parts]
+
+    action_l = raw_action.lower()
+    if action_l in _WARNING_ACTIONS:
+        action = action_l
+    else:
+        matches = [a for a in _WARNING_ACTIONS if a.startswith(action_l) and action_l]
+        if len(matches) == 1:
+            action = matches[0]
+        else:
+            raise _KytoUsageError(f"invalid warning action {raw_action!r} in filter {arg!r}")
+
+    if raw_msg:
+        try:
+            re.compile(raw_msg)
+        except re.error as exc:
+            raise _KytoUsageError(f"invalid regex in warning filter {arg!r}: {exc}") from exc
+
+    category = _resolve_warning_category(raw_cat)
+
+    module = raw_mod
+    if module:
+        if not module.endswith("$") and not module.endswith(r"\Z"):
+            module = module + r"\Z"
+        try:
+            re.compile(module)
+        except re.error as exc:
+            raise _KytoUsageError(f"invalid module regex in warning filter {arg!r}: {exc}") from exc
+
+    if raw_lineno:
+        try:
+            lineno = int(raw_lineno)
+        except ValueError as exc:
+            raise _KytoUsageError(f"invalid lineno {raw_lineno!r} in warning filter {arg!r}") from exc
+        if lineno < 0:
+            raise _KytoUsageError(f"lineno must be >= 0 in warning filter {arg!r}")
+    else:
+        lineno = 0
+
+    return action, raw_msg, category, module, lineno
+
+
+def _apply_parsed_warning_filters(filter_specs: Sequence[str]) -> None:
+    for spec in filter_specs:
+        s = spec.strip()
+        if not s:
+            continue
+        action, msg, cat, mod, lineno = _parse_warning_filter(s)
+        warnings.filterwarnings(action, message=msg, category=cat, module=mod, lineno=lineno)
+
+
+def _call_optional_arg_hook(fn: Callable[..., Any], arg: Any) -> Any:
+    """Invoke an xunit hook passing `arg` iff it accepts a positional parameter."""
+    try:
+        pos_params = [
+            p
+            for p in inspect.signature(fn).parameters.values()
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.VAR_POSITIONAL,
+            )
+        ]
+    except (ValueError, TypeError):
+        pos_params = [1]  # type: ignore[list-item]
+    if pos_params:
+        return fn(arg)
+    return fn()
+
+
+def _call_class_xunit_hook(cls: type, attr_name: str) -> None:
+    fn = getattr(cls, attr_name, None)
+    if not callable(fn):
+        return
+    # Bound `@classmethod` already binds `cls` as `__self__`.
+    if inspect.ismethod(fn) and getattr(fn, "__self__", None) is cls:
+        fn()
+        return
+    _call_optional_arg_hook(fn, cls)
+
+
+class _KytoUnittestResult(unittest.TestResult):
+    """Bridges `unittest.TestCase.run` / `IsolatedAsyncioTestCase.run` into Kyto's outcome/traceback pipeline."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.first_error: Optional[Tuple[Any, Any, Any]] = None
+        self.skip_reason: Optional[str] = None
+        self.unexpected_success: bool = False
+
+    def addError(self, test: Any, err: Any) -> None:
+        if self.first_error is None:
+            self.first_error = err
+
+    def addFailure(self, test: Any, err: Any) -> None:
+        if self.first_error is None:
+            self.first_error = err
+
+    def addSkip(self, test: Any, reason: str) -> None:
+        if self.skip_reason is None:
+            self.skip_reason = reason
+
+    def addExpectedFailure(self, test: Any, err: Any) -> None:
+        if self.first_error is None:
+            self.first_error = err
+
+    def addUnexpectedSuccess(self, test: Any) -> None:
+        self.unexpected_success = True
+
+
 class _WorkerRunner:
     def __init__(self, send_fn: Callable[[Dict[str, Any]], None]) -> None:
         self.send = send_fn
         self.rootdir = os.getcwd()
+        self.import_mode = "prepend"
         self.capture = True
         self.tb_style = "short"
         self.xfail_strict = False
@@ -2810,11 +3946,15 @@ class _WorkerRunner:
             self.usage_error_types,
         ) = _get_outcome_classes()
 
+        global _ACTIVE_REWRITE_FINDER
         self.finder = _RewrittenMetaFinder()
+        _ACTIVE_REWRITE_FINDER = self.finder
         sys.meta_path.insert(0, self.finder)
+        __kyto_rt__.bind_runner(self)
+        self._active_conftest_ids: Optional[set] = None
 
         self.conftest_cache: Dict[str, types.ModuleType] = {}
-        self.conftest_fixtures_cache: Dict[str, Dict[str, _FixtureDef]] = {}
+        self.conftest_fixtures_cache: Dict[str, List[_FixtureDef]] = {}
 
         self.tmp_path_factory = _TmpPathFactory()
         self.user_cache: Optional[_UserCache] = None
@@ -2833,12 +3973,38 @@ class _WorkerRunner:
         self.cov_tracer: Optional[_KytoCoverageTracer] = None
         self.worker_id: str = "master"
 
-        # Active fixture instances & finalizers per scope:
-        # scope -> { scope_key -> { (fixture_name, param_key): value } }
-        self.scope_values: Dict[str, Dict[Any, Dict[Tuple[str, Any], Any]]] = {
+        # Warnings state
+        self._config_filterwarnings: List[str] = []
+        self._cli_pythonwarnings: List[str] = []
+        self._current_warning_nodeid: str = "session"
+        self._orig_showwarning: Any = None
+        self._base_warning_filters: List[Any] = list(warnings.filters)
+
+        # Interactive debugger (`--pdb`, `--pdbcls`, `--trace`, `breakpoint()`) state
+        self.pdb_enabled: bool = False
+        self.trace_enabled: bool = False
+        self._pdb_cls: type = pdb.Pdb
+        self._pdb_quit_requested: bool = False
+        self._orig_breakpointhook: Any = None
+
+        # Logging (`--log-cli-level`, `--log-level`, per-test `caplog`) state
+        self._log_cli_level: Optional[int] = None
+        self._log_cli_format: Optional[str] = None
+        self._log_cli_date_format: Optional[str] = None
+        self._log_level: Optional[int] = None
+        self._log_format: Optional[str] = None
+        self._log_date_format: Optional[str] = None
+        self._live_log_handler: Optional[_LiveLogHandler] = None
+        self._saved_root_log_level: Optional[int] = None
+        self._current_log_nodeid: str = "session"
+        self._current_log_phase: str = "setup"
+
+        # Active fixture entries & standalone scope finalizers per scope:
+        # scope -> { scope_key -> [_ActiveFixtureEntry, ...] } (in creation order)
+        self.scope_entries: Dict[str, Dict[Any, List[_ActiveFixtureEntry]]] = {
             s: {} for s in SCOPE_ORDER
         }
-        # scope -> { scope_key -> [finalizer_fn, ...] }
+        # scope -> { scope_key -> [finalizer_fn, ...] } (standalone finalizers, e.g. xunit/request)
         self.scope_finalizers: Dict[str, Dict[Any, List[Callable[[], Any]]]] = {
             s: {} for s in SCOPE_ORDER
         }
@@ -2853,13 +4019,14 @@ class _WorkerRunner:
         # Active per-test handles
         self._active_capsys: Optional[_CapSys] = None
         self._active_capfd: Optional[_CapFD] = None
+        self._active_caplog: Optional[_CapLog] = None
         self._active_subtests: Optional[_Subtests] = None
         self._active_loop: Optional[asyncio.AbstractEventLoop] = None
 
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()
-        self._current_fixture_map: Dict[str, _FixtureDef] = {}
-        self._resolving_stack: List[str] = []
+        self._current_fixture_map: Dict[str, List[_FixtureDef]] = {}
+        self._resolving_stack: List[Tuple[str, int]] = []
 
     def _get_event_loop(self) -> asyncio.AbstractEventLoop:
         if self._active_loop is None or self._active_loop.is_closed():
@@ -2917,7 +4084,14 @@ class _WorkerRunner:
                     sys.stderr = prev_cs._err
 
         def fx_caplog():
-            cl = _CapLog()
+            if self._active_caplog is not None:
+                yield self._active_caplog
+                return
+            cl = _CapLog(
+                level=self._log_level,
+                fmt=self._log_format,
+                datefmt=self._log_date_format,
+            )
             try:
                 yield cl
             finally:
@@ -2996,16 +4170,215 @@ class _WorkerRunner:
 
         self.hook_manager.register_plugin(_BuiltinFilterPlugin(), is_builtin=True)
 
+    def _showwarning_hook(
+        self,
+        message: Any,
+        category: type,
+        filename: str,
+        lineno: int,
+        file: Any = None,
+        line: Optional[str] = None,
+    ) -> None:
+        # Respect explicit `file=` writes if someone explicitly calls warnings.showwarning(..., file=buf)
+        if file is not None:
+            if self._orig_showwarning is not None:
+                self._orig_showwarning(message, category, filename, lineno, file=file, line=line)
+            return
+        src_line = line if line is not None else linecache.getline(filename, lineno)
+        try:
+            rel_fn = os.path.relpath(filename, self.rootdir)
+        except ValueError:
+            rel_fn = filename
+        self.send(
+            {
+                "event": "warning",
+                "nodeid": self._current_warning_nodeid,
+                "filename": rel_fn,
+                "lineno": int(lineno or 0),
+                "category": getattr(category, "__name__", str(category)),
+                "message": str(message),
+                "source_line": src_line.strip() if src_line else "",
+            }
+        )
+
+    def _configure_warning_filters(self) -> None:
+        """Install pytest-compatible warning filter precedence: defaults -> config filterwarnings -> CLI -W."""
+        warnings.filters[:] = list(self._base_warning_filters)
+        # Match pytest: enable DeprecationWarning / PendingDeprecationWarning / ImportWarning / ResourceWarning by default
+        warnings.simplefilter("default")
+
+        # Gather config filterwarnings (including any added dynamically via `config.addinivalue_line`)
+        cfg_filters: List[str] = list(self._config_filterwarnings)
+        if self.config_obj is not None:
+            raw_ini = self.config_obj._ini_values.get("filterwarnings")
+            if isinstance(raw_ini, list):
+                for item in raw_ini:
+                    s = str(item).strip()
+                    if s and s not in cfg_filters:
+                        cfg_filters.append(s)
+            elif isinstance(raw_ini, str):
+                for line in raw_ini.splitlines():
+                    s = line.strip()
+                    if s and s not in cfg_filters:
+                        cfg_filters.append(s)
+
+        _apply_parsed_warning_filters(cfg_filters)
+        _apply_parsed_warning_filters(self._cli_pythonwarnings)
+
+        if self._orig_showwarning is None:
+            self._orig_showwarning = warnings.showwarning
+        warnings.showwarning = self._showwarning_hook
+
+    def _make_pdb_instance(self) -> Any:
+        runner = self
+        base_cls = self._pdb_cls
+
+        class _KytoPdb(base_cls):  # type: ignore[valid-type,misc]
+            def interaction(self, frame: Any, tb: Any) -> Any:
+                with runner._suspend_capture_for_pdb():
+                    return super().interaction(frame, tb)
+
+        try:
+            return _KytoPdb(stdin=_REAL_STDIN, stdout=_REAL_STDOUT)
+        except TypeError:
+            return _KytoPdb()
+
+    @contextlib.contextmanager
+    def _suspend_capture_for_pdb(self):
+        prev_cs = self._active_capsys
+        prev_cf = self._active_capfd
+        cs_was_active = prev_cs is not None and prev_cs._active
+        cf_was_active = prev_cf is not None and prev_cf._active
+        saved_stdin = sys.stdin
+        saved_stdout = sys.stdout
+        saved_stderr = sys.stderr
+
+        if cf_was_active and prev_cf is not None:
+            prev_cf.stop()
+        if cs_was_active and prev_cs is not None:
+            prev_cs._active = False
+        sys.stdin = _REAL_STDIN
+        sys.stdout = _REAL_STDOUT
+        sys.stderr = _REAL_STDERR
+        self.send({"event": "pdb_enter"})
+        try:
+            yield (_REAL_STDIN, _REAL_STDOUT)
+        finally:
+            try:
+                _REAL_STDOUT.flush()
+                _REAL_STDERR.flush()
+            except Exception:
+                pass
+            self.send({"event": "pdb_exit"})
+            sys.stdin = saved_stdin
+            sys.stdout = saved_stdout
+            sys.stderr = saved_stderr
+            if cs_was_active and prev_cs is not None:
+                prev_cs._active = True
+                sys.stdout = prev_cs._out
+                sys.stderr = prev_cs._err
+            if cf_was_active and prev_cf is not None:
+                prev_cf.start()
+
+    def _breakpointhook(self, *args: Any, **kwargs: Any) -> None:
+        dbg = self._make_pdb_instance()
+        frame = sys._getframe().f_back
+        dbg.set_trace(frame)
+
+    def _enter_post_mortem(self, node: _TestNode, phase: str, exc: BaseException) -> None:
+        msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+        with self._suspend_capture_for_pdb() as (_real_in, real_out):
+            banner = f"\n>>>>>>>>>>>>>>>>>>> PDB post_mortem ({node.nodeid} [{phase}]) >>>>>>>>>>>>>>>>>>>\n"
+            real_out.write(banner)
+            if lr:
+                real_out.write(lr + "\n")
+            elif msg:
+                real_out.write(msg + "\n")
+            real_out.flush()
+            try:
+                dbg = self._pdb_cls(stdin=_REAL_STDIN, stdout=_REAL_STDOUT)
+            except TypeError:
+                dbg = self._pdb_cls()
+            dbg.reset()
+            try:
+                dbg.interaction(None, exc.__traceback__)
+            except bdb.BdbQuit:
+                self._pdb_quit_requested = True
+            if getattr(dbg, "quitting", False):
+                self._pdb_quit_requested = True
+
+    def _configure_pdb_and_logging(self, cmd: Dict[str, Any]) -> None:
+        self.pdb_enabled = bool(cmd.get("pdb", False))
+        self.trace_enabled = bool(cmd.get("trace", False))
+        self._pdb_quit_requested = False
+
+        pdbcls_spec = cmd.get("pdbcls")
+        if pdbcls_spec:
+            if ":" not in pdbcls_spec:
+                raise _KytoUsageError(
+                    f"--pdbcls must be formatted as modulename:classname, got {pdbcls_spec!r}"
+                )
+            mod_name, cls_name = pdbcls_spec.rsplit(":", 1)
+            try:
+                mod = importlib.import_module(mod_name)
+                cls_obj = getattr(mod, cls_name)
+            except Exception as exc:
+                raise _KytoUsageError(f"failed to load --pdbcls {pdbcls_spec!r}: {exc}") from exc
+            self._pdb_cls = cls_obj
+        else:
+            self._pdb_cls = pdb.Pdb
+
+        if self._orig_breakpointhook is None:
+            self._orig_breakpointhook = sys.breakpointhook
+        sys.breakpointhook = self._breakpointhook
+
+        # Configure live CLI logging (`--log-cli-level`) & captured logging (`--log-level`)
+        self._log_cli_level = _parse_log_level(cmd.get("log_cli_level"))
+        self._log_cli_format = cmd.get("log_cli_format")
+        self._log_cli_date_format = cmd.get("log_cli_date_format")
+        self._log_level = _parse_log_level(cmd.get("log_level"))
+        self._log_format = cmd.get("log_format")
+        self._log_date_format = cmd.get("log_date_format")
+
+        if self._live_log_handler is not None:
+            logging.getLogger().removeHandler(self._live_log_handler)
+            self._live_log_handler = None
+        if self._log_cli_level is not None:
+            root_logger = logging.getLogger()
+            if self._saved_root_log_level is None:
+                self._saved_root_log_level = root_logger.level
+            if root_logger.level == logging.NOTSET or root_logger.level > self._log_cli_level:
+                root_logger.setLevel(self._log_cli_level)
+            self._live_log_handler = _LiveLogHandler(
+                self,
+                level=self._log_cli_level,
+                fmt=self._log_cli_format,
+                datefmt=self._log_cli_date_format,
+            )
+            root_logger.addHandler(self._live_log_handler)
+
+    def _configure_sys_path(self, pythonpath: Sequence[str]) -> None:
+        """Configure `sys.path` honoring `--import-mode=prepend|append|importlib` and `pythonpath`."""
+        if self.import_mode == "prepend":
+            if self.rootdir not in sys.path:
+                sys.path.insert(0, self.rootdir)
+        elif self.import_mode == "append":
+            if self.rootdir not in sys.path:
+                sys.path.append(self.rootdir)
+        # In `importlib` mode, do NOT add `rootdir` to `sys.path`!
+
+        # Explicit `pythonpath` ini/toml entries are always prepended (matching pytest's pythonpath plugin).
+        for pp in reversed(pythonpath):
+            abs_pp = pp if os.path.isabs(pp) else os.path.join(self.rootdir, pp)
+            if abs_pp not in sys.path:
+                sys.path.insert(0, abs_pp)
+
     def handle_parse_options(self, cmd: Dict[str, Any]) -> None:
         """Pre-discovery option parsing for custom `pytest_addoption` flags."""
         try:
             self.rootdir = cmd["rootdir"]
-            if self.rootdir not in sys.path:
-                sys.path.insert(0, self.rootdir)
-            for pp in reversed(cmd.get("pythonpath", [])):
-                abs_pp = pp if os.path.isabs(pp) else os.path.join(self.rootdir, pp)
-                if abs_pp not in sys.path:
-                    sys.path.insert(0, abs_pp)
+            self.import_mode = str(cmd.get("import_mode") or "prepend")
+            self._configure_sys_path(cmd.get("pythonpath", []))
 
             if cmd.get("env_vars"):
                 _apply_env_rules(cmd["env_vars"])
@@ -3064,6 +4437,7 @@ class _WorkerRunner:
     def handle_init(self, cmd: Dict[str, Any]) -> None:
         try:
             self.rootdir = cmd["rootdir"]
+            self.import_mode = str(cmd.get("import_mode") or "prepend")
             self.capture = bool(cmd.get("capture", True))
             self.tb_style = cmd.get("tb_style", "short")
             self.xfail_strict = bool(cmd.get("xfail_strict", False))
@@ -3079,13 +4453,8 @@ class _WorkerRunner:
             if cmd.get("failed_first"):
                 self.failed_first_rank = {nid: i for i, nid in enumerate(cmd["failed_first"])}
 
-            # Configure sys.path: pythonpath entries + rootdir
-            if self.rootdir not in sys.path:
-                sys.path.insert(0, self.rootdir)
-            for pp in reversed(cmd.get("pythonpath", [])):
-                abs_pp = pp if os.path.isabs(pp) else os.path.join(self.rootdir, pp)
-                if abs_pp not in sys.path:
-                    sys.path.insert(0, abs_pp)
+            # Configure sys.path respecting `--import-mode` and explicit `pythonpath`
+            self._configure_sys_path(cmd.get("pythonpath", []))
 
             # 1. Apply built-in `pytest-env` rules BEFORE importing conftest.py or tests!
             if cmd.get("env_vars"):
@@ -3125,9 +4494,11 @@ class _WorkerRunner:
             )
             self.session = _Session(self.config_obj)
             self._extra_args = list(cmd.get("extra_args", []))
+            self._config_filterwarnings = list(cmd.get("filterwarnings", []))
+            self._cli_pythonwarnings = list(cmd.get("pythonwarnings", []))
 
             # 4. Load discovered conftest.py files (parent -> child) and run startup hooks:
-            #    pytest_addoption -> option parsing -> pytest_configure -> pytest_sessionstart
+            #    pytest_addoption -> option parsing -> pytest_configure -> warnings -> pytest_sessionstart
             initial_conftests = cmd.get("conftests", [])
             if initial_conftests:
                 self._load_conftests(initial_conftests)
@@ -3153,6 +4524,13 @@ class _WorkerRunner:
             )
             self._configured = True
 
+            # Configure warning filters after pytest_configure (matching pytest's warnings plugin)
+            self._current_warning_nodeid = "config"
+            self._configure_warning_filters()
+
+            # Configure interactive pdb/breakpoint() hook and live/captured logging
+            self._configure_pdb_and_logging(cmd)
+
             self.hook_manager.call_hook(
                 "pytest_sessionstart",
                 {"session": self.session},
@@ -3167,7 +4545,7 @@ class _WorkerRunner:
             msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
             self.send({"event": "init_error", "message": lr or msg, "usage_error": False})
 
-    # ---- Module & Conftest Loading ----
+    # ---- Module & Conftest Loading (`prepend`, `append`, `importlib`) ----
 
     def _compute_module_name(self, abs_path: str) -> Tuple[str, str]:
         """Determine dotted module name respecting `__init__.py` packages, plus sys.path root."""
@@ -3180,7 +4558,109 @@ class _WorkerRunner:
         parts.reverse()
         return ".".join(parts), str(cur)
 
-    def _exec_file_as_module(self, abs_path: str, rewritten_source: Optional[str], mod_name: str) -> types.ModuleType:
+    @staticmethod
+    def _sanitize_mod_part(part: str) -> str:
+        s = re.sub(r"[^A-Za-z0-9_]", "_", part)
+        if not s or s[0].isdigit():
+            s = f"_{s}"
+        return s
+
+    def _compute_importlib_module_name(self, abs_path: str) -> Tuple[str, pathlib.Path]:
+        """
+        Compute a unique dotted module name for `--import-mode=importlib` without mutating `sys.path`.
+        Prefers a matching `sys.path` root INSIDE `rootdir` (e.g., `pythonpath = ["src"]`) for
+        PEP 420 namespace packages, otherwise computes relative to `rootdir`.
+        Returns `(dotted_name, anchor_dir)`.
+        """
+        p = pathlib.Path(abs_path).resolve()
+        root = pathlib.Path(self.rootdir).resolve()
+
+        # Check explicit sys.path roots inside rootdir (longest matching prefix wins, e.g. `root/src`)
+        best_base: Optional[pathlib.Path] = None
+        for sp in sys.path:
+            if not sp:
+                continue
+            try:
+                sp_path = pathlib.Path(sp).resolve()
+                # Only anchor to sys.path entries at or below rootdir (never parent dirs like /tmp!)
+                sp_path.relative_to(root)
+                p.relative_to(sp_path)
+                if best_base is None or len(sp_path.parts) > len(best_base.parts):
+                    best_base = sp_path
+            except Exception:
+                continue
+
+        if best_base is None:
+            try:
+                p.relative_to(root)
+                best_base = root
+            except ValueError:
+                mod_name, pkg_root = self._compute_module_name(abs_path)
+                return mod_name, pathlib.Path(pkg_root)
+
+        rel = p.relative_to(best_base).with_suffix("")
+        parts = [self._sanitize_mod_part(part) for part in rel.parts]
+        return ".".join(parts), best_base
+
+    def _ensure_importlib_parents(self, mod_name: str, anchor_dir: pathlib.Path, file_path: pathlib.Path) -> None:
+        """Create/load parent packages (both regular `__init__.py` and PEP 420 namespace packages) for `importlib` mode."""
+        if "." not in mod_name:
+            return
+        parent_parts = mod_name.split(".")[:-1]
+        # Walk directories corresponding to parent_parts relative to file_path.parent
+        # Reconstruct exact directory chain from anchor_dir down to file_path.parent
+        rel_dir_parts = file_path.parent.relative_to(anchor_dir).parts if file_path.parent != anchor_dir else ()
+        cur_dir = anchor_dir
+        cur_mod_name = ""
+        for idx, part in enumerate(parent_parts):
+            cur_mod_name = f"{cur_mod_name}.{part}" if cur_mod_name else part
+            if idx < len(rel_dir_parts):
+                cur_dir = cur_dir / rel_dir_parts[idx]
+            if cur_mod_name in sys.modules:
+                continue
+            # Try standard import first if anchor is on sys.path (e.g. `src/` namespace package)
+            init_py = cur_dir / "__init__.py"
+            if init_py.is_file():
+                pkg_mod = types.ModuleType(cur_mod_name)
+                pkg_mod.__file__ = str(init_py)
+                pkg_mod.__path__ = [str(cur_dir)]
+                pkg_mod.__package__ = cur_mod_name
+                pkg_mod.__spec__ = importlib.util.spec_from_file_location(
+                    cur_mod_name,
+                    str(init_py),
+                    submodule_search_locations=[str(cur_dir)],
+                )
+                pkg_mod.__dict__["__kyto_rt__"] = __kyto_rt__
+                sys.modules[cur_mod_name] = pkg_mod
+                if "." in cur_mod_name:
+                    gp_name, attr = cur_mod_name.rsplit(".", 1)
+                    gp = sys.modules.get(gp_name)
+                    if gp is not None:
+                        setattr(gp, attr, pkg_mod)
+                src = init_py.read_text(encoding="utf-8")
+                exec(compile(src, str(init_py), "exec"), pkg_mod.__dict__)
+            else:
+                # PEP 420 namespace package (no `__init__.py`)
+                ns_mod = types.ModuleType(cur_mod_name)
+                ns_mod.__path__ = [str(cur_dir)]
+                ns_mod.__package__ = cur_mod_name
+                spec = importlib.machinery.ModuleSpec(cur_mod_name, None, is_package=True)
+                spec.submodule_search_locations = [str(cur_dir)]
+                ns_mod.__spec__ = spec
+                sys.modules[cur_mod_name] = ns_mod
+                if "." in cur_mod_name:
+                    gp_name, attr = cur_mod_name.rsplit(".", 1)
+                    gp = sys.modules.get(gp_name)
+                    if gp is not None:
+                        setattr(gp, attr, ns_mod)
+
+    def _exec_file_as_module(
+        self,
+        abs_path: str,
+        rewritten_source: Optional[str],
+        mod_name: str,
+        importlib_anchor: Optional[pathlib.Path] = None,
+    ) -> types.ModuleType:
         real = os.path.realpath(abs_path)
         if rewritten_source is not None:
             src = rewritten_source
@@ -3201,21 +4681,46 @@ class _WorkerRunner:
 
         # Ensure parent packages exist in sys.modules if dotted name
         if "." in mod_name:
-            parent_name = mod_name.rsplit(".", 1)[0]
-            if parent_name not in sys.modules:
-                try:
-                    importlib.import_module(parent_name)
-                except Exception:
-                    pass
+            if importlib_anchor is not None:
+                self._ensure_importlib_parents(mod_name, importlib_anchor, pathlib.Path(real))
+            else:
+                parent_name = mod_name.rsplit(".", 1)[0]
+                if parent_name not in sys.modules:
+                    try:
+                        importlib.import_module(parent_name)
+                    except Exception:
+                        pass
 
         mod = types.ModuleType(mod_name)
         mod.__file__ = abs_path
         mod.__package__ = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
+        spec = importlib.util.spec_from_file_location(mod_name, abs_path)
+        if spec is not None:
+            mod.__spec__ = spec
         mod.__dict__["__kyto_rt__"] = __kyto_rt__
         sys.modules[mod_name] = mod
 
+        if "." in mod_name:
+            parent_name, attr_name = mod_name.rsplit(".", 1)
+            parent_mod = sys.modules.get(parent_name)
+            if parent_mod is not None:
+                try:
+                    setattr(parent_mod, attr_name, mod)
+                except Exception:
+                    pass
+
         code = compile(src, abs_path, "exec")
-        exec(code, mod.__dict__)
+        if self.capture and self._active_capsys is None:
+            imp_cap = _CapSys()
+            imp_cap.start()
+            self._active_capsys = imp_cap
+            try:
+                exec(code, mod.__dict__)
+            finally:
+                imp_cap.stop()
+                self._active_capsys = None
+        else:
+            exec(code, mod.__dict__)
         return mod
 
     def _load_conftests(self, conftest_payloads: List[Dict[str, Any]]) -> List[types.ModuleType]:
@@ -3227,19 +4732,44 @@ class _WorkerRunner:
                 mods.append(self.conftest_cache[real])
                 continue
             parent_dir = os.path.dirname(real)
-            if parent_dir not in sys.path:
-                sys.path.insert(0, parent_dir)
-            safe_id = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(real, self.rootdir))
-            mod_name = f"_kyto_conftest_{safe_id}"
-            mod = self._exec_file_as_module(abs_p, cf.get("rewritten_source"), mod_name)
+            anchor: Optional[pathlib.Path] = None
+            if self.import_mode == "importlib":
+                mod_name, anchor = self._compute_importlib_module_name(abs_p)
+                existing = sys.modules.get(mod_name)
+                if existing is not None and os.path.realpath(getattr(existing, "__file__", "") or "") != real:
+                    safe_id = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(real, self.rootdir))
+                    mod_name = f"_kyto_conftest_{safe_id}"
+                    anchor = None
+            else:
+                cand_name, pkg_root = self._compute_module_name(abs_p)
+                if self.import_mode == "prepend":
+                    if pkg_root not in sys.path:
+                        sys.path.insert(0, pkg_root)
+                    if parent_dir not in sys.path:
+                        sys.path.insert(0, parent_dir)
+                elif self.import_mode == "append":
+                    if pkg_root not in sys.path:
+                        sys.path.append(pkg_root)
+                    if parent_dir not in sys.path:
+                        sys.path.append(parent_dir)
+                existing = sys.modules.get(cand_name)
+                if existing is None or os.path.realpath(getattr(existing, "__file__", "") or "") == real:
+                    mod_name = cand_name
+                else:
+                    safe_id = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(real, self.rootdir))
+                    mod_name = f"_kyto_conftest_{safe_id}"
+
+            mod = self._exec_file_as_module(
+                abs_p, cf.get("rewritten_source"), mod_name, importlib_anchor=anchor
+            )
             self.conftest_cache[real] = mod
-            fxs: Dict[str, _FixtureDef] = {}
+            fxs: List[_FixtureDef] = []
             for aname, val in vars(mod).items():
                 fd = _extract_fixture_def(aname, val, owner_order=10 + idx)
                 if fd is not None:
-                    fxs[fd.name] = fd
+                    fxs.append(fd)
             self.conftest_fixtures_cache[real] = fxs
-            self.hook_manager.register_plugin(mod)
+            self.hook_manager.register_plugin(mod, is_conftest=True)
             if self._configured and self.config_obj is not None:
                 cfg_hook = getattr(mod, "pytest_configure", None)
                 if callable(cfg_hook):
@@ -3248,15 +4778,32 @@ class _WorkerRunner:
         return mods
 
     def _load_test_module(self, abs_path: str, rewritten_source: Optional[str]) -> types.ModuleType:
+        real = os.path.realpath(abs_path)
+        if self.import_mode == "importlib":
+            mod_name, anchor = self._compute_importlib_module_name(abs_path)
+            existing = sys.modules.get(mod_name)
+            if existing is not None and getattr(existing, "__file__", None):
+                if os.path.realpath(existing.__file__) == real:
+                    return existing
+                safe = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(real, self.rootdir))
+                mod_name = f"_kyto_mod_{safe}"
+                anchor = None
+            return self._exec_file_as_module(abs_path, rewritten_source, mod_name, importlib_anchor=anchor)
+
         mod_name, pkg_root = self._compute_module_name(abs_path)
-        if not sys.path or sys.path[0] != pkg_root:
-            try:
-                sys.path.remove(pkg_root)
-            except ValueError:
-                pass
-            sys.path.insert(0, pkg_root)
+        if self.import_mode == "prepend":
+            if not sys.path or sys.path[0] != pkg_root:
+                try:
+                    sys.path.remove(pkg_root)
+                except ValueError:
+                    pass
+                sys.path.insert(0, pkg_root)
+        elif self.import_mode == "append":
+            if pkg_root not in sys.path:
+                sys.path.append(pkg_root)
+
         # Ensure parent package resolves to pkg_root (avoid colliding with another editable pkg's `tests`)
-        if "." in mod_name:
+        if "." in mod_name and self.import_mode == "prepend":
             top_pkg = mod_name.split(".", 1)[0]
             loaded_top = sys.modules.get(top_pkg)
             if loaded_top is not None:
@@ -3264,12 +4811,26 @@ class _WorkerRunner:
                 if top_file and not os.path.realpath(top_file).startswith(os.path.realpath(pkg_root)):
                     for k in [m for m in list(sys.modules) if m == top_pkg or m.startswith(top_pkg + ".")]:
                         sys.modules.pop(k, None)
-        # Avoid colliding module names across different directories without __init__.py
+
+        # Match pytest's `prepend` / `append` ImportPathMismatchError when two non-package test files
+        # inside the project share the same basename without `__init__.py`!
         existing = sys.modules.get(mod_name)
         if existing is not None and getattr(existing, "__file__", None):
-            if os.path.realpath(existing.__file__) != os.path.realpath(abs_path):
-                safe = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(abs_path, self.rootdir))
-                mod_name = f"_kyto_mod_{safe}"
+            existing_real = os.path.realpath(existing.__file__)
+            if existing_real == real:
+                return existing
+            root_real = os.path.realpath(self.rootdir)
+            if existing_real.startswith(root_real) and real.startswith(root_real):
+                raise ImportError(
+                    f"import file mismatch:\n"
+                    f"imported module {mod_name!r} has this __file__ attribute:\n"
+                    f"  {existing.__file__}\n"
+                    f"which is not the same as the test file we want to collect:\n"
+                    f"  {abs_path}\n"
+                    f"HINT: use --import-mode=importlib or add __init__.py to make packages distinct"
+                )
+            safe = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(abs_path, self.rootdir))
+            mod_name = f"_kyto_mod_{safe}"
         return self._exec_file_as_module(abs_path, rewritten_source, mod_name)
 
     def _collect_fixture_map(
@@ -3277,23 +4838,62 @@ class _WorkerRunner:
         conftests: List[Dict[str, Any]],
         module: types.ModuleType,
         cls: Optional[type],
-    ) -> Dict[str, _FixtureDef]:
-        fmap: Dict[str, _FixtureDef] = dict(self.builtin_fixtures)
+    ) -> Dict[str, List[_FixtureDef]]:
+        """Build per-fixture-name precedence stacks (lowest -> highest) supporting shadowing."""
+        fmap: Dict[str, List[_FixtureDef]] = {
+            name: [fd] for name, fd in self.builtin_fixtures.items()
+        }
+
+        def _push(fd: _FixtureDef) -> None:
+            stack = fmap.setdefault(fd.name, [])
+            if not stack or stack[-1].func is not fd.func or stack[-1].owner_order != fd.owner_order:
+                stack.append(fd)
+
         for cf in conftests:
             real = os.path.realpath(cf["abs_path"])
-            fmap.update(self.conftest_fixtures_cache.get(real, {}))
-        for aname, val in vars(module).items():
-            fd = _extract_fixture_def(aname, val, owner_order=100)
-            if fd is not None:
-                fmap[fd.name] = fd
+            for fd in self.conftest_fixtures_cache.get(real, []):
+                _push(fd)
+
+        # Cache module/class _FixtureDef objects per (container, attr) so id(fd) stays stable
+        # across collection and execution for scoped fixture caching & grouping!
+        mod_fxs = getattr(module, "_kyto_cached_fixtures", None)
+        if mod_fxs is None:
+            mod_fxs = []
+            for aname, val in vars(module).items():
+                fd = _extract_fixture_def(aname, val, owner_order=100, is_method=False)
+                if fd is not None:
+                    mod_fxs.append(fd)
+            try:
+                setattr(module, "_kyto_cached_fixtures", mod_fxs)
+            except Exception:
+                pass
+        for fd in mod_fxs:
+            _push(fd)
+
         if cls is not None:
-            for base in reversed(cls.__mro__):
+            for base_idx, base in enumerate(reversed(cls.__mro__)):
                 if base is object:
                     continue
-                for aname, val in vars(base).items():
-                    fd = _extract_fixture_def(aname, val, owner_order=200)
-                    if fd is not None:
-                        fmap[fd.name] = fd
+                cls_fxs = base.__dict__.get("_kyto_cached_fixtures")
+                if cls_fxs is None:
+                    cls_fxs = []
+                    for aname, raw_val in base.__dict__.items():
+                        if aname == "_kyto_cached_fixtures":
+                            continue
+                        is_meth = not isinstance(raw_val, (staticmethod, classmethod))
+                        val = raw_val.__func__ if isinstance(raw_val, (staticmethod, classmethod)) else raw_val
+                        fd = _extract_fixture_def(
+                            aname, val, owner_order=200 + base_idx, is_method=is_meth
+                        )
+                        if fd is not None:
+                            cls_fxs.append(fd)
+                    try:
+                        setattr(base, "_kyto_cached_fixtures", cls_fxs)
+                    except Exception:
+                        pass
+                for fd in cls_fxs:
+                    _push(fd)
+
         return fmap
 
     # ---- Test Item Expansion (parametrize, parametrized fixtures, generate_tests) ----
@@ -3323,58 +4923,82 @@ class _WorkerRunner:
     def _collect_required_fixture_tree(
         self,
         initial_names: Sequence[str],
-        fmap: Dict[str, _FixtureDef],
+        fmap: Dict[str, List[_FixtureDef]],
         marks: Sequence[Any],
-    ) -> List[str]:
-        """Find all fixtures reachable from initial_names + usefixtures + autouse (topological-ish)."""
-        needed: List[str] = []
-        seen = set()
+    ) -> Tuple[List[str], List[_FixtureDef]]:
+        """
+        Find all fixtures reachable from initial_names + usefixtures + autouse,
+        following fixture shadowing chains (`def db(db):` -> parent `db`).
+        Returns `(unique_fixture_names, reachable_fixture_defs)`.
+        """
+        needed_names: List[str] = []
+        seen_names: set = set()
+        reachable_defs: List[_FixtureDef] = []
+        seen_slots: set = set()
 
-        # Include autouse fixtures
-        queue: List[str] = []
-        for fd in fmap.values():
-            if fd.autouse:
-                queue.append(fd.name)
+        # Queue items are `(name, stack_idx_or_None)`
+        queue: List[Tuple[str, Optional[int]]] = []
+        for fname, stack in fmap.items():
+            # In pytest, if any definition in the stack is autouse, the active override runs automatically.
+            if any(fd.autouse for fd in stack):
+                queue.append((fname, len(stack) - 1))
         for m in marks:
             if m.name == "usefixtures":
                 for arg in m.args:
-                    queue.append(str(arg))
-        queue.extend(initial_names)
+                    queue.append((str(arg), None))
+        for nm in initial_names:
+            queue.append((nm, None))
 
         while queue:
-            name = queue.pop(0)
-            if name in seen or name == "request":
+            name, explicit_idx = queue.pop(0)
+            if name == "request":
                 continue
-            seen.add(name)
-            needed.append(name)
-            fd = fmap.get(name)
-            if fd is not None:
-                for dep in self._get_func_argnames(fd.func, is_method=False):
-                    if dep not in seen:
-                        queue.append(dep)
-        return needed
+            stack = fmap.get(name)
+            if not stack:
+                if name not in seen_names:
+                    seen_names.add(name)
+                    needed_names.append(name)
+                continue
+            idx = (len(stack) - 1) if explicit_idx is None else explicit_idx
+            if idx < 0 or idx >= len(stack):
+                continue
+            slot = (name, idx)
+            if slot in seen_slots:
+                continue
+            seen_slots.add(slot)
+            if name not in seen_names:
+                seen_names.add(name)
+                needed_names.append(name)
+            fd = stack[idx]
+            reachable_defs.append(fd)
+            for dep in self._get_func_argnames(fd.func, is_method=fd.is_method):
+                if dep == name:
+                    if idx > 0:
+                        queue.append((dep, idx - 1))
+                else:
+                    queue.append((dep, None))
+        return needed_names, reachable_defs
 
     def _expand_parametrize_layers(
         self,
-        param_marks: List[Tuple[List[str], List[Any], Any, Any]],
-    ) -> List[Tuple[Dict[str, Any], Dict[str, Any], List[Any], List[str]]]:
+        param_marks: List[Tuple[List[str], List[Any], Any, Any, Optional[str]]],
+    ) -> List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str], List[Any], List[str], List[Tuple[str, str, int]]]]:
         """
-        Expands a list of `(argnames, argvalues, ids, indirect)` layers into concrete cases:
-        each case is `(direct_params, indirect_params, extra_marks, id_parts)`.
+        Expands a list of `(argnames, argvalues, ids, indirect, scope)` layers into concrete cases:
+        each case is `(direct_params, indirect_params, param_scopes, extra_marks, id_parts, scoped_direct_keys)`.
         """
         if not param_marks:
-            return [({}, {}, [], [])]
+            return [({}, {}, {}, [], [], [])]
 
-        layer_options: List[List[Tuple[Dict[str, Any], Dict[str, Any], List[Any], str]]] = []
-        for names, values, ids_spec, indirect in param_marks:
+        layer_options: List[List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str], List[Any], str, Optional[Tuple[str, str, int]]]]] = []
+        for layer_idx, (names, values, ids_spec, indirect, layer_scope) in enumerate(param_marks):
             opts = []
             if not values:
                 skip_m = _ShimMark("skip", (), {"reason": f"got empty parameter set {names!r}"})
                 empty_id = "-".join(f"{n}0" for n in names) or "empty"
-                opts.append(({n: None for n in names}, {}, [skip_m], empty_id))
+                opts.append(({n: None for n in names}, {}, {}, [skip_m], empty_id, None))
                 layer_options.append(opts)
                 continue
-            # Resolve callable or sequence `ids=`
             explicit_ids: Optional[List[Optional[str]]] = None
             if ids_spec is not None and not callable(ids_spec):
                 explicit_ids = list(ids_spec)
@@ -3399,7 +5023,6 @@ class _WorkerRunner:
                         f"parametrize expected {len(names)} values for {names}, got {len(vals)}"
                     )
 
-                # Determine ID string
                 if item_id is not None:
                     cid = str(item_id)
                 elif explicit_ids is not None and idx < len(explicit_ids) and explicit_ids[idx] is not None:
@@ -3416,6 +5039,7 @@ class _WorkerRunner:
 
                 direct_p: Dict[str, Any] = {}
                 indirect_p: Dict[str, Any] = {}
+                p_scopes: Dict[str, str] = {}
                 for n, v in zip(names, vals):
                     is_ind = (indirect is True) or (
                         isinstance(indirect, (list, tuple, set)) and n in indirect
@@ -3424,21 +5048,32 @@ class _WorkerRunner:
                         indirect_p[n] = v
                     else:
                         direct_p[n] = v
-                opts.append((direct_p, indirect_p, extra_marks, cid))
+                    if layer_scope is not None:
+                        p_scopes[n] = layer_scope
+
+                scoped_key = None
+                if layer_scope in ("session", "package", "module", "class"):
+                    scoped_key = (layer_scope, f"param:{','.join(names)}:{layer_idx}", idx)
+                opts.append((direct_p, indirect_p, p_scopes, extra_marks, cid, scoped_key))
             layer_options.append(opts)
 
-        cases: List[Tuple[Dict[str, Any], Dict[str, Any], List[Any], List[str]]] = []
+        cases: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str], List[Any], List[str], List[Tuple[str, str, int]]]] = []
         for combo in itertools.product(*layer_options):
             d_all: Dict[str, Any] = {}
             i_all: Dict[str, Any] = {}
+            s_all: Dict[str, str] = {}
             m_all: List[Any] = []
             id_parts: List[str] = []
-            for dp, ip, ms, cid in combo:
+            sk_all: List[Tuple[str, str, int]] = []
+            for dp, ip, ps, ms, cid, sk in combo:
                 d_all.update(dp)
                 i_all.update(ip)
+                s_all.update(ps)
                 m_all.extend(ms)
                 id_parts.append(cid)
-            cases.append((d_all, i_all, m_all, id_parts))
+                if sk is not None:
+                    sk_all.append(sk)
+            cases.append((d_all, i_all, s_all, m_all, id_parts, sk_all))
         return cases
 
     def _collect_module_nodes(
@@ -3451,8 +5086,13 @@ class _WorkerRunner:
         node_selectors: List[str],
         apply_hooks: bool = True,
     ) -> Tuple[List[_TestNode], int]:
-        cf_mods = self._load_conftests(conftests)
-        mod = self._load_test_module(abs_path, rewritten_source)
+        prev_warn_nid = self._current_warning_nodeid
+        self._current_warning_nodeid = rel_path
+        try:
+            cf_mods = self._load_conftests(conftests)
+            mod = self._load_test_module(abs_path, rewritten_source)
+        finally:
+            self._current_warning_nodeid = prev_warn_nid
         mod_marks = _extract_marks(mod)
 
         generate_hooks = []
@@ -3527,7 +5167,7 @@ class _WorkerRunner:
 
             # Extract `@pytest.mark.parametrize` layers in pytest's exact application order
             # (bottom decorator first, matching `pytestmark` order).
-            param_layers: List[Tuple[List[str], List[Any], Any, Any]] = []
+            param_layers: List[Tuple[List[str], List[Any], Any, Any, Optional[str]]] = []
             for mark_src in (cls_marks, fn_marks):
                 for m in mark_src:
                     if m.name == "parametrize":
@@ -3535,11 +5175,13 @@ class _WorkerRunner:
                         argvalues = m.args[1] if len(m.args) > 1 else m.kwargs.get("argvalues", [])
                         ids_spec = m.kwargs.get("ids")
                         indirect = m.kwargs.get("indirect", False)
+                        raw_scope = m.kwargs.get("scope")
+                        p_scope = str(raw_scope) if raw_scope is not None and str(raw_scope) in SCOPE_ORDER else None
                         if isinstance(argnames, str):
                             names = [a.strip() for a in argnames.split(",") if a.strip()]
                         else:
                             names = list(argnames)
-                        param_layers.append((names, list(argvalues), ids_spec, indirect))
+                        param_layers.append((names, list(argvalues), ids_spec, indirect, p_scope))
 
             # Invoke `pytest_generate_tests` hooks if any
             func_argnames = self._get_func_argnames(func_obj, is_method=(cls is not None))
@@ -3552,16 +5194,16 @@ class _WorkerRunner:
             # Expand parametrize layers
             param_cases = self._expand_parametrize_layers(param_layers)
 
-            # Check for parametrized fixtures reachable by this test!
-            needed_fxs = self._collect_required_fixture_tree(func_argnames, fmap, all_marks)
-            parametrized_fxs: List[_FixtureDef] = []
-            for fx_name in needed_fxs:
-                fd = fmap.get(fx_name)
-                if fd is not None and fd.params is not None:
-                    parametrized_fxs.append(fd)
+            # Check for parametrized fixtures reachable by this test (following shadowing chains)!
+            # Order stably by scope (session -> package -> module -> class -> function) matching pytest!
+            needed_fxs, reachable_defs = self._collect_required_fixture_tree(func_argnames, fmap, all_marks)
+            parametrized_fxs: List[_FixtureDef] = [
+                fd for fd in reachable_defs if fd.params is not None
+            ]
+            parametrized_fxs.sort(key=lambda fd: SCOPE_ORDER[fd.resolve_scope(self.config_obj)])
 
-            # Build fixture param combinations
-            fx_param_combos: List[Tuple[Dict[str, Tuple[int, Any]], List[str], List[Any]]] = []
+            # Build fixture param combinations keyed by `_FixtureDef` id (supporting shadowed param fixtures!)
+            fx_param_combos: List[Tuple[Dict[Any, Tuple[int, Any]], List[Tuple[_FixtureDef, int, Any]], List[str], List[Any]]] = []
             if parametrized_fxs:
                 fx_layers = []
                 for fd in parametrized_fxs:
@@ -3583,27 +5225,32 @@ class _WorkerRunner:
                                 pid = str(fd.ids(actual_val))
                             else:
                                 pid = _format_param_id(actual_val, fd.name, pidx)
-                        layer.append((fd.name, pidx, actual_val, pid, p_marks))
+                        layer.append((fd, pidx, actual_val, pid, p_marks))
                     fx_layers.append(layer)
                 for combo in itertools.product(*fx_layers):
-                    choices = {}
+                    choices: Dict[Any, Tuple[int, Any]] = {}
+                    fd_choices: List[Tuple[_FixtureDef, int, Any]] = []
                     ids_p = []
                     ms = []
-                    for fname, pidx, aval, pid, pms in combo:
-                        choices[fname] = (pidx, aval)
+                    for fd, pidx, aval, pid, pms in combo:
+                        choices[id(fd)] = (pidx, aval)
+                        choices.setdefault(fd.name, (pidx, aval))
+                        fd_choices.append((fd, pidx, aval))
                         ids_p.append(pid)
                         ms.extend(pms)
-                    fx_param_combos.append((choices, ids_p, ms))
+                    fx_param_combos.append((choices, fd_choices, ids_p, ms))
             else:
-                fx_param_combos.append(({}, [], []))
+                fx_param_combos.append(({}, [], [], []))
 
             # Combine parametrize cases x fixture param combos
-            for direct_p, indirect_p, p_marks, p_id_parts in param_cases:
-                for fx_choices, fx_id_parts, fx_marks in fx_param_combos:
-                    # Merge indirect params into fixture_param_choices
+            for direct_p, indirect_p, p_scopes, p_marks, p_id_parts, scoped_direct_keys in param_cases:
+                for fx_choices, fd_choices, fx_id_parts, fx_marks in fx_param_combos:
                     merged_fx_choices = dict(fx_choices)
                     for k, v in indirect_p.items():
                         merged_fx_choices[k] = (-1, v)
+                        stack_k = fmap.get(k)
+                        if stack_k:
+                            merged_fx_choices[id(stack_k[-1])] = (-1, v)
 
                     all_id_parts = fx_id_parts + p_id_parts
                     if all_id_parts:
@@ -3615,7 +5262,6 @@ class _WorkerRunner:
                         item_name = func_name
 
                     node_marks = list(all_marks) + p_marks + fx_marks
-                    mark_names = [m.name for m in node_marks]
 
                     # Apply explicit node_selectors (e.g. `test_add[1-2]` or `TestA::test_b`)
                     if node_selectors:
@@ -3633,6 +5279,30 @@ class _WorkerRunner:
                     if self.lastfailed_set is not None and full_nodeid not in self.lastfailed_set:
                         deselected += 1
                         continue
+
+                    # Build scoped parameter grouping keys for `session`/`package`/`module`/`class`
+                    scoped_keys: Dict[str, List[Any]] = {}
+                    active_pkeys: Dict[Any, Any] = {}
+                    for fd, pidx, aval in fd_choices:
+                        sc = fd.resolve_scope(self.config_obj)
+                        pkey = _canonical_param_key(pidx, aval)
+                        active_pkeys[id(fd)] = pkey
+                        if sc in _SCOPED_GROUP_ORDER:
+                            skey = self._scope_key_from_parts(sc, abs_path, cls)
+                            scoped_keys.setdefault(sc, []).append((id(fd), skey, pkey))
+                    for k, v in indirect_p.items():
+                        stack_k = fmap.get(k)
+                        if stack_k:
+                            top_fd = stack_k[-1]
+                            sc = p_scopes.get(k) or top_fd.resolve_scope(self.config_obj)
+                            pkey = _canonical_param_key(-1, v)
+                            active_pkeys[id(top_fd)] = pkey
+                            if sc in _SCOPED_GROUP_ORDER:
+                                skey = self._scope_key_from_parts(sc, abs_path, cls)
+                                scoped_keys.setdefault(sc, []).append((id(top_fd), skey, pkey))
+                    for sc, layer_id, idx_val in scoped_direct_keys:
+                        skey = self._scope_key_from_parts(sc, abs_path, cls)
+                        scoped_keys.setdefault(sc, []).append((layer_id, skey, ("idx", idx_val)))
 
                     nodes.append(
                         _TestNode(
@@ -3652,6 +5322,9 @@ class _WorkerRunner:
                             session=self.session,
                             conftests=conftests,
                             fixturenames=needed_fxs,
+                            callspec_param_scopes=p_scopes,
+                            scoped_param_keys=scoped_keys,
+                            active_param_keys=active_pkeys,
                         )
                     )
 
@@ -3661,8 +5334,77 @@ class _WorkerRunner:
 
         return nodes, deselected
 
+    def _scope_key_from_parts(self, scope: str, abs_path: str, cls: Optional[type]) -> Any:
+        if scope == "session":
+            return "session"
+        if scope == "package":
+            return os.path.dirname(abs_path)
+        if scope == "module":
+            return abs_path
+        if scope == "class":
+            return (abs_path, cls.__name__) if cls is not None else (abs_path, None)
+        return abs_path
+
+    def _reorder_items_by_fixture_scope(self, nodes: List[_TestNode]) -> List[_TestNode]:
+        """
+        Group items by higher-scoped parametrized fixtures (`class` -> `module` -> `package` -> `session`)
+        so each scoped fixture parameter value is set up and torn down at most once, matching pytest.
+        """
+        if len(nodes) <= 1:
+            return nodes
+        if not any(n.scoped_param_keys for n in nodes):
+            return nodes
+
+        items = list(nodes)
+        for scope in _SCOPED_GROUP_ORDER:
+            # Check if any item has keys at this scope
+            if not any(n.scoped_param_keys.get(scope) for n in items):
+                continue
+
+            # Collect distinct fixture/param slots at this scope in reverse discovery order
+            # so the outermost/earliest fixture takes top priority within the scope.
+            slot_ids: List[Any] = []
+            seen_slots: set = set()
+            for n in items:
+                for fx_id, _skey, _pkey in n.scoped_param_keys.get(scope, []):
+                    if fx_id not in seen_slots:
+                        seen_slots.add(fx_id)
+                        slot_ids.append(fx_id)
+
+            for target_fx in reversed(slot_ids):
+                by_key: Dict[Any, List[int]] = {}
+                item_key: List[Optional[Any]] = [None] * len(items)
+                for idx, n in enumerate(items):
+                    matched_k = None
+                    for fx_id, skey, pkey in n.scoped_param_keys.get(scope, []):
+                        if fx_id == target_fx:
+                            matched_k = (fx_id, skey, pkey)
+                            break
+                    item_key[idx] = matched_k
+                    if matched_k is not None:
+                        by_key.setdefault(matched_k, []).append(idx)
+
+                placed: set = set()
+                new_items: List[_TestNode] = []
+                for idx in range(len(items)):
+                    if idx in placed:
+                        continue
+                    k = item_key[idx]
+                    if k is None:
+                        placed.add(idx)
+                        new_items.append(items[idx])
+                        continue
+                    for j in by_key[k]:
+                        if j not in placed:
+                            placed.add(j)
+                            new_items.append(items[j])
+                items = new_items
+
+        return items
+
     def _apply_collection_hooks(self, nodes: List[_TestNode]) -> Tuple[List[_TestNode], int]:
-        """Run `pytest_collection_modifyitems` (including built-in -m/-k), `--randomly`, and `--ff`."""
+        """Run scoped fixture grouping, `pytest_collection_modifyitems` (including -m/-k), `--randomly`, and `--ff`."""
+        nodes = self._reorder_items_by_fixture_scope(nodes)
         self.hook_manager.deselected_items.clear()
         initial_count = len(nodes)
         if self.session is not None:
@@ -3683,8 +5425,6 @@ class _WorkerRunner:
 
         # Apply `pytest-randomly` reorganization if enabled
         if self.randomly_seed is not None and self.randomly_reorganize:
-            # Derive deterministic per-module seed when running single-module under `-n`,
-            # or use global seed when shuffling across multiple modules.
             if nodes and len({n.rel_path for n in nodes}) == 1:
                 h = hashlib.sha256(f"{self.randomly_seed}:{nodes[0].rel_path}".encode("utf-8")).digest()
                 mod_seed = int.from_bytes(h[:8], "little")
@@ -3712,10 +5452,8 @@ class _WorkerRunner:
     def add_finalizer(self, scope: str, scope_key: Any, fn: Callable[[], Any]) -> None:
         self.scope_finalizers[scope].setdefault(scope_key, []).append(fn)
 
-    def _teardown_scope(self, scope: str, scope_key: Any) -> List[Tuple[str, BaseException, Any]]:
+    def _run_finalizer_list(self, scope: str, fins: List[Callable[[], Any]]) -> List[Tuple[str, BaseException, Any]]:
         errors: List[Tuple[str, BaseException, Any]] = []
-        fins = self.scope_finalizers[scope].pop(scope_key, [])
-        self.scope_values[scope].pop(scope_key, None)
         for fn in reversed(fins):
             try:
                 res = fn()
@@ -3723,6 +5461,74 @@ class _WorkerRunner:
                     self._get_event_loop().run_until_complete(res)
             except BaseException as exc:
                 errors.append((scope, exc, exc.__traceback__))
+        return errors
+
+    def _teardown_scope(self, scope: str, scope_key: Any) -> List[Tuple[str, BaseException, Any]]:
+        errors: List[Tuple[str, BaseException, Any]] = []
+        # First tear down standalone finalizers registered after entries (LIFO), then entries in reverse creation order
+        fins = self.scope_finalizers[scope].pop(scope_key, [])
+        errors.extend(self._run_finalizer_list(scope, fins))
+        entries = self.scope_entries[scope].pop(scope_key, [])
+        for entry in reversed(entries):
+            errors.extend(self._run_finalizer_list(scope, entry.finalizers))
+            entry.finalizers.clear()
+        return errors
+
+    def _teardown_entry_and_dependents(
+        self,
+        target_scope: str,
+        target_scope_key: Any,
+        target_fd_id: Any,
+    ) -> List[Tuple[str, BaseException, Any]]:
+        """Tear down a specific active fixture entry and all active entries transitively depending on it (LIFO)."""
+        target_id = (target_scope, target_scope_key, target_fd_id)
+        to_remove: set = {target_id}
+
+        # Fixed-point closure across all scopes to find transitive dependents
+        changed = True
+        while changed:
+            changed = False
+            for sc in ("function", "class", "module", "package", "session"):
+                for skey, entries in self.scope_entries[sc].items():
+                    for e in entries:
+                        eid = (sc, skey, e.fd_id)
+                        if eid not in to_remove and (e.deps & to_remove):
+                            to_remove.add(eid)
+                            changed = True
+
+        errors: List[Tuple[str, BaseException, Any]] = []
+        # Tear down narrowest scope -> widest scope, reverse creation order within each scope
+        for sc in ("function", "class", "module", "package", "session"):
+            for skey in list(self.scope_entries[sc].keys()):
+                entries = self.scope_entries[sc].get(skey, [])
+                kept: List[_ActiveFixtureEntry] = []
+                doomed: List[_ActiveFixtureEntry] = []
+                for e in entries:
+                    if (sc, skey, e.fd_id) in to_remove:
+                        doomed.append(e)
+                    else:
+                        kept.append(e)
+                if doomed:
+                    if kept:
+                        self.scope_entries[sc][skey] = kept
+                    else:
+                        self.scope_entries[sc].pop(skey, None)
+                    for e in reversed(doomed):
+                        errors.extend(self._run_finalizer_list(sc, e.finalizers))
+                        e.finalizers.clear()
+        return errors
+
+    def _teardown_stale_param_fixtures(self, next_node: _TestNode) -> List[Tuple[str, BaseException, Any]]:
+        """Tear down active higher-scoped parametrized fixtures whose parameter is not reused by `next_node`."""
+        errors: List[Tuple[str, BaseException, Any]] = []
+        for sc in ("class", "module", "package", "session"):
+            for skey in list(self.scope_entries[sc].keys()):
+                entries = list(self.scope_entries[sc].get(skey, []))
+                for e in reversed(entries):
+                    if e.param_key is None:
+                        continue
+                    if next_node.active_param_keys.get(e.fd_id) != e.param_key:
+                        errors.extend(self._teardown_entry_and_dependents(sc, skey, e.fd_id))
         return errors
 
     def _transition_scopes(self, new_pkg: str, new_mod: str, new_cls: Optional[Tuple[str, str]]) -> List[Tuple[str, BaseException, Any]]:
@@ -3754,10 +5560,14 @@ class _WorkerRunner:
         name: str,
         node: _TestNode,
         requesting_scope: str = "function",
+        max_stack_idx: Optional[int] = None,
+        requester_entry: Optional[_ActiveFixtureEntry] = None,
     ) -> Any:
-        # Direct callspec param (non-indirect) is available to test functions and function-scoped fixtures
-        if requesting_scope == "function" and name in node.callspec_params:
-            return node.callspec_params[name]
+        # Direct callspec param (non-indirect) is available at its declared scope (default: function) or narrower
+        if max_stack_idx is None and name in node.callspec_params:
+            param_scope = node.callspec_param_scopes.get(name, "function")
+            if SCOPE_ORDER[param_scope] <= SCOPE_ORDER[requesting_scope]:
+                return node.callspec_params[name]
 
         if name == "request":
             return _FixtureRequest(
@@ -3766,64 +5576,110 @@ class _WorkerRunner:
                 scope=requesting_scope,
                 fixturename=None,
                 scope_key=self._scope_key_for(requesting_scope, node),
+                owner_entry=requester_entry,
             )
 
-        fd = self._current_fixture_map.get(name)
-        if fd is None:
+        stack = self._current_fixture_map.get(name)
+        if not stack:
             raise LookupError(f"fixture '{name}' not found")
 
+        idx = (len(stack) - 1) if max_stack_idx is None else max_stack_idx
+        if idx < 0:
+            cycle = " -> ".join([n for n, _ in self._resolving_stack] + [name])
+            raise RuntimeError(f"Recursive fixture dependency detected: {cycle}")
+        fd = stack[idx]
+
+        # Resolve dynamic callable scope (`scope=callable`) against config
+        fd_scope = fd.resolve_scope(self.config_obj)
+
         # Validate scope compatibility (a wider-scoped fixture cannot depend on a narrower one)
-        if SCOPE_ORDER[fd.scope] > SCOPE_ORDER[requesting_scope]:
+        if SCOPE_ORDER[fd_scope] > SCOPE_ORDER[requesting_scope]:
             raise RuntimeError(
-                f"ScopeMismatch: You tried to access the {fd.scope} scoped fixture {name} "
+                f"ScopeMismatch: You tried to access the {fd_scope} scoped fixture {name} "
                 f"with a {requesting_scope} scoped request object"
             )
 
-        if name in self._resolving_stack:
-            cycle = " -> ".join(self._resolving_stack + [name])
+        slot = (name, idx)
+        if slot in self._resolving_stack:
+            cycle = " -> ".join([n for n, _ in self._resolving_stack] + [name])
             raise RuntimeError(f"Recursive fixture dependency detected: {cycle}")
 
-        scope_key = self._scope_key_for(fd.scope, node)
-        param_choice = node.fixture_param_choices.get(name)
-        # Include param index/identity in cache key so parametrized fixtures stay distinct
+        scope_key = self._scope_key_for(fd_scope, node)
+        # Match fixture param by exact FixtureDef identity first, falling back to indirect name on top override
+        param_choice = node.fixture_param_choices.get(id(fd))
+        if param_choice is None and idx == len(stack) - 1 and name in node.indirect_params:
+            param_choice = (-1, node.indirect_params[name])
         if param_choice is not None:
             pidx, pval = param_choice
-            cache_key = (name, pidx if pidx >= 0 else id(pval))
+            param_key = _canonical_param_key(pidx, pval)
         else:
-            cache_key = (name, None)
+            param_key = None
 
-        bucket = self.scope_values[fd.scope].setdefault(scope_key, {})
-        if cache_key in bucket:
-            return bucket[cache_key]
+        fd_id = id(fd)
+        entries = self.scope_entries[fd_scope].setdefault(scope_key, [])
+        existing_entry: Optional[_ActiveFixtureEntry] = None
+        for e in entries:
+            if e.fd_id == fd_id:
+                existing_entry = e
+                break
 
-        self._resolving_stack.append(name)
+        if existing_entry is not None:
+            if existing_entry.param_key == param_key:
+                if requester_entry is not None:
+                    requester_entry.deps.add((fd_scope, scope_key, fd_id))
+                return existing_entry.value
+            # Active parametrized fixture has a different parameter -> tear it down cleanly first!
+            self._teardown_entry_and_dependents(fd_scope, scope_key, fd_id)
+            entries = self.scope_entries[fd_scope].setdefault(scope_key, [])
+
+        # Pre-create entry so `request.addfinalizer` and dependency tracking bind directly to it
+        entry = _ActiveFixtureEntry(
+            fd_id=fd_id,
+            name=name,
+            scope=fd_scope,
+            scope_key=scope_key,
+            param_key=param_key,
+            value=None,
+        )
+
+        self._resolving_stack.append(slot)
         try:
-            # Resolve fixture's own dependencies
-            is_method = (
-                node.cls is not None
-                and hasattr(node.cls, fd.func.__name__)
-                and getattr(node.cls, fd.func.__name__, None) is not None
-                and fd.owner_order >= 200
-            )
-            dep_names = self._get_func_argnames(fd.func, is_method=is_method)
+            dep_names = self._get_func_argnames(fd.func, is_method=fd.is_method)
             kwargs: Dict[str, Any] = {}
             for dep in dep_names:
                 if dep == "request":
                     kwargs["request"] = _FixtureRequest(
                         runner=self,
                         node=node,
-                        scope=fd.scope,
+                        scope=fd_scope,
                         fixturename=name,
                         scope_key=scope_key,
                         param=param_choice[1] if param_choice is not None else None,
                         has_param=param_choice is not None,
+                        fixture_stack_idx=idx,
+                        owner_entry=entry,
+                    )
+                elif dep == name:
+                    # Fixture shadowing (`def db(db):`): resolve parent fixture one level down the stack!
+                    kwargs[dep] = self.resolve_fixture(
+                        dep,
+                        node,
+                        requesting_scope=fd_scope,
+                        max_stack_idx=idx - 1,
+                        requester_entry=entry,
                     )
                 else:
-                    kwargs[dep] = self.resolve_fixture(dep, node, requesting_scope=fd.scope)
+                    kwargs[dep] = self.resolve_fixture(
+                        dep,
+                        node,
+                        requesting_scope=fd_scope,
+                        max_stack_idx=None,
+                        requester_entry=entry,
+                    )
 
             call_fn = fd.func
-            if is_method and node.cls is not None:
-                instance = node.cls()
+            if fd.is_method and node.cls is not None:
+                instance = node.get_class_instance() if fd_scope == "function" else node.cls()
                 call_fn = functools.partial(fd.func, instance)
 
             # Execute fixture: async gen, async func, sync gen (yield), or plain sync func
@@ -3840,7 +5696,7 @@ class _WorkerRunner:
                     finally:
                         await ag.aclose()
 
-                self.add_finalizer(fd.scope, scope_key, _fin_agen)
+                entry.finalizers.append(_fin_agen)
             elif inspect.iscoroutinefunction(fd.func):
                 val = self._get_event_loop().run_until_complete(call_fn(**kwargs))
             elif inspect.isgeneratorfunction(fd.func):
@@ -3855,12 +5711,20 @@ class _WorkerRunner:
                     finally:
                         g.close()
 
-                self.add_finalizer(fd.scope, scope_key, _fin_gen)
+                entry.finalizers.append(_fin_gen)
             else:
                 val = call_fn(**kwargs)
 
-            bucket[cache_key] = val
+            entry.value = val
+            self.scope_entries[fd_scope].setdefault(scope_key, []).append(entry)
+            if requester_entry is not None:
+                requester_entry.deps.add((fd_scope, scope_key, fd_id))
             return val
+        except BaseException:
+            # If setup failed AFTER registering finalizers via `request.addfinalizer`, run them in teardown!
+            if entry.finalizers:
+                self.scope_entries[fd_scope].setdefault(scope_key, []).append(entry)
+            raise
         finally:
             self._resolving_stack.pop()
 
@@ -4031,6 +5895,12 @@ class _WorkerRunner:
         next_node: Optional[_TestNode] = None,
         is_last_in_session: bool = False,
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        node_loc = (
+            f"{node.rel_path}:{node.location[1]}"
+            if node.location[1] is not None
+            else node.nodeid
+        )
+
         # 1. Check static skip / skipif markers before setup!
         skip_reason = self._check_skip_marks(node)
         if skip_reason is not None:
@@ -4053,8 +5923,10 @@ class _WorkerRunner:
                     "longrepr": "" if rep_s.skipped else rep_s.longreprtext,
                     "stdout": "",
                     "stderr": "",
+                    "caplog": "",
                     "reruns": 0,
                     "reason": rep_s._reason or skip_reason,
+                    "location": node_loc,
                     "is_subtest": False,
                     "subtest_context": None,
                     "subtest_passed_count": 0,
@@ -4084,8 +5956,10 @@ class _WorkerRunner:
                     "longrepr": "",
                     "stdout": "",
                     "stderr": "",
+                    "caplog": "",
                     "reruns": 0,
                     "reason": xf_reason,
+                    "location": node_loc,
                     "is_subtest": False,
                     "subtest_context": None,
                     "subtest_passed_count": 0,
@@ -4101,12 +5975,27 @@ class _WorkerRunner:
 
         self._current_fixture_map = self._collect_fixture_map(conftests, node.module, node.cls)
 
-        # Start sys capture if enabled
+        node._instance = None
+        prev_active_cfs = self._active_conftest_ids
+        self._active_conftest_ids = {
+            id(self.conftest_cache[os.path.realpath(cf["abs_path"])])
+            for cf in conftests
+            if os.path.realpath(cf["abs_path"]) in self.conftest_cache
+        }
+
+        # Start sys capture & per-test log capture
         capsys_handle: Optional[_CapSys] = None
         if self.capture:
             capsys_handle = _CapSys()
             capsys_handle.start()
             self._active_capsys = capsys_handle
+
+        caplog_handle = _CapLog(
+            level=self._log_level,
+            fmt=self._log_format,
+            datefmt=self._log_date_format,
+        )
+        self._active_caplog = caplog_handle
 
         subtests_obj = _Subtests(self, node)
         self._active_subtests = subtests_obj
@@ -4118,8 +6007,17 @@ class _WorkerRunner:
         rep_call: Optional[_TestReport] = None
         rep_teardown: Optional[_TestReport] = None
 
+        prev_warn_nodeid = self._current_warning_nodeid
+        self._current_warning_nodeid = node.nodeid
+        prev_log_nodeid = self._current_log_nodeid
+        self._current_log_nodeid = node.nodeid
+        warn_ctx = warnings.catch_warnings()
+        warn_ctx.__enter__()
+        warnings.showwarning = self._showwarning_hook
+
         try:
             # ---- PHASE 1: SETUP ----
+            self._current_log_phase = "setup"
             if self.randomly_seed is not None and self.randomly_reset_seed:
                 _reseed_random(self.randomly_seed)
 
@@ -4127,21 +6025,38 @@ class _WorkerRunner:
             setup_excinfo: Optional[_ShimExceptionInfo] = None
             call_kwargs: Dict[str, Any] = {}
             try:
-                # Run autouse fixtures in scope order (session -> package -> module -> class -> function)
-                autouse_fxs = sorted(
-                    [fd for fd in self._current_fixture_map.values() if fd.autouse],
-                    key=lambda fd: (SCOPE_ORDER[fd.scope], fd.owner_order),
+                # 0. Apply `@pytest.mark.filterwarnings(...)` marks (module -> class -> function -> param)
+                mark_filters: List[str] = []
+                for m in node.own_markers:
+                    if m.name == "filterwarnings":
+                        for arg in m.args:
+                            mark_filters.append(str(arg))
+                if mark_filters:
+                    _apply_parsed_warning_filters(mark_filters)
+
+                # 1. Run module/class xunit hooks & unittest class/module hooks in proper scope order
+                self._ensure_xunit_module_setup(node)
+                if node.cls is not None:
+                    self._ensure_xunit_class_setup(node)
+
+                # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
+                autouse_tops: List[_FixtureDef] = []
+                for stack in self._current_fixture_map.values():
+                    if any(fd.autouse for fd in stack):
+                        autouse_tops.append(stack[-1])
+                autouse_tops.sort(
+                    key=lambda fd: (SCOPE_ORDER[fd.resolve_scope(self.config_obj)], fd.owner_order),
                 )
-                for fd in autouse_fxs:
+                for fd in autouse_tops:
                     self.resolve_fixture(fd.name, node, requesting_scope="function")
 
-                # Run `@pytest.mark.usefixtures(...)`
+                # 3. Run `@pytest.mark.usefixtures(...)`
                 for m in node.own_markers:
                     if m.name == "usefixtures":
                         for fx_name in m.args:
                             self.resolve_fixture(str(fx_name), node, requesting_scope="function")
 
-                # Resolve test function arguments
+                # 4. Resolve test function arguments
                 fn_argnames = self._get_func_argnames(node.function, is_method=(node.cls is not None))
                 if not node.is_unittest:
                     for aname in fn_argnames:
@@ -4150,9 +6065,17 @@ class _WorkerRunner:
                     for aname in fn_argnames:
                         if aname in node.callspec_params:
                             call_kwargs[aname] = node.callspec_params[aname]
+
+                # 5. Run function/method xunit setup hooks (in SETUP phase so errors report as setup ERROR!)
+                if not node.is_unittest:
+                    self._run_xunit_func_setup(node)
             except BaseException as exc:
                 if isinstance(exc, KeyboardInterrupt):
                     raise
+                if isinstance(exc, bdb.BdbQuit):
+                    self._pdb_quit_requested = True
+                elif self.pdb_enabled and not isinstance(exc, self.skipped_types + self.xfailed_types):
+                    self._enter_post_mortem(node, "setup", exc)
                 setup_excinfo = _ShimExceptionInfo(type(exc), exc, exc.__traceback__)
 
             t_setup1 = time.perf_counter()
@@ -4168,6 +6091,7 @@ class _WorkerRunner:
 
             # ---- PHASE 2: CALL (only if setup passed) ----
             if rep_setup.passed:
+                self._current_log_phase = "call"
                 if self.randomly_seed is not None and self.randomly_reset_seed:
                     _reseed_random(self.randomly_seed)
 
@@ -4179,38 +6103,15 @@ class _WorkerRunner:
                         self._run_unittest_method(node, call_kwargs, ut_class_setup_done, subtests_obj)
                     else:
                         if node.cls is not None:
-                            inst = node.cls()
-                            sm = getattr(inst, "setup_method", None)
-                            if callable(sm):
-                                try:
-                                    sm_params = [
-                                        p for p in inspect.signature(sm).parameters.values()
-                                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
-                                    ]
-                                except (ValueError, TypeError):
-                                    sm_params = [1]  # type: ignore[list-item]
-                                if sm_params:
-                                    sm(node.function)
-                                else:
-                                    sm()
-                            tm = getattr(inst, "teardown_method", None)
-                            if callable(tm):
-                                try:
-                                    tm_params = [
-                                        p for p in inspect.signature(tm).parameters.values()
-                                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
-                                    ]
-                                except (ValueError, TypeError):
-                                    tm_params = [1]  # type: ignore[list-item]
-                                if tm_params:
-                                    self.add_finalizer("function", node.nodeid, lambda t=tm, f=node.function: t(f))
-                                else:
-                                    self.add_finalizer("function", node.nodeid, lambda t=tm: t())
+                            inst = node.get_class_instance()
                             target_fn = getattr(inst, node.function.__name__)
                         else:
                             target_fn = node.function
 
-                        if inspect.iscoroutinefunction(target_fn):
+                        if self.trace_enabled and not inspect.iscoroutinefunction(target_fn):
+                            dbg = self._make_pdb_instance()
+                            call_result = dbg.runcall(target_fn, **call_kwargs)
+                        elif inspect.iscoroutinefunction(target_fn):
                             call_result = self._get_event_loop().run_until_complete(target_fn(**call_kwargs))
                         else:
                             res = target_fn(**call_kwargs)
@@ -4221,6 +6122,14 @@ class _WorkerRunner:
                 except BaseException as exc:
                     if isinstance(exc, KeyboardInterrupt):
                         raise
+                    if isinstance(exc, bdb.BdbQuit):
+                        self._pdb_quit_requested = True
+                    elif self.pdb_enabled and not isinstance(exc, self.skipped_types + self.xfailed_types):
+                        expected_xfail = xfail_info is not None and (
+                            xfail_info["raises"] is None or isinstance(exc, xfail_info["raises"])
+                        )
+                        if not expected_xfail:
+                            self._enter_post_mortem(node, "call", exc)
                     call_excinfo = _ShimExceptionInfo(type(exc), exc, exc.__traceback__)
 
                 t_call1 = time.perf_counter()
@@ -4241,6 +6150,7 @@ class _WorkerRunner:
                 )
         finally:
             # ---- PHASE 3: TEARDOWN ----
+            self._current_log_phase = "teardown"
             if self.randomly_seed is not None and self.randomly_reset_seed:
                 _reseed_random(self.randomly_seed)
 
@@ -4252,10 +6162,17 @@ class _WorkerRunner:
             # (matching pytest's exact lifecycle order!).
             if is_last_in_session:
                 for sc_name in ("class", "module", "package", "session"):
-                    for k in list(self.scope_finalizers[sc_name].keys()):
+                    all_keys = list(
+                        dict.fromkeys(
+                            list(self.scope_finalizers[sc_name].keys())
+                            + list(self.scope_entries[sc_name].keys())
+                        )
+                    )
+                    for k in all_keys:
                         td_errors.extend(self._teardown_scope(sc_name, k))
                     self.active_scope_keys[sc_name] = "session" if sc_name == "session" else None
             elif next_node is not None:
+                td_errors.extend(self._teardown_stale_param_fixtures(next_node))
                 next_pkg = os.path.dirname(next_node.abs_path)
                 next_cls = (next_node.abs_path, next_node.cls.__name__) if next_node.cls is not None else None
                 td_errors.extend(self._transition_scopes(next_pkg, next_node.abs_path, next_cls))
@@ -4266,6 +6183,8 @@ class _WorkerRunner:
             td_excinfo: Optional[_ShimExceptionInfo] = None
             if td_errors:
                 _, exc, tb = td_errors[0]
+                if self.pdb_enabled and not isinstance(exc, (bdb.BdbQuit, KeyboardInterrupt)):
+                    self._enter_post_mortem(node, "teardown", exc)
                 td_excinfo = _ShimExceptionInfo(type(exc), exc, tb)
 
             td_call = _CallInfo("teardown", td_excinfo, t_td0, t_td1)
@@ -4285,6 +6204,15 @@ class _WorkerRunner:
                 captured_out = cap.out
                 captured_err = cap.err
                 self._active_capsys = None
+
+            captured_log = caplog_handle.text
+            caplog_handle.finish()
+            self._active_caplog = None
+
+            warn_ctx.__exit__(None, None, None)
+            self._current_warning_nodeid = prev_warn_nodeid
+            self._current_log_nodeid = prev_log_nodeid
+            self._active_conftest_ids = prev_active_cfs
 
         # Combine setup / call / teardown reports into Kyto's TestResultRecord
         outcome = "passed"
@@ -4351,13 +6279,101 @@ class _WorkerRunner:
             "longrepr": longrepr,
             "stdout": captured_out,
             "stderr": captured_err,
+            "caplog": captured_log,
             "reruns": 0,
             "reason": reason,
+            "location": node_loc,
             "is_subtest": False,
             "subtest_context": None,
             "subtest_passed_count": subtests_obj.passed_count,
         }
         return parent_rec, subtests_obj.records
+
+    def _has_active_entry(self, scope: str, scope_key: Any, fd_id: Any) -> bool:
+        for e in self.scope_entries[scope].get(scope_key, []):
+            if e.fd_id == fd_id:
+                return True
+        return False
+
+    def _ensure_xunit_module_setup(self, node: _TestNode) -> None:
+        mod_key = node.abs_path
+        # Pytest xunit `setup_module` / `teardown_module`
+        if not self._has_active_entry("module", mod_key, "__xunit_module__"):
+            sm = getattr(node.module, "setup_module", None)
+            tm = getattr(node.module, "teardown_module", None)
+            if callable(sm) or callable(tm):
+                if callable(sm):
+                    _call_optional_arg_hook(sm, node.module)
+                entry = _ActiveFixtureEntry("__xunit_module__", "setup_module", "module", mod_key, None, True)
+                if callable(tm):
+                    entry.finalizers.append(lambda f=tm, m=node.module: _call_optional_arg_hook(f, m))
+                self.scope_entries["module"].setdefault(mod_key, []).append(entry)
+
+        # Unittest module-level `setUpModule` / `tearDownModule`
+        if node.is_unittest and not self._has_active_entry("module", mod_key, "__ut_module__"):
+            sm_ut = getattr(node.module, "setUpModule", None)
+            tm_ut = getattr(node.module, "tearDownModule", None)
+            if callable(sm_ut) or callable(tm_ut):
+                if callable(sm_ut):
+                    sm_ut()
+                entry = _ActiveFixtureEntry("__ut_module__", "setUpModule", "module", mod_key, None, True)
+                if callable(tm_ut):
+                    entry.finalizers.append(tm_ut)
+                self.scope_entries["module"].setdefault(mod_key, []).append(entry)
+
+    def _ensure_xunit_class_setup(self, node: _TestNode) -> None:
+        cls = node.cls
+        if cls is None:
+            return
+        cls_key = (node.abs_path, cls.__name__)
+        if node.is_unittest:
+            if not self._has_active_entry("class", cls_key, "__ut_class__"):
+                try:
+                    cls.setUpClass()
+                except BaseException:
+                    # Per stdlib unittest semantics, run class cleanups if setUpClass fails
+                    if hasattr(cls, "doClassCleanups"):
+                        cls.doClassCleanups()
+                    raise
+                entry = _ActiveFixtureEntry("__ut_class__", "setUpClass", "class", cls_key, None, True)
+
+                def _ut_cls_teardown(c=cls) -> None:
+                    try:
+                        c.tearDownClass()
+                    finally:
+                        if hasattr(c, "doClassCleanups"):
+                            c.doClassCleanups()
+
+                entry.finalizers.append(_ut_cls_teardown)
+                self.scope_entries["class"].setdefault(cls_key, []).append(entry)
+        else:
+            if not self._has_active_entry("class", cls_key, "__xunit_class__"):
+                sc = getattr(cls, "setup_class", None)
+                tc = getattr(cls, "teardown_class", None)
+                if callable(sc) or callable(tc):
+                    if callable(sc):
+                        _call_class_xunit_hook(cls, "setup_class")
+                    entry = _ActiveFixtureEntry("__xunit_class__", "setup_class", "class", cls_key, None, True)
+                    if callable(tc):
+                        entry.finalizers.append(lambda c=cls: _call_class_xunit_hook(c, "teardown_class"))
+                    self.scope_entries["class"].setdefault(cls_key, []).append(entry)
+
+    def _run_xunit_func_setup(self, node: _TestNode) -> None:
+        if node.cls is not None:
+            inst = node.get_class_instance()
+            sm = getattr(inst, "setup_method", None)
+            if callable(sm):
+                _call_optional_arg_hook(sm, node.function)
+            tm = getattr(inst, "teardown_method", None)
+            if callable(tm):
+                self.add_finalizer("function", node.nodeid, lambda t=tm, f=node.function: _call_optional_arg_hook(t, f))
+        else:
+            sf = getattr(node.module, "setup_function", None)
+            if callable(sf):
+                _call_optional_arg_hook(sf, node.function)
+            tf = getattr(node.module, "teardown_function", None)
+            if callable(tf):
+                self.add_finalizer("function", node.nodeid, lambda t=tf, f=node.function: _call_optional_arg_hook(t, f))
 
     def _run_unittest_method(
         self,
@@ -4368,26 +6384,50 @@ class _WorkerRunner:
     ) -> None:
         cls = node.cls
         assert cls is not None
-        if cls not in ut_class_setup_done:
-            cls.setUpClass()
-            ut_class_setup_done[cls] = True
-            self.add_finalizer("class", (node.abs_path, cls.__name__), cls.tearDownClass)
-
-        inst = cls(methodName=node.function.__name__)
+        method_name = node.function.__name__
+        inst = cls(methodName=method_name)
         if subtests_obj is not None:
             inst.subTest = subtests_obj.test  # type: ignore[method-assign]
-        inst.setUp()
-        try:
-            method = getattr(inst, node.function.__name__)
-            if inspect.iscoroutinefunction(method):
-                self._get_event_loop().run_until_complete(method(**call_kwargs))
-            else:
-                method(**call_kwargs)
-        finally:
+
+        is_isolated_async = hasattr(unittest, "IsolatedAsyncioTestCase") and isinstance(
+            inst, unittest.IsolatedAsyncioTestCase
+        )
+
+        # Plain unittest.TestCase with an `async def test_*` (non-IsolatedAsyncioTestCase):
+        # keep native coroutine execution for backward compatibility.
+        raw_method = getattr(inst, method_name)
+        if not is_isolated_async and inspect.iscoroutinefunction(raw_method):
+            inst.setUp()
             try:
-                inst.tearDown()
+                self._get_event_loop().run_until_complete(raw_method(**call_kwargs))
             finally:
-                inst.doCleanups()
+                try:
+                    inst.tearDown()
+                finally:
+                    inst.doCleanups()
+            return
+
+        # Support rare parametrized call_kwargs on unittest methods
+        if call_kwargs:
+            if inspect.iscoroutinefunction(raw_method):
+                async def _bound_async_wrapper(orig=raw_method, kw=call_kwargs):
+                    return await orig(**kw)
+
+                setattr(inst, method_name, _bound_async_wrapper)
+            else:
+                def _bound_sync_wrapper(orig=raw_method, kw=call_kwargs):
+                    return orig(**kw)
+
+                setattr(inst, method_name, _bound_sync_wrapper)
+
+        ut_res = _KytoUnittestResult()
+        inst.run(ut_res)
+        if ut_res.skip_reason is not None:
+            raise unittest.SkipTest(ut_res.skip_reason)
+        if ut_res.first_error is not None:
+            _, exc_val, exc_tb = ut_res.first_error
+            if exc_val is not None:
+                raise exc_val.with_traceback(exc_tb)
 
     # ---- Command Handlers ----
 
@@ -4484,6 +6524,8 @@ class _WorkerRunner:
         for idx, node in enumerate(runnable_nodes):
             if maxfail_rem is not None and failures_seen >= maxfail_rem:
                 break
+            if self._pdb_quit_requested:
+                break
             if self.session is not None and (self.session.shouldstop or self.session.shouldfail):
                 break
 
@@ -4498,7 +6540,7 @@ class _WorkerRunner:
                     node,
                     node._conftests,
                     ut_class_setup_done,
-                    next_node=next_node if whole_session else None,
+                    next_node=next_node,
                     is_last_in_session=is_last,
                 )
                 if res["outcome"] in ("failed", "error") and attempts < reruns:
@@ -4690,7 +6732,12 @@ class _WorkerRunner:
         exitstatus = int((cmd or {}).get("exitstatus", 0))
         errors: List[Dict[str, Any]] = []
         for scope in ("class", "module", "package", "session"):
-            keys = list(self.scope_finalizers[scope].keys())
+            keys = list(
+                dict.fromkeys(
+                    list(self.scope_finalizers[scope].keys())
+                    + list(self.scope_entries[scope].keys())
+                )
+            )
             for k in keys:
                 for sc, exc, tb in self._teardown_scope(scope, k):
                     msg, lr = _format_traceback(type(exc), exc, tb, self.tb_style, self.rootdir)
@@ -4779,6 +6826,21 @@ class _WorkerRunner:
                 )
             self._configured = False
 
+        if self._orig_showwarning is not None:
+            warnings.showwarning = self._orig_showwarning
+            self._orig_showwarning = None
+
+        if self._orig_breakpointhook is not None:
+            sys.breakpointhook = self._orig_breakpointhook
+            self._orig_breakpointhook = None
+
+        if self._live_log_handler is not None:
+            logging.getLogger().removeHandler(self._live_log_handler)
+            self._live_log_handler = None
+        if self._saved_root_log_level is not None:
+            logging.getLogger().setLevel(self._saved_root_log_level)
+            self._saved_root_log_level = None
+
         if self.cov_tracer is not None:
             self.cov_tracer.stop()
             self.cov_tracer = None
@@ -4811,6 +6873,11 @@ def main() -> None:
     if len(sys.argv) < 2:
         sys.stderr.write("usage: worker.py <ipc_endpoint>\n")
         sys.exit(2)
+
+    # Remove the temp directory where the embedded worker script was materialized from sys.path
+    # so `/tmp` never pollutes module imports or `--import-mode=importlib` module naming!
+    worker_dir = os.path.realpath(os.path.dirname(_WORKER_FILE))
+    sys.path[:] = [p for p in sys.path if not p or os.path.realpath(p) != worker_dir]
 
     endpoint = sys.argv[1]
     auth_token = os.environ.get("KYTO_IPC_TOKEN", "")

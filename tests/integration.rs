@@ -1435,3 +1435,1203 @@ def test_all(request, mocker, subtests):
     assert!(stdout.contains("100%"), "stdout:\n{stdout}");
 }
 
+#[test]
+fn fixture_shadowing_multilevel_conftest_module_class_builtin_and_parametrized() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("pyproject.toml"),
+        "[tool.pytest.ini_options]\n",
+    )
+    .unwrap();
+
+    // Root conftest: session db, parametrized parent fixture, autouse parent fixture
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+AUTO_LOG = []
+
+@pytest.fixture(scope="session")
+def db():
+    return ["root_session"]
+
+@pytest.fixture(params=[1, 2])
+def num(request):
+    return request.param
+
+@pytest.fixture(autouse=True)
+def track_auto():
+    AUTO_LOG.append("root_auto")
+"#,
+    )
+    .unwrap();
+
+    let sub = tmp.path().join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    // Child conftest wraps root `db`, wraps parametrized `num`, overrides autouse `track_auto`
+    fs::write(
+        sub.join("conftest.py"),
+        r#"import pytest
+
+@pytest.fixture(scope="module")
+def db(db):
+    return db + ["sub_module"]
+
+@pytest.fixture
+def num(num):
+    return num * 10
+
+@pytest.fixture
+def track_auto(request):
+    (request.config.rootpath / "auto.txt").open("a").write("sub_override\n")
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        sub.join("test_shadow.py"),
+        r#"import pytest
+
+@pytest.fixture
+def db(db):
+    return db + ["mod_fn"]
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    (tmp_path / "seeded.txt").write_text("from_shadow")
+    return tmp_path
+
+@pytest.fixture
+def via_getfixture(request):
+    return request.getfixturevalue("db")
+
+def test_multilevel_shadow(db):
+    assert db == ["root_session", "sub_module", "mod_fn"]
+
+def test_shadow_builtin_tmp_path(tmp_path):
+    assert (tmp_path / "seeded.txt").read_text() == "from_shadow"
+
+def test_shadow_parametrized_parent(num):
+    assert num in (10, 20)
+
+class TestClassShadow:
+    @pytest.fixture
+    def db(self, db):
+        self.saw_from_fixture = True
+        return db + ["cls_method"]
+
+    @pytest.fixture
+    def dynamic_shadow(self, request):
+        return request.getfixturevalue("db")
+
+    def test_cls_shadow_and_shared_self(self, db):
+        assert db == ["root_session", "sub_module", "mod_fn", "cls_method"]
+        assert self.saw_from_fixture is True
+
+    def test_getfixturevalue_in_shadow(self, dynamic_shadow):
+        assert dynamic_shadow == ["root_session", "sub_module", "mod_fn", "cls_method"]
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["-v", "--color=no", "--no-cache"])
+        .arg(&sub)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "fixture shadowing failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(stdout.contains("6 passed"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("test_shadow_parametrized_parent[1] PASSED"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("test_shadow_parametrized_parent[2] PASSED"),
+        "stdout:\n{stdout}"
+    );
+    // Autouse override in child conftest ran for every test
+    let auto_log = fs::read_to_string(tmp.path().join("auto.txt")).unwrap();
+    assert_eq!(auto_log.lines().count(), 6);
+    assert!(auto_log.lines().all(|l| l == "sub_override"));
+
+    // Verify true cycle (no parent!) and scope mismatch still raise clear setup errors
+    let tmp_err = TempDir::new().unwrap();
+    fs::write(
+        tmp_err.path().join("conftest.py"),
+        r#"import pytest
+@pytest.fixture(scope="function")
+def narrow():
+    return 1
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp_err.path().join("test_err.py"),
+        r#"import pytest
+
+@pytest.fixture
+def self_cycle(self_cycle):
+    return self_cycle
+
+@pytest.fixture(scope="session")
+def narrow(narrow):
+    return narrow + 1
+
+def test_cycle(self_cycle):
+    pass
+
+def test_scope_mismatch(narrow):
+    pass
+"#,
+    )
+    .unwrap();
+    let out_err = Command::new(kyto_bin())
+        .args(["--color=no", "--no-cache"])
+        .arg(tmp_err.path())
+        .output()
+        .unwrap();
+    assert_eq!(out_err.status.code(), Some(1));
+    let s_err = String::from_utf8_lossy(&out_err.stdout);
+    assert!(s_err.contains("2 errors"), "stdout:\n{s_err}");
+    assert!(s_err.contains("Recursive fixture dependency"), "stdout:\n{s_err}");
+    assert!(s_err.contains("ScopeMismatch"), "stdout:\n{s_err}");
+}
+
+#[test]
+fn scoped_parametrized_fixture_grouping_minimizes_setup_teardown_cycles() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("pyproject.toml"),
+        "[tool.pytest.ini_options]\n",
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+def _log(cfg, msg):
+    with (cfg.rootpath / "events.log").open("a") as fh:
+        fh.write(msg + "\n")
+
+@pytest.fixture(scope="session", params=["sqlite", "postgres"])
+def db(request):
+    _log(request.config, f"setup:db:{request.param}")
+    yield request.param
+    _log(request.config, f"teardown:db:{request.param}")
+
+@pytest.fixture(scope="session")
+def client(request, db):
+    _log(request.config, f"setup:client:{db}")
+    yield f"client-{db}"
+    _log(request.config, f"teardown:client:{db}")
+
+@pytest.fixture(scope="module", params=["m1", "m2"])
+def cache(request):
+    _log(request.config, f"setup:cache:{request.param}")
+    yield request.param
+    _log(request.config, f"teardown:cache:{request.param}")
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("test_a.py"),
+        r#"def test_a1(request, client, cache):
+    (request.config.rootpath / "events.log").open("a").write(f"run:a1:{client}:{cache}\n")
+
+def test_a2(request, client, cache):
+    (request.config.rootpath / "events.log").open("a").write(f"run:a2:{client}:{cache}\n")
+
+def test_plain(request):
+    (request.config.rootpath / "events.log").open("a").write("run:plain\n")
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("test_b.py"),
+        r#"def test_b1(request, db):
+    (request.config.rootpath / "events.log").open("a").write(f"run:b1:{db}\n")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["-v", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "scoped grouping failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(stdout.contains("11 passed"), "stdout:\n{stdout}");
+
+    let events: Vec<String> = fs::read_to_string(tmp.path().join("events.log"))
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+
+    // Verify db=sqlite is set up ONCE and torn down ONCE, AFTER client-sqlite tears down,
+    // and BEFORE db=postgres starts!
+    assert_eq!(
+        events.iter().filter(|e| *e == "setup:db:sqlite").count(),
+        1,
+        "events: {events:#?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| *e == "setup:db:postgres").count(),
+        1,
+        "events: {events:#?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| *e == "setup:client:sqlite").count(),
+        1,
+        "events: {events:#?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| *e == "setup:client:postgres").count(),
+        1,
+        "events: {events:#?}"
+    );
+    let pos_td_client_sq = events
+        .iter()
+        .position(|e| e == "teardown:client:sqlite")
+        .unwrap();
+    let pos_td_db_sq = events
+        .iter()
+        .position(|e| e == "teardown:db:sqlite")
+        .unwrap();
+    let pos_setup_db_pg = events
+        .iter()
+        .position(|e| e == "setup:db:postgres")
+        .unwrap();
+    assert!(
+        pos_td_client_sq < pos_td_db_sq,
+        "dependent session fixture client must tear down BEFORE db!\n{events:#?}"
+    );
+    assert!(
+        pos_td_db_sq < pos_setup_db_pg,
+        "db:sqlite must tear down BEFORE db:postgres sets up!\n{events:#?}"
+    );
+    // Cross-module test_b1[sqlite] MUST have run while db=sqlite was active!
+    let pos_b1_sq = events.iter().position(|e| e == "run:b1:sqlite").unwrap();
+    let pos_setup_db_sq = events.iter().position(|e| e == "setup:db:sqlite").unwrap();
+    assert!(
+        pos_setup_db_sq < pos_b1_sq && pos_b1_sq < pos_td_db_sq,
+        "cross-module test_b1[sqlite] should share db=sqlite!\n{events:#?}"
+    );
+    // Module cache=m1 under sqlite ran BOTH a1 and a2 before cache=m1 tore down!
+    let pos_a1_sq_m1 = events
+        .iter()
+        .position(|e| e == "run:a1:client-sqlite:m1")
+        .unwrap();
+    let pos_a2_sq_m1 = events
+        .iter()
+        .position(|e| e == "run:a2:client-sqlite:m1")
+        .unwrap();
+    assert_eq!(
+        pos_a2_sq_m1,
+        pos_a1_sq_m1 + 1,
+        "a1 and a2 with (sqlite, m1) should be contiguous!\n{events:#?}"
+    );
+
+    // Verify exact `--collect-only` order parity with installed pytest if available!
+    if let Ok(pt) = Command::new("pytest")
+        .args(["--collect-only", "-q"])
+        .current_dir(tmp.path())
+        .output()
+    {
+        if pt.status.success() {
+            let pt_ids: Vec<String> = String::from_utf8_lossy(&pt.stdout)
+                .lines()
+                .filter(|l| l.contains("::"))
+                .map(|l| l.trim().to_string())
+                .collect();
+            let ko = Command::new(kyto_bin())
+                .args(["--collect-only", "-q", "--no-cache"])
+                .arg(tmp.path())
+                .output()
+                .unwrap();
+            let ky_ids: Vec<String> = String::from_utf8_lossy(&ko.stdout)
+                .lines()
+                .filter(|l| l.contains("::"))
+                .map(|l| l.trim().to_string())
+                .collect();
+            assert_eq!(ky_ids, pt_ids, "grouped collection order diverged from pytest!");
+        }
+    }
+}
+
+#[test]
+fn dynamic_fixture_scope_xunit_hooks_and_isolated_asyncio_testcase() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+def pytest_addoption(parser):
+    parser.addoption("--shared-scope", action="store_true", default=False)
+
+def choose_scope(fixture_name, config):
+    assert fixture_name == "dyn_res"
+    return "session" if config.getoption("--shared-scope") else "function"
+
+COUNT = {"n": 0}
+
+@pytest.fixture(scope=choose_scope)
+def dyn_res():
+    COUNT["n"] += 1
+    return COUNT["n"]
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("test_xunit_and_async.py"),
+        r#"import asyncio
+import contextlib
+import contextvars
+import unittest
+
+EVENTS = []
+CV = contextvars.ContextVar("cv", default="unset")
+
+def setup_module(module):
+    EVENTS.append(f"setup_module:{module.__name__.split('.')[-1]}")
+
+def teardown_module():
+    EVENTS.append("teardown_module")
+
+def setup_function(fn):
+    EVENTS.append(f"setup_function:{fn.__name__}")
+
+def teardown_function():
+    EVENTS.append("teardown_function")
+
+def test_dyn_1(dyn_res):
+    EVENTS.append(f"dyn1:{dyn_res}")
+
+def test_dyn_2(dyn_res, pytestconfig):
+    EVENTS.append(f"dyn2:{dyn_res}")
+    if pytestconfig.getoption("--shared-scope"):
+        assert dyn_res == 1
+    else:
+        assert dyn_res == 2
+
+class TestXUnitClass:
+    @classmethod
+    def setup_class(cls):
+        EVENTS.append("setup_class_cm")
+
+    @classmethod
+    def teardown_class(cls):
+        EVENTS.append("teardown_class_cm")
+
+    def setup_method(self, method):
+        self.tag = method.__name__
+        EVENTS.append(f"setup_method:{method.__name__}")
+
+    def teardown_method(self):
+        EVENTS.append(f"teardown_method:{self.tag}")
+
+    def test_m1(self):
+        EVENTS.append("run:m1")
+        assert self.tag == "test_m1"
+
+    def test_m2(self):
+        EVENTS.append("run:m2")
+        assert self.tag == "test_m2"
+
+class TestPlainSetupClass:
+    def setup_class(cls):
+        cls.val = 99
+        EVENTS.append("setup_class_plain")
+
+    def teardown_class(cls):
+        EVENTS.append("teardown_class_plain")
+
+    def test_uses_cls_val(self):
+        assert self.val == 99
+
+class AsyncContext:
+    def __init__(self, log):
+        self.log = log
+    async def __aenter__(self):
+        await asyncio.sleep(0)
+        self.log.append("aenter")
+        return "ctx_val"
+    async def __aexit__(self, *args):
+        await asyncio.sleep(0)
+        self.log.append("aexit")
+
+class TestIsolatedAsync(unittest.IsolatedAsyncioTestCase):
+    async_log = []
+
+    @classmethod
+    def setUpClass(cls):
+        cls.async_log.append("ut_setup_class")
+        cls.addClassCleanup(cls.async_log.append, "ut_class_cleanup")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.async_log.append("ut_teardown_class")
+
+    def setUp(self):
+        self.async_log.append("sync_setup")
+        CV.set("from_setup")
+
+    async def asyncSetUp(self):
+        await asyncio.sleep(0)
+        self.async_log.append("async_setup")
+        assert CV.get() == "from_setup"
+        CV.set("from_async_setup")
+        self.addAsyncCleanup(self._cleanup_async)
+
+    async def _cleanup_async(self):
+        await asyncio.sleep(0)
+        self.async_log.append("async_cleanup")
+
+    async def asyncTearDown(self):
+        await asyncio.sleep(0)
+        self.async_log.append("async_teardown")
+        assert CV.get() == "from_test"
+
+    def tearDown(self):
+        self.async_log.append("sync_teardown")
+
+    async def test_async_lifecycle(self):
+        assert CV.get() == "from_async_setup"
+        CV.set("from_test")
+        val = await self.enterAsyncContext(AsyncContext(self.async_log))
+        self.assertEqual(val, "ctx_val")
+        for i in (1, 2):
+            with self.subTest(i=i):
+                self.assertGreater(i, 0)
+
+    def test_verify_events(self):
+        # Prior async test's full lifecycle completed in exact order!
+        assert "sync_setup" in self.async_log
+        assert "async_setup" in self.async_log
+        assert "aenter" in self.async_log
+        assert "async_teardown" in self.async_log
+        assert "sync_teardown" in self.async_log
+        assert "aexit" in self.async_log
+        assert "async_cleanup" in self.async_log
+        CV.set("from_test")
+
+    def test_skip_inside_async(self):
+        self.skipTest("skipped dynamically")
+
+def test_check_xunit_ordering(request):
+    assert EVENTS[0].startswith("setup_module:")
+    assert "setup_function:test_dyn_1" in EVENTS
+    assert "teardown_function" in EVENTS
+    assert "setup_class_cm" in EVENTS
+    assert "teardown_class_cm" in EVENTS
+    assert "setup_class_plain" in EVENTS
+    assert "teardown_class_plain" in EVENTS
+    (request.config.rootpath / "xunit_done.txt").write_text("\n".join(EVENTS))
+"#,
+    )
+    .unwrap();
+
+    // Run 1: default dynamic scope -> "function" (dyn_res created twice)
+    let out1 = Command::new(kyto_bin())
+        .args(["-v", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s1 = String::from_utf8_lossy(&out1.stdout);
+    let e1 = String::from_utf8_lossy(&out1.stderr);
+    assert!(
+        out1.status.success(),
+        "function dynamic scope + xunit + IsolatedAsyncioTestCase failed:\nSTDOUT:\n{s1}\nSTDERR:\n{e1}"
+    );
+    assert!(s1.contains("8 passed, 1 skipped"), "stdout:\n{s1}");
+    assert!(s1.contains("2 subtests passed"), "stdout:\n{s1}");
+
+    // Run 2: `--shared-scope` -> dynamic scope evaluates to "session" (dyn_res created once!)
+    let out2 = Command::new(kyto_bin())
+        .args(["--shared-scope", "-v", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(out2.status.success(), "session dynamic scope failed:\n{s2}");
+    assert!(s2.contains("8 passed, 1 skipped"), "stdout:\n{s2}");
+
+    // Verify setup_method error reports as setup ERROR (not call FAILED!)
+    let tmp_sm = TempDir::new().unwrap();
+    fs::write(
+        tmp_sm.path().join("test_sm_err.py"),
+        r#"class TestBoom:
+    def setup_method(self):
+        raise RuntimeError("boom in setup_method")
+    def test_never_called(self):
+        assert True
+"#,
+    )
+    .unwrap();
+    let out_sm = Command::new(kyto_bin())
+        .args(["--color=no", "--no-cache"])
+        .arg(tmp_sm.path())
+        .output()
+        .unwrap();
+    assert_eq!(out_sm.status.code(), Some(1));
+    let s_sm = String::from_utf8_lossy(&out_sm.stdout);
+    assert!(s_sm.contains("1 error"), "setup_method failure should report ERROR:\n{s_sm}");
+    assert!(s_sm.contains("boom in setup_method"), "stdout:\n{s_sm}");
+}
+
+#[test]
+fn import_modes_importlib_prepend_append_src_layout_and_namespace_packages() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("pyproject.toml"),
+        r#"[tool.pytest.ini_options]
+pythonpath = ["src"]
+"#,
+    )
+    .unwrap();
+
+    // PEP 420 namespace package under `src/myns/sub/calc.py` (NO __init__.py!)
+    let ns_dir = tmp.path().join("src/myns/sub");
+    fs::create_dir_all(&ns_dir).unwrap();
+    fs::write(ns_dir.join("calc.py"), "def triple(x): return x * 3\n").unwrap();
+
+    // Two test subdirs WITHOUT `__init__.py` containing identically named `test_dup.py` + `conftest.py`!
+    let dir_a = tmp.path().join("tests/a");
+    let dir_b = tmp.path().join("tests/b");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+
+    fs::write(dir_a.join("helper_local.py"), "TAG = 'from_a'\n").unwrap();
+    fs::write(
+        dir_a.join("conftest.py"),
+        "import pytest\n@pytest.fixture\ndef side(): return 'A'\n",
+    )
+    .unwrap();
+    fs::write(
+        dir_a.join("test_dup.py"),
+        r#"import os, sys
+from myns.sub.calc import triple
+from . import helper_local
+
+def test_in_a(side, request):
+    assert side == "A"
+    assert triple(4) == 12
+    assert helper_local.TAG == "from_a"
+    assert __name__ == "tests.a.test_dup"
+    assert __package__ == "tests.a"
+    # In importlib mode, rootdir & tests/a must NOT be injected into sys.path!
+    root = os.path.realpath(str(request.config.rootpath))
+    assert root not in [os.path.realpath(p) for p in sys.path if p]
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir_b.join("conftest.py"),
+        "import pytest\n@pytest.fixture\ndef side(): return 'B'\n",
+    )
+    .unwrap();
+    fs::write(
+        dir_b.join("test_dup.py"),
+        r#"from myns.sub.calc import triple
+
+def test_in_b(side):
+    assert side == "B"
+    assert triple(5) == 15
+    assert __name__ == "tests.b.test_dup"
+"#,
+    )
+    .unwrap();
+
+    // 1. `--import-mode=importlib`: both duplicate-named test modules & namespace packages pass!
+    let out_imp = Command::new(kyto_bin())
+        .args(["--import-mode=importlib", "-v", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s_imp = String::from_utf8_lossy(&out_imp.stdout);
+    let e_imp = String::from_utf8_lossy(&out_imp.stderr);
+    assert!(
+        out_imp.status.success(),
+        "--import-mode=importlib failed:\nSTDOUT:\n{s_imp}\nSTDERR:\n{e_imp}"
+    );
+    assert!(s_imp.contains("2 passed"), "stdout:\n{s_imp}");
+
+    // 2. `--import-mode=prepend` (default) on duplicate non-package filenames reports import file mismatch!
+    let tmp_dup = TempDir::new().unwrap();
+    fs::create_dir_all(tmp_dup.path().join("a")).unwrap();
+    fs::create_dir_all(tmp_dup.path().join("b")).unwrap();
+    fs::write(tmp_dup.path().join("a/test_same.py"), "def test_1(): assert True\n").unwrap();
+    fs::write(tmp_dup.path().join("b/test_same.py"), "def test_2(): assert True\n").unwrap();
+    let out_prep = Command::new(kyto_bin())
+        .args(["--import-mode=prepend", "--color=no", "--no-cache"])
+        .arg(tmp_dup.path())
+        .output()
+        .unwrap();
+    assert_eq!(out_prep.status.code(), Some(1));
+    let s_prep = String::from_utf8_lossy(&out_prep.stdout);
+    assert!(s_prep.contains("import file mismatch"), "stdout:\n{s_prep}");
+
+    // 3. `--import-mode=append` vs `--import-mode=prepend` sys.path precedence test:
+    // Put a shadowing `shadowmod.py` both in an external PYTHONPATH dir and in rootdir!
+    let tmp_app = TempDir::new().unwrap();
+    let ext_site = TempDir::new().unwrap();
+    fs::write(ext_site.path().join("shadowmod.py"), "ORIGIN = 'installed'\n").unwrap();
+    fs::write(tmp_app.path().join("shadowmod.py"), "ORIGIN = 'local'\n").unwrap();
+    fs::write(
+        tmp_app.path().join("test_order.py"),
+        r#"import shadowmod
+def test_origin_installed():
+    assert shadowmod.ORIGIN == "installed"
+"#,
+    )
+    .unwrap();
+
+    // With `--import-mode=append`, PYTHONPATH (`installed`) beats local rootdir!
+    let out_app = Command::new(kyto_bin())
+        .env("PYTHONPATH", ext_site.path())
+        .args(["--import-mode=append", "--color=no", "--no-cache"])
+        .arg(tmp_app.path())
+        .output()
+        .unwrap();
+    let s_app = String::from_utf8_lossy(&out_app.stdout);
+    assert!(
+        out_app.status.success(),
+        "--import-mode=append should prefer PYTHONPATH over local dir:\n{s_app}"
+    );
+
+    // With `--import-mode=prepend`, local rootdir beats PYTHONPATH (`local` != `installed`)!
+    let out_pr = Command::new(kyto_bin())
+        .env("PYTHONPATH", ext_site.path())
+        .args(["--import-mode=prepend", "--color=no", "--no-cache"])
+        .arg(tmp_app.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_pr.status.code(),
+        Some(1),
+        "--import-mode=prepend should prepend local rootdir ahead of PYTHONPATH!"
+    );
+}
+
+#[test]
+fn warnings_control_config_cli_mark_and_summary() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("pyproject.toml"),
+        r#"[tool.pytest.ini_options]
+filterwarnings = [
+    "error",
+    "ignore:allowed.*:UserWarning",
+]
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("test_warnings.py"),
+        r#"import warnings
+import pytest
+
+def test_ignored_by_config():
+    warnings.warn("allowed message", UserWarning)
+
+def test_turned_into_error_by_config():
+    warnings.warn("disallowed message", UserWarning)
+
+@pytest.mark.filterwarnings("default::UserWarning")
+def test_mark_overrides_error_and_records_warning():
+    warnings.warn("recorded warning text", UserWarning)
+
+def test_pytest_warns_still_catches_under_error():
+    with pytest.warns(DeprecationWarning, match="old api"):
+        warnings.warn("old api", DeprecationWarning)
+"#,
+    )
+    .unwrap();
+
+    // 1. Config filterwarnings: 1 failed (error), 3 passed, 1 warning in summary!
+    let out1 = Command::new(kyto_bin())
+        .args(["--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out1.status.code(), Some(1));
+    let s1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(s1.contains("1 failed, 3 passed, 1 warning"), "stdout:\n{s1}");
+    assert!(s1.contains("warnings summary"), "stdout:\n{s1}");
+    assert!(s1.contains("UserWarning: recorded warning text"), "stdout:\n{s1}");
+    assert!(s1.contains("UserWarning: disallowed message"), "stdout:\n{s1}");
+
+    // 2. CLI `-W default::UserWarning` overrides config `error` -> all 4 pass, warnings shown!
+    let out2 = Command::new(kyto_bin())
+        .args(["-W", "default::UserWarning", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(out2.status.success(), "CLI -W should override config error:\n{s2}");
+    assert!(s2.contains("4 passed"), "stdout:\n{s2}");
+    assert!(s2.contains("warnings summary"), "stdout:\n{s2}");
+
+    // 3. `--disable-warnings` suppresses the warnings summary block!
+    let out3 = Command::new(kyto_bin())
+        .args([
+            "-W",
+            "default::UserWarning",
+            "--disable-warnings",
+            "--color=no",
+            "--no-cache",
+        ])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s3 = String::from_utf8_lossy(&out3.stdout);
+    assert!(out3.status.success(), "stdout:\n{s3}");
+    assert!(!s3.contains("warnings summary"), "stdout:\n{s3}");
+
+    // 4. Invalid `-W` filter specification returns exit code 4 (USAGE_ERROR)!
+    let out4 = Command::new(kyto_bin())
+        .args(["-W", "not_a_real_action", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out4.status.code(), Some(4));
+}
+
+#[test]
+fn assertion_parity_register_assert_rewrite_nested_subexpr_and_assertrepr_compare() {
+    let tmp = TempDir::new().unwrap();
+
+    // Helper module & package registered via `pytest.register_assert_rewrite`
+    fs::write(
+        tmp.path().join("my_helpers.py"),
+        r#"def check_payload(actual, expected):
+    assert actual == expected
+"#,
+    )
+    .unwrap();
+    let hpkg = tmp.path().join("helper_pkg");
+    fs::create_dir_all(&hpkg).unwrap();
+    fs::write(hpkg.join("__init__.py"), "").unwrap();
+    fs::write(
+        hpkg.join("checks.py"),
+        r#"def check_len(items, want):
+    assert len(items) == want
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+pytest.register_assert_rewrite("my_helpers", "helper_pkg")
+
+class Box:
+    def __init__(self, val):
+        self.val = val
+    def __eq__(self, other):
+        return isinstance(other, Box) and self.val == other.val
+
+def pytest_assertrepr_compare(config, op, left, right):
+    if isinstance(left, Box) and isinstance(right, Box) and op == "==":
+        return [
+            "Comparing Box instances:",
+            f"   box vals: {left.val} != {right.val}",
+        ]
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("test_asserts_advanced.py"),
+        r#"import my_helpers
+from helper_pkg import checks
+
+CALLS = []
+
+def inc_and_ret(x):
+    CALLS.append(x)
+    return x + 1
+
+class Profile:
+    def __init__(self, age):
+        self.age = age
+    def __repr__(self):
+        return "<Profile>"
+
+class User:
+    def __init__(self, age):
+        self.profile = Profile(age)
+    def __repr__(self):
+        return "<User>"
+
+def test_nested_binop_and_zero_double_eval():
+    CALLS.clear()
+    try:
+        assert inc_and_ret(1) + inc_and_ret(2) == 10
+    except AssertionError as exc:
+        # Must NOT have double-evaluated!
+        assert CALLS == [1, 2]
+        msg = str(exc)
+        assert "assert 5 == 10" in msg
+        assert "where 5 = (2 + 3)" in msg
+        assert "where 2 = inc_and_ret(1)" in msg
+        assert "where 3 = inc_and_ret(2)" in msg
+    else:
+        raise RuntimeError("expected AssertionError")
+
+def test_nested_len_attr_and_boolop():
+    items = [10, 20]
+    try:
+        assert len(items) == 3
+    except AssertionError as exc:
+        assert "where 2 = len([10, 20])" in str(exc)
+
+    user = User(17)
+    try:
+        assert user.profile.age == 21
+    except AssertionError as exc:
+        msg = str(exc)
+        assert "where 17 = <Profile>.age" in msg
+        assert "where <Profile> = <User>.profile" in msg
+
+    try:
+        assert (len(items) == 9) or (user.profile.age == 99)
+    except AssertionError as exc:
+        msg = str(exc)
+        assert "where False = (2 == 9)" in msg
+        assert "where 2 = len([10, 20])" in msg
+        assert "and   False = (17 == 99)" in msg
+
+def test_helper_module_rewritten_dict_diff():
+    my_helpers.check_payload({"a": 1, "b": 2}, {"a": 1, "b": 99})
+
+def test_helper_subpackage_rewritten_nested_len():
+    checks.check_len([1, 2, 3], 5)
+
+def test_custom_assertrepr_compare():
+    from conftest import Box
+    assert Box(10) == Box(20)
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("3 failed, 2 passed"), "stdout:\n{stdout}");
+    // Helper module `my_helpers.py` got rich dict diff + exact line number!
+    assert!(stdout.contains("my_helpers.py:2: in check_payload"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Differing items:"), "stdout:\n{stdout}");
+    assert!(stdout.contains("'b': 2 != 99"), "stdout:\n{stdout}");
+    // Helper submodule `helper_pkg/checks.py` got nested `len([1, 2, 3])` capture!
+    assert!(stdout.contains("helper_pkg/checks.py:2: in check_len"), "stdout:\n{stdout}");
+    assert!(stdout.contains("where 3 = len([1, 2, 3])"), "stdout:\n{stdout}");
+    // Custom `pytest_assertrepr_compare` hook output!
+    assert!(stdout.contains("assert Comparing Box instances:"), "stdout:\n{stdout}");
+    assert!(stdout.contains("box vals: 10 != 20"), "stdout:\n{stdout}");
+}
+
+#[test]
+fn interactive_pdb_breakpoint_report_chars_live_logs_and_show_capture() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // 1. `-r` summary flags (`-ra`, `-rP`, `-rN`), `--log-cli-level`, and `--show-capture`
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("test_reporting.py"),
+        r#"import logging
+import sys
+import pytest
+
+log = logging.getLogger("demo.app")
+
+def test_pass_with_output():
+    print("PASS_STDOUT_MARKER")
+    log.info("LIVE_INFO_PASS_MARKER")
+    assert True
+
+def test_fail_with_all_captures():
+    print("FAIL_STDOUT_MARKER")
+    print("FAIL_STDERR_MARKER", file=sys.stderr)
+    log.warning("FAIL_LOG_MARKER")
+    assert 1 == 2
+
+@pytest.mark.skip(reason="skip_reason_abc")
+def test_skipped_case():
+    pass
+
+@pytest.mark.xfail(reason="xfail_reason_xyz")
+def test_xfail_case():
+    assert False
+
+@pytest.mark.xfail(reason="xpass_reason_123")
+def test_xpass_case():
+    assert True
+"#,
+    )
+    .unwrap();
+
+    // `-ra` shows FAILED, SKIPPED (with reason), XFAIL (with reason), XPASS (with reason)
+    let out_ra = Command::new(kyto_bin())
+        .args(["-ra", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out_ra.status.code(), Some(1));
+    let s_ra = String::from_utf8_lossy(&out_ra.stdout);
+    assert!(s_ra.contains("FAILED test_reporting.py::test_fail_with_all_captures"), "stdout:\n{s_ra}");
+    assert!(s_ra.contains("SKIPPED test_reporting.py:"), "stdout:\n{s_ra}");
+    assert!(s_ra.contains("skip_reason_abc"), "stdout:\n{s_ra}");
+    assert!(s_ra.contains("XFAIL test_reporting.py::test_xfail_case - xfail_reason_xyz"), "stdout:\n{s_ra}");
+    assert!(s_ra.contains("XPASS test_reporting.py::test_xpass_case - xpass_reason_123"), "stdout:\n{s_ra}");
+    // Default `--show-capture=all` includes stdout, stderr, AND caplog!
+    assert!(s_ra.contains("FAIL_STDOUT_MARKER"), "stdout:\n{s_ra}");
+    assert!(s_ra.contains("FAIL_STDERR_MARKER"), "stdout:\n{s_ra}");
+    assert!(s_ra.contains("FAIL_LOG_MARKER"), "stdout:\n{s_ra}");
+
+    // `-rP` prints PASSES section with captured stdout for passing test!
+    let out_rp = Command::new(kyto_bin())
+        .args(["-rP", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s_rp = String::from_utf8_lossy(&out_rp.stdout);
+    assert!(s_rp.contains("PASSES"), "stdout:\n{s_rp}");
+    assert!(s_rp.contains("PASS_STDOUT_MARKER"), "stdout:\n{s_rp}");
+    assert!(s_rp.contains("PASSED test_reporting.py::test_pass_with_output"), "stdout:\n{s_rp}");
+
+    // `-rN` suppresses short test summary info completely!
+    let out_rn = Command::new(kyto_bin())
+        .args(["-rN", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s_rn = String::from_utf8_lossy(&out_rn.stdout);
+    assert!(!s_rn.contains("short test summary info"), "stdout:\n{s_rn}");
+
+    // `--show-capture=log` shows ONLY captured log, hiding stdout and stderr!
+    let out_log = Command::new(kyto_bin())
+        .args(["--show-capture=log", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s_log = String::from_utf8_lossy(&out_log.stdout);
+    assert!(s_log.contains("FAIL_LOG_MARKER"), "stdout:\n{s_log}");
+    assert!(!s_log.contains("FAIL_STDOUT_MARKER"), "stdout:\n{s_log}");
+    assert!(!s_log.contains("FAIL_STDERR_MARKER"), "stdout:\n{s_log}");
+
+    // `--show-capture=no` hides all three!
+    let out_nocap = Command::new(kyto_bin())
+        .args(["--show-capture=no", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s_nocap = String::from_utf8_lossy(&out_nocap.stdout);
+    assert!(!s_nocap.contains("FAIL_LOG_MARKER"), "stdout:\n{s_nocap}");
+    assert!(!s_nocap.contains("FAIL_STDOUT_MARKER"), "stdout:\n{s_nocap}");
+    assert!(!s_nocap.contains("FAIL_STDERR_MARKER"), "stdout:\n{s_nocap}");
+
+    // `--log-cli-level=INFO` streams live INFO logs even for passing tests!
+    let out_live = Command::new(kyto_bin())
+        .args(["--log-cli-level=INFO", "-k", "test_pass_with_output", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let s_live = String::from_utf8_lossy(&out_live.stdout);
+    assert!(out_live.status.success(), "stdout:\n{s_live}");
+    assert!(s_live.contains("live log call"), "stdout:\n{s_live}");
+    assert!(s_live.contains("LIVE_INFO_PASS_MARKER"), "stdout:\n{s_live}");
+
+    // 2. Interactive `--pdb` post-mortem with piped commands (`p secret_val` + `q` stopping next test!)
+    let tmp_pdb = TempDir::new().unwrap();
+    fs::write(
+        tmp_pdb.path().join("test_pdb_demo.py"),
+        r#"def test_fails_into_pdb():
+    secret_val = "KYTO_PDB_INSPECTED_42"
+    assert secret_val == "other"
+
+def test_should_not_run_after_pdb_quit():
+    assert True
+"#,
+    )
+    .unwrap();
+
+    let mut child_pdb = Command::new(kyto_bin())
+        .args(["--pdb", "--color=no", "--no-cache"])
+        .arg(tmp_pdb.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child_pdb.stdin.as_mut().unwrap();
+        stdin.write_all(b"p secret_val\nq\n").unwrap();
+    }
+    let out_pdb = child_pdb.wait_with_output().unwrap();
+    let s_pdb = String::from_utf8_lossy(&out_pdb.stdout);
+    assert_eq!(out_pdb.status.code(), Some(1), "stdout:\n{s_pdb}");
+    assert!(s_pdb.contains("PDB post_mortem"), "stdout:\n{s_pdb}");
+    assert!(s_pdb.contains("KYTO_PDB_INSPECTED_42"), "stdout:\n{s_pdb}");
+    assert!(s_pdb.contains("1 failed"), "stdout:\n{s_pdb}");
+    assert!(
+        !s_pdb.contains("1 passed"),
+        "typing q in --pdb should stop remaining tests!\n{s_pdb}"
+    );
+
+    // 3. Interactive `breakpoint()` inside a passing test (even with default capture enabled!)
+    let tmp_bp = TempDir::new().unwrap();
+    fs::write(
+        tmp_bp.path().join("test_bp.py"),
+        r#"def test_hits_breakpoint():
+    local_token = "KYTO_BP_TOKEN_99"
+    breakpoint()
+    assert local_token.endswith("99")
+"#,
+    )
+    .unwrap();
+
+    let mut child_bp = Command::new(kyto_bin())
+        .args(["--color=no", "--no-cache"])
+        .arg(tmp_bp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child_bp.stdin.as_mut().unwrap();
+        stdin.write_all(b"p local_token\nc\n").unwrap();
+    }
+    let out_bp = child_bp.wait_with_output().unwrap();
+    let s_bp = String::from_utf8_lossy(&out_bp.stdout);
+    let e_bp = String::from_utf8_lossy(&out_bp.stderr);
+    assert!(
+        out_bp.status.success(),
+        "breakpoint() + continue should pass!\nSTDOUT:\n{s_bp}\nSTDERR:\n{e_bp}"
+    );
+    assert!(s_bp.contains("KYTO_BP_TOKEN_99"), "stdout:\n{s_bp}");
+    assert!(s_bp.contains("1 passed"), "stdout:\n{s_bp}");
+}
+
+#[test]
+fn pytest_semantics_interop_with_installed_pytest_interpreter() {
+    let which_pytest = Command::new("which").arg("pytest").output();
+    let Ok(wout) = which_pytest else { return };
+    if !wout.status.success() {
+        return;
+    }
+    let pytest_script = String::from_utf8_lossy(&wout.stdout).trim().to_string();
+    let Ok(contents) = fs::read_to_string(&pytest_script) else {
+        return;
+    };
+    let Some(first_line) = contents.lines().next() else {
+        return;
+    };
+    let Some(shebang_py) = first_line.strip_prefix("#!") else {
+        return;
+    };
+    let py_exe = shebang_py.split_whitespace().next().unwrap_or("");
+    if py_exe.is_empty() || !std::path::Path::new(py_exe).is_file() {
+        return;
+    }
+
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("pyproject.toml"),
+        r#"[tool.pytest.ini_options]
+filterwarnings = ["error", "ignore:ok_warn.*:UserWarning"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("assert_helpers.py"),
+        "def check_eq(a, b):\n    assert a == b\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+pytest.register_assert_rewrite("assert_helpers")
+
+def dyn_scope(fixture_name, config):
+    return "session"
+
+@pytest.fixture(scope=dyn_scope)
+def base():
+    return ["root"]
+
+class Thing:
+    def __init__(self, x): self.x = x
+    def __eq__(self, o): return isinstance(o, Thing) and self.x == o.x
+
+def pytest_assertrepr_compare(config, op, left, right):
+    if isinstance(left, Thing) and isinstance(right, Thing) and op == "==":
+        return [f"Thing mismatch: {left.x} != {right.x}"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("test_real_pytest_semantics.py"),
+        r#"import warnings
+import pytest
+import assert_helpers
+from conftest import Thing
+
+@pytest.fixture
+def base(base):
+    return base + ["shadowed"]
+
+def test_shadow_and_ignored_warning(base):
+    assert base == ["root", "shadowed"]
+    warnings.warn("ok_warn ignored", UserWarning)
+
+def test_helper_rewrite_failure():
+    assert_helpers.check_eq({"k": 1}, {"k": 2})
+
+def test_custom_assertrepr_failure():
+    assert Thing(1) == Thing(2)
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["--python", py_exe, "-ra", "--color=no", "--no-cache"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("2 failed, 1 passed"),
+        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(stdout.contains("Differing items:"), "stdout:\n{stdout}");
+    assert!(stdout.contains("'k': 1 != 2"), "stdout:\n{stdout}");
+    assert!(stdout.contains("assert Thing mismatch: 1 != 2"), "stdout:\n{stdout}");
+}
+

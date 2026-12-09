@@ -15,7 +15,8 @@ use crate::config::{KytoConfig, EnvRule};
 use crate::discover::SelectedModule;
 use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
 use crate::protocol::{
-    ConftestPayload, HostCommand, ModulePayload, TestOutcome, TestResultRecord, WorkerEvent,
+    ConftestPayload, HostCommand, ModulePayload, TestOutcome, TestResultRecord, WarningRecord,
+    WorkerEvent,
 };
 use crate::rewrite::rewrite_assertions;
 
@@ -69,6 +70,18 @@ pub struct WorkerRuntimeConfig {
     pub cov_omit: Vec<String>,
     pub cov_shard_dir: Option<PathBuf>,
     pub use_session_mode: bool,
+    pub import_mode: String,
+    pub filterwarnings: Vec<String>,
+    pub pythonwarnings: Vec<String>,
+    pub pdb: bool,
+    pub pdbcls: Option<String>,
+    pub trace: bool,
+    pub log_cli_level: Option<String>,
+    pub log_cli_format: Option<String>,
+    pub log_cli_date_format: Option<String>,
+    pub log_level: Option<String>,
+    pub log_format: Option<String>,
+    pub log_date_format: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +89,7 @@ pub struct RunOutcome {
     pub python_version: String,
     pub pytest_version: Option<String>,
     pub results: Vec<TestResultRecord>,
+    pub warnings: Vec<WarningRecord>,
     pub runtime_deselected: usize,
     pub hit_maxfail: bool,
     pub interrupted: bool,
@@ -360,6 +374,7 @@ impl WorkerProcess {
         python_exe: &Path,
         rootdir: &Path,
         capture: bool,
+        inherit_tty: bool,
         ipc_kind: IpcTransportKind,
         worker_script: &Path,
         interrupted: &AtomicBool,
@@ -372,13 +387,19 @@ impl WorkerProcess {
             .arg(worker_script)
             .arg(&endpoint)
             .env("KYTO_IPC_TOKEN", &auth_token)
-            .current_dir(rootdir)
-            .stdin(Stdio::null());
+            .current_dir(rootdir);
 
-        if capture {
-            cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+        if inherit_tty {
+            cmd.stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
         } else {
-            cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            cmd.stdin(Stdio::null());
+            if capture {
+                cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+            } else {
+                cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            }
         }
 
         let mut child = cmd.spawn().with_context(|| {
@@ -469,12 +490,14 @@ impl WorkerProcess {
         worker_script: &Path,
         initial_conftests: &[ConftestPayload],
         worker_id: &str,
+        inherit_tty: bool,
         interrupted: &AtomicBool,
     ) -> Result<Self> {
         let mut worker = Self::spawn_raw(
             &cfg.python_exe,
             &cfg.rootdir,
             cfg.capture,
+            inherit_tty,
             cfg.ipc_kind,
             worker_script,
             interrupted,
@@ -510,6 +533,18 @@ impl WorkerProcess {
             cov_omit: cfg.cov_omit.clone(),
             cov_shard_path,
             worker_id: worker_id.to_string(),
+            import_mode: cfg.import_mode.clone(),
+            filterwarnings: cfg.filterwarnings.clone(),
+            pythonwarnings: cfg.pythonwarnings.clone(),
+            pdb: cfg.pdb,
+            pdbcls: cfg.pdbcls.clone(),
+            trace: cfg.trace,
+            log_cli_level: cfg.log_cli_level.clone(),
+            log_cli_format: cfg.log_cli_format.clone(),
+            log_cli_date_format: cfg.log_cli_date_format.clone(),
+            log_level: cfg.log_level.clone(),
+            log_format: cfg.log_format.clone(),
+            log_date_format: cfg.log_date_format.clone(),
         })?;
 
         match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
@@ -674,6 +709,7 @@ pub fn parse_custom_options(
         python_exe,
         &config.rootdir,
         true,
+        false,
         IpcTransportKind::default_for_platform(),
         &worker_script,
         interrupted,
@@ -698,6 +734,10 @@ pub fn parse_custom_options(
             .as_ref()
             .map(|p| p.to_string_lossy().to_string()),
         env_vars: config.env.clone(),
+        import_mode: config
+            .import_mode
+            .clone()
+            .unwrap_or_else(|| "prepend".to_string()),
     })?;
 
     let result = match worker.read_event(Some(Duration::from_secs(20)), interrupted)? {
@@ -738,7 +778,7 @@ pub fn collect_dynamic_modules(
     let worker_script = ensure_worker_script()?;
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
     let jobs = prepare_module_payloads(modules, false, cache);
-    let mut worker = WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", interrupted)?;
+    let mut worker = WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
     let mut out = HashMap::new();
 
     for job in jobs {
@@ -813,7 +853,7 @@ pub fn collect_session_modules(
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
     let payloads = prepare_module_payloads(modules, false, cache);
     let mut worker =
-        WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", interrupted)?;
+        WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
 
     worker.send_cmd(&HostCommand::CollectSession { modules: payloads })?;
 
@@ -877,15 +917,21 @@ fn deterministic_shuffle<T>(items: &mut [T], seed: u64) {
 
 /// Execute all selected modules across a pool of warm Python worker processes,
 /// streaming every test result to `on_result` as soon as it completes.
-pub fn run_test_modules<F>(
+#[allow(clippy::too_many_arguments)]
+pub fn run_test_modules<F, L, P>(
     cfg: &WorkerRuntimeConfig,
     modules: &[SelectedModule],
     cache: &CacheStore,
     interrupted: Arc<AtomicBool>,
+    in_pdb: Arc<AtomicBool>,
     on_result: F,
+    on_live_log: L,
+    on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
     F: Fn(&TestResultRecord) + Send + Sync,
+    L: Fn(&str, &str, &str) + Send + Sync,
+    P: Fn() + Send + Sync,
 {
     let worker_script = ensure_worker_script()?;
 
@@ -904,8 +950,10 @@ where
                 longrepr: format!("{}: {}", m.rel_path, err),
                 stdout: String::new(),
                 stderr: String::new(),
+                caplog: String::new(),
                 reruns: 0,
                 reason: None,
+                location: None,
                 is_subtest: false,
                 subtest_context: None,
                 subtest_passed_count: 0,
@@ -922,6 +970,7 @@ where
             python_version: detect_python_version_fallback(&cfg.python_exe),
             pytest_version: None,
             results: initial_results,
+            warnings: Vec::new(),
             runtime_deselected: 0,
             hit_maxfail: false,
             interrupted: interrupted.load(Ordering::SeqCst),
@@ -931,6 +980,7 @@ where
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, cfg.rewrite, cache);
     let mut jobs = prepare_module_payloads(&runnable, cfg.rewrite, cache);
     let num_workers = cfg.workers.min(jobs.len()).max(1);
+    let inherit_tty = num_workers == 1;
 
     // Whole-session sequential execution when single worker + session/collection hooks or --randomly
     if num_workers == 1 && cfg.use_session_mode {
@@ -941,7 +991,10 @@ where
             jobs,
             initial_results,
             interrupted,
+            in_pdb,
             on_result,
+            on_live_log,
+            on_pdb_enter,
         );
     }
 
@@ -954,11 +1007,14 @@ where
 
     let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
     let results_acc = Arc::new(Mutex::new(initial_results));
+    let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(Vec::new()));
     let deselected_acc = Arc::new(AtomicUsize::new(0));
     let failures_count = Arc::new(AtomicUsize::new(0));
     let stop_flag = Arc::new(AtomicBool::new(false));
     let runtime_info: Arc<Mutex<Option<(String, Option<String>)>>> = Arc::new(Mutex::new(None));
     let on_result_ref = &on_result;
+    let on_live_log_ref = &on_live_log;
+    let on_pdb_enter_ref = &on_pdb_enter;
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
     let initial_conftests_ref = &initial_conftests;
 
@@ -966,10 +1022,12 @@ where
         for widx in 0..num_workers {
             let queue = Arc::clone(&queue);
             let results_acc = Arc::clone(&results_acc);
+            let warnings_acc = Arc::clone(&warnings_acc);
             let deselected_acc = Arc::clone(&deselected_acc);
             let failures_count = Arc::clone(&failures_count);
             let stop_flag = Arc::clone(&stop_flag);
             let interrupted = Arc::clone(&interrupted);
+            let in_pdb = Arc::clone(&in_pdb);
             let runtime_info = Arc::clone(&runtime_info);
             let first_err = Arc::clone(&first_err);
             let worker_script = worker_script.clone();
@@ -985,6 +1043,7 @@ where
                     &worker_script,
                     initial_conftests_ref,
                     &worker_id,
+                    inherit_tty,
                     &interrupted,
                 ) {
                     Ok(w) => w,
@@ -1058,6 +1117,7 @@ where
                                 &worker_script,
                                 initial_conftests_ref,
                                 &worker_id,
+                                inherit_tty,
                                 &interrupted,
                             ) {
                                 Ok(w) => worker = w,
@@ -1067,20 +1127,51 @@ where
                         }
 
                         let mut active_test: Option<(String, Instant)> = None;
+                        let mut worker_in_pdb = false;
 
                         loop {
-                            let read_timeout = match (&active_test, timeout_dur) {
-                                (Some((_, started)), Some(limit)) => {
-                                    let elapsed = started.elapsed();
-                                    Some(limit.saturating_sub(elapsed).max(Duration::from_millis(1)))
+                            let read_timeout = if worker_in_pdb {
+                                None
+                            } else {
+                                match (&active_test, timeout_dur) {
+                                    (Some((_, started)), Some(limit)) => {
+                                        let elapsed = started.elapsed();
+                                        Some(
+                                            limit
+                                                .saturating_sub(elapsed)
+                                                .max(Duration::from_millis(1)),
+                                        )
+                                    }
+                                    (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
+                                    (_, None) => None,
                                 }
-                                (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
-                                (_, None) => None,
                             };
 
                             match worker.read_event(read_timeout, &interrupted) {
                                 Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
                                     active_test = Some((nodeid, Instant::now()));
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
+                                    warnings_acc.lock().unwrap().push(w);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::LiveLog {
+                                    nodeid,
+                                    phase,
+                                    line,
+                                })) => {
+                                    on_live_log_ref(&nodeid, &phase, &line);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::PdbEnter)) => {
+                                    worker_in_pdb = true;
+                                    in_pdb.store(true, Ordering::SeqCst);
+                                    on_pdb_enter_ref();
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::PdbExit)) => {
+                                    worker_in_pdb = false;
+                                    in_pdb.store(false, Ordering::SeqCst);
+                                    if let Some((nid, _)) = active_test.take() {
+                                        active_test = Some((nid, Instant::now()));
+                                    }
                                 }
                                 Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
                                     if !rec.is_subtest {
@@ -1138,6 +1229,7 @@ where
                                         &worker_script,
                                         initial_conftests_ref,
                                         &worker_id,
+                                        inherit_tty,
                                         &interrupted,
                                     ) {
                                         Ok(w) => worker = w,
@@ -1178,6 +1270,7 @@ where
                                         &worker_script,
                                         initial_conftests_ref,
                                         &worker_id,
+                                        inherit_tty,
                                         &interrupted,
                                     ) {
                                         Ok(w) => worker = w,
@@ -1219,35 +1312,45 @@ where
         .unwrap_or_else(|| (detect_python_version_fallback(&cfg.python_exe), None));
 
     let results = Arc::try_unwrap(results_acc).unwrap().into_inner().unwrap();
+    let warnings = Arc::try_unwrap(warnings_acc).unwrap().into_inner().unwrap();
 
     Ok(RunOutcome {
         python_version,
         pytest_version,
         results,
+        warnings,
         runtime_deselected: deselected_acc.load(Ordering::Relaxed),
         hit_maxfail: stop_flag.load(Ordering::SeqCst),
         interrupted: was_interrupted,
     })
 }
 
-fn run_single_session<F>(
+#[allow(clippy::too_many_arguments)]
+fn run_single_session<F, L, P>(
     cfg: &WorkerRuntimeConfig,
     worker_script: &Path,
     initial_conftests: &[ConftestPayload],
     jobs: Vec<ModulePayload>,
     mut results: Vec<TestResultRecord>,
     interrupted: Arc<AtomicBool>,
+    in_pdb: Arc<AtomicBool>,
     on_result: F,
+    on_live_log: L,
+    on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
     F: Fn(&TestResultRecord),
+    L: Fn(&str, &str, &str),
+    P: Fn(),
 {
-    let mut worker = WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", &interrupted)?;
+    let mut worker =
+        WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", true, &interrupted)?;
     let python_version = worker.python_version.clone();
     let pytest_version = worker.pytest_version.clone();
     let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
 
     let mut completed_nodeids: Vec<String> = Vec::new();
+    let mut warnings: Vec<WarningRecord> = Vec::new();
     let mut failures_count = results
         .iter()
         .filter(|r| !r.is_subtest && r.outcome.is_failure())
@@ -1280,8 +1383,14 @@ where
                 break;
             }
             retries_for_crash += 1;
-            match WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", &interrupted)
-            {
+            match WorkerProcess::spawn(
+                cfg,
+                worker_script,
+                initial_conftests,
+                "master",
+                true,
+                &interrupted,
+            ) {
                 Ok(w) => worker = w,
                 Err(_) => break,
             }
@@ -1289,20 +1398,47 @@ where
         }
 
         let mut active_test: Option<(String, Instant)> = None;
+        let mut worker_in_pdb = false;
 
         loop {
-            let read_timeout = match (&active_test, timeout_dur) {
-                (Some((_, started)), Some(limit)) => {
-                    let elapsed = started.elapsed();
-                    Some(limit.saturating_sub(elapsed).max(Duration::from_millis(1)))
+            let read_timeout = if worker_in_pdb {
+                None
+            } else {
+                match (&active_test, timeout_dur) {
+                    (Some((_, started)), Some(limit)) => {
+                        let elapsed = started.elapsed();
+                        Some(limit.saturating_sub(elapsed).max(Duration::from_millis(1)))
+                    }
+                    (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
+                    (_, None) => None,
                 }
-                (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
-                (_, None) => None,
             };
 
             match worker.read_event(read_timeout, &interrupted) {
                 Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
                     active_test = Some((nodeid, Instant::now()));
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
+                    warnings.push(w);
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::LiveLog {
+                    nodeid,
+                    phase,
+                    line,
+                })) => {
+                    on_live_log(&nodeid, &phase, &line);
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::PdbEnter)) => {
+                    worker_in_pdb = true;
+                    in_pdb.store(true, Ordering::SeqCst);
+                    on_pdb_enter();
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::PdbExit)) => {
+                    worker_in_pdb = false;
+                    in_pdb.store(false, Ordering::SeqCst);
+                    if let Some((nid, _)) = active_test.take() {
+                        active_test = Some((nid, Instant::now()));
+                    }
                 }
                 Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
                     if !rec.is_subtest {
@@ -1354,6 +1490,7 @@ where
                         worker_script,
                         initial_conftests,
                         "master",
+                        true,
                         &interrupted,
                     ) {
                         Ok(w) => worker = w,
@@ -1391,6 +1528,7 @@ where
                         worker_script,
                         initial_conftests,
                         "master",
+                        true,
                         &interrupted,
                     ) {
                         Ok(w) => worker = w,
@@ -1424,6 +1562,7 @@ where
         python_version,
         pytest_version,
         results,
+        warnings,
         runtime_deselected: deselected_total,
         hit_maxfail,
         interrupted: was_interrupted,
@@ -1445,8 +1584,10 @@ fn make_timeout_record(nodeid: &str, limit_secs: f64) -> TestResultRecord {
         ),
         stdout: String::new(),
         stderr: String::new(),
+        caplog: String::new(),
         reruns: 0,
         reason: None,
+        location: None,
         is_subtest: false,
         subtest_context: None,
         subtest_passed_count: 0,
@@ -1468,8 +1609,10 @@ fn make_crash_record(nodeid: &str) -> TestResultRecord {
         ),
         stdout: String::new(),
         stderr: String::new(),
+        caplog: String::new(),
         reruns: 0,
         reason: None,
+        location: None,
         is_subtest: false,
         subtest_context: None,
         subtest_passed_count: 0,
@@ -1499,6 +1642,23 @@ pub fn build_worker_runtime_config(
     use_session_mode: bool,
 ) -> Result<WorkerRuntimeConfig> {
     let python_exe = resolve_python_executable(cli.python.as_deref(), &config.rootdir)?;
+    let import_mode = cli
+        .import_mode
+        .map(|m| m.as_str().to_string())
+        .or_else(|| config.import_mode.clone())
+        .unwrap_or_else(|| "prepend".to_string());
+    let log_cli_level = cli.log_cli_level.clone().or_else(|| {
+        if config.log_cli {
+            Some(
+                config
+                    .log_cli_level
+                    .clone()
+                    .unwrap_or_else(|| "INFO".to_string()),
+            )
+        } else {
+            None
+        }
+    });
     Ok(WorkerRuntimeConfig {
         python_exe,
         rootdir: config.rootdir.clone(),
@@ -1533,5 +1693,26 @@ pub fn build_worker_runtime_config(
         cov_omit: config.coverage.omit.clone(),
         cov_shard_dir,
         use_session_mode,
+        import_mode,
+        filterwarnings: config.filterwarnings.clone(),
+        pythonwarnings: cli.pythonwarnings.clone(),
+        pdb: cli.pdb,
+        pdbcls: cli.pdbcls.clone(),
+        trace: cli.trace,
+        log_cli_level,
+        log_cli_format: cli
+            .log_cli_format
+            .clone()
+            .or_else(|| config.log_cli_format.clone()),
+        log_cli_date_format: cli
+            .log_cli_date_format
+            .clone()
+            .or_else(|| config.log_cli_date_format.clone()),
+        log_level: cli.log_level.clone().or_else(|| config.log_level.clone()),
+        log_format: cli.log_format.clone().or_else(|| config.log_format.clone()),
+        log_date_format: cli
+            .log_date_format
+            .clone()
+            .or_else(|| config.log_date_format.clone()),
     })
 }

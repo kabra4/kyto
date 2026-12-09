@@ -34,6 +34,54 @@ pub enum CaptureMode {
     No,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ImportMode {
+    Prepend,
+    Append,
+    Importlib,
+}
+
+impl ImportMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ImportMode::Prepend => "prepend",
+            ImportMode::Append => "append",
+            ImportMode::Importlib => "importlib",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "prepend" => Some(ImportMode::Prepend),
+            "append" => Some(ImportMode::Append),
+            "importlib" => Some(ImportMode::Importlib),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ShowCapture {
+    No,
+    Stdout,
+    Stderr,
+    Log,
+    All,
+}
+
+impl ShowCapture {
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "no" => Some(ShowCapture::No),
+            "stdout" => Some(ShowCapture::Stdout),
+            "stderr" => Some(ShowCapture::Stderr),
+            "log" => Some(ShowCapture::Log),
+            "all" => Some(ShowCapture::All),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Parser, Clone)]
 #[command(
     name = "kyto",
@@ -75,6 +123,62 @@ pub struct Cli {
     /// Per-test capturing method: sys or no
     #[arg(long = "capture", value_enum)]
     pub capture: Option<CaptureMode>,
+
+    /// Controls how captured stdout/stderr/log is shown on failed tests
+    #[arg(long = "show-capture", value_enum)]
+    pub show_capture: Option<ShowCapture>,
+
+    /// Show extra test summary info (f, E, s, x, X, p, P, a, A, w, N)
+    #[arg(short = 'r', value_name = "CHARS")]
+    pub report_chars: Option<String>,
+
+    /// Start the interactive Python debugger on errors or KeyboardInterrupt
+    #[arg(long = "pdb")]
+    pub pdb: bool,
+
+    /// Specify custom interactive debugger class as module.name:ClassName
+    #[arg(long = "pdbcls", value_name = "MODULENAME:CLASSNAME")]
+    pub pdbcls: Option<String>,
+
+    /// Immediately break when running each test
+    #[arg(long = "trace")]
+    pub trace: bool,
+
+    /// Module import mode: prepend, append, or importlib
+    #[arg(long = "import-mode", value_enum)]
+    pub import_mode: Option<ImportMode>,
+
+    /// Set warning filters (repeatable, e.g., -W error, -W ignore::DeprecationWarning)
+    #[arg(short = 'W', long = "pythonwarnings", value_name = "ACTION", action = clap::ArgAction::Append)]
+    pub pythonwarnings: Vec<String>,
+
+    /// Disable warnings summary
+    #[arg(long = "disable-warnings", visible_alias = "disable-pytest-warnings")]
+    pub disable_warnings: bool,
+
+    /// Enable live logging at the given level (e.g., INFO, DEBUG, WARNING, or integer)
+    #[arg(long = "log-cli-level", value_name = "LEVEL")]
+    pub log_cli_level: Option<String>,
+
+    /// Log format for live CLI logging
+    #[arg(long = "log-cli-format", value_name = "FORMAT")]
+    pub log_cli_format: Option<String>,
+
+    /// Date format for live CLI logging
+    #[arg(long = "log-cli-date-format", value_name = "FORMAT")]
+    pub log_cli_date_format: Option<String>,
+
+    /// Minimum level of captured logs shown on failures
+    #[arg(long = "log-level", value_name = "LEVEL")]
+    pub log_level: Option<String>,
+
+    /// Log format for captured logs
+    #[arg(long = "log-format", value_name = "FORMAT")]
+    pub log_format: Option<String>,
+
+    /// Date format for captured logs
+    #[arg(long = "log-date-format", value_name = "FORMAT")]
+    pub log_date_format: Option<String>,
 
     /// Number of parallel worker processes (integer or "auto")
     #[arg(short = 'n', long = "numprocesses", value_name = "NUM")]
@@ -430,6 +534,9 @@ impl Cli {
     }
 
     pub fn effective_workers(&self) -> usize {
+        if self.pdb || self.trace {
+            return 1;
+        }
         match self.numprocesses.as_deref() {
             None => 1,
             Some("auto") | Some("logical") => std::thread::available_parallelism()
@@ -437,6 +544,14 @@ impl Cli {
                 .unwrap_or(1),
             Some(s) => s.parse::<usize>().unwrap_or(1).max(1),
         }
+    }
+
+    pub fn effective_show_capture(&self) -> ShowCapture {
+        self.show_capture.unwrap_or(ShowCapture::All)
+    }
+
+    pub fn interactive_debugger_enabled(&self) -> bool {
+        self.pdb || self.trace
     }
 
     pub fn coverage_enabled(&self) -> bool {
@@ -528,5 +643,39 @@ mod tests {
         let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
         assert_eq!(cli.cov, vec!["."]);
         assert_eq!(cli.targets, vec!["tests/"]);
+    }
+
+    #[test]
+    fn parses_semantic_parity_flags() {
+        let argv: Vec<String> = [
+            "kyto",
+            "--import-mode=importlib",
+            "-W",
+            "error",
+            "-Wignore::DeprecationWarning",
+            "-ra",
+            "--show-capture=log",
+            "--pdb",
+            "--pdbcls=pdb:Pdb",
+            "--log-cli-level=INFO",
+            "--disable-warnings",
+            "tests/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+        assert_eq!(cli.import_mode, Some(ImportMode::Importlib));
+        assert_eq!(
+            cli.pythonwarnings,
+            vec!["error", "ignore::DeprecationWarning"]
+        );
+        assert_eq!(cli.report_chars.as_deref(), Some("a"));
+        assert_eq!(cli.effective_show_capture(), ShowCapture::Log);
+        assert!(cli.pdb);
+        assert_eq!(cli.pdbcls.as_deref(), Some("pdb:Pdb"));
+        assert_eq!(cli.effective_workers(), 1);
+        assert_eq!(cli.log_cli_level.as_deref(), Some("INFO"));
+        assert!(cli.disable_warnings);
     }
 }

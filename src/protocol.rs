@@ -32,6 +32,8 @@ pub enum HostCommand {
         ini_values: HashMap<String, serde_json::Value>,
         config_file: Option<String>,
         env_vars: Vec<EnvRule>,
+        #[serde(default = "default_import_mode")]
+        import_mode: String,
     },
     Init {
         rootdir: String,
@@ -71,6 +73,30 @@ pub enum HostCommand {
         cov_shard_path: Option<String>,
         #[serde(default)]
         worker_id: String,
+        #[serde(default = "default_import_mode")]
+        import_mode: String,
+        #[serde(default)]
+        filterwarnings: Vec<String>,
+        #[serde(default)]
+        pythonwarnings: Vec<String>,
+        #[serde(default)]
+        pdb: bool,
+        #[serde(default)]
+        pdbcls: Option<String>,
+        #[serde(default)]
+        trace: bool,
+        #[serde(default)]
+        log_cli_level: Option<String>,
+        #[serde(default)]
+        log_cli_format: Option<String>,
+        #[serde(default)]
+        log_cli_date_format: Option<String>,
+        #[serde(default)]
+        log_level: Option<String>,
+        #[serde(default)]
+        log_format: Option<String>,
+        #[serde(default)]
+        log_date_format: Option<String>,
     },
     CollectModule {
         rel_path: String,
@@ -148,9 +174,13 @@ pub struct TestResultRecord {
     #[serde(default)]
     pub stderr: String,
     #[serde(default)]
+    pub caplog: String,
+    #[serde(default)]
     pub reruns: usize,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
     /// True if this record represents a single subtest (`pytest-subtests` / `unittest.TestCase.subTest`).
     #[serde(default)]
     pub is_subtest: bool,
@@ -162,8 +192,23 @@ pub struct TestResultRecord {
     pub subtest_passed_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarningRecord {
+    pub nodeid: String,
+    pub filename: String,
+    pub lineno: usize,
+    pub category: String,
+    pub message: String,
+    #[serde(default)]
+    pub source_line: String,
+}
+
 fn default_phase() -> String {
     "call".to_string()
+}
+
+fn default_import_mode() -> String {
+    "prepend".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,6 +251,14 @@ pub enum WorkerEvent {
         nodeid: String,
     },
     TestResult(TestResultRecord),
+    Warning(WarningRecord),
+    LiveLog {
+        nodeid: String,
+        phase: String,
+        line: String,
+    },
+    PdbEnter,
+    PdbExit,
     ModuleDone {
         rel_path: String,
         deselected: usize,

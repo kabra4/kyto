@@ -79,6 +79,8 @@ pub struct FileDiscovery {
     pub has_session_hooks: bool,
     #[serde(default)]
     pub has_makereport_hook: bool,
+    #[serde(default)]
+    pub has_assertrepr_hook: bool,
     pub parse_error: Option<String>,
 }
 
@@ -104,6 +106,8 @@ pub struct DiscoverySummary {
     pub has_collection_modifyitems_hook: bool,
     pub has_session_hooks: bool,
     pub has_makereport_hook: bool,
+    pub has_assertrepr_hook: bool,
+    pub has_scoped_parametrized_fixture: bool,
     pub total_files_scanned: usize,
     pub cache_hits: usize,
     pub static_selected_count: usize,
@@ -274,12 +278,20 @@ pub fn discover_tests(
     let mut any_collection_modifyitems_hook = false;
     let mut any_session_hooks = false;
     let mut any_makereport_hook = false;
+    let mut any_assertrepr_hook = false;
+    let mut any_scoped_param_fixture = false;
     for cfd in conftest_discoveries.values() {
         any_addoption_hook |= cfd.has_addoption_hook;
         any_configure_hook |= cfd.has_configure_hook;
         any_collection_modifyitems_hook |= cfd.has_collection_modifyitems_hook;
         any_session_hooks |= cfd.has_session_hooks;
         any_makereport_hook |= cfd.has_makereport_hook;
+        any_assertrepr_hook |= cfd.has_assertrepr_hook;
+        for fx in &cfd.fixtures {
+            if fx.has_params && fx.scope != "function" {
+                any_scoped_param_fixture = true;
+            }
+        }
     }
 
     let mut modules = Vec::new();
@@ -352,10 +364,12 @@ pub fn discover_tests(
             || has_conftest_modifyitems_hook;
 
         for item in disc.tests {
-            let uses_param_fx = item
-                .argnames
-                .iter()
-                .any(|a| parametrized_fx_names.contains(a));
+            let uses_param_fx = !parametrized_fx_names.is_empty()
+                && (!item.argnames.is_empty()
+                    || item
+                        .argnames
+                        .iter()
+                        .any(|a| parametrized_fx_names.contains(a)));
             let static_ids = item.static_nodeids();
             let expanded_count = static_ids.len();
 
@@ -455,6 +469,8 @@ pub fn discover_tests(
         has_collection_modifyitems_hook: any_collection_modifyitems_hook,
         has_session_hooks: any_session_hooks,
         has_makereport_hook: any_makereport_hook,
+        has_assertrepr_hook: any_assertrepr_hook,
+        has_scoped_parametrized_fixture: any_scoped_param_fixture,
         total_files_scanned,
         cache_hits,
         static_selected_count,
@@ -653,6 +669,7 @@ pub fn parse_file_discovery(
                 has_collection_modifyitems_hook: false,
                 has_session_hooks: false,
                 has_makereport_hook: false,
+                has_assertrepr_hook: false,
                 parse_error: Some(format!("SyntaxError: {e}")),
             };
         }
@@ -672,6 +689,7 @@ pub fn parse_file_discovery(
     let mut has_collection_modifyitems_hook = false;
     let mut has_session_hooks = false;
     let mut has_makereport_hook = false;
+    let mut has_assertrepr_hook = false;
 
     // First pass: gather module-level pytestmark, imports, fixtures, hooks.
     for stmt in &module.body {
@@ -707,6 +725,7 @@ pub fn parse_file_discovery(
                     "pytest_collection_modifyitems" => has_collection_modifyitems_hook = true,
                     "pytest_sessionstart" | "pytest_sessionfinish" => has_session_hooks = true,
                     "pytest_runtest_makereport" => has_makereport_hook = true,
+                    "pytest_assertrepr_compare" => has_assertrepr_hook = true,
                     _ => {}
                 }
                 if let Some(fx) = extract_fixture_def(f, &line_index) {
@@ -836,6 +855,7 @@ pub fn parse_file_discovery(
         has_collection_modifyitems_hook,
         has_session_hooks,
         has_makereport_hook,
+        has_assertrepr_hook,
         parse_error: None,
     }
 }
@@ -1223,14 +1243,20 @@ fn extract_fixture_def(
     let mut name = f.name.to_string();
 
     if let Expr::Call(call) = &dec.expression {
-        if let Some(Expr::StringLiteral(s)) = call.arguments.args.first() {
-            scope = s.value.to_str().to_string();
+        if let Some(first_arg) = call.arguments.args.first() {
+            if let Expr::StringLiteral(s) = first_arg {
+                scope = s.value.to_str().to_string();
+            } else {
+                scope = "dynamic".to_string();
+            }
         }
         for kw in &call.arguments.keywords {
             match kw.arg.as_deref() {
                 Some("scope") => {
                     if let Expr::StringLiteral(s) = &kw.value {
                         scope = s.value.to_str().to_string();
+                    } else {
+                        scope = "dynamic".to_string();
                     }
                 }
                 Some("autouse") => {

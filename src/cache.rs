@@ -8,7 +8,8 @@ use std::time::UNIX_EPOCH;
 use crate::discover::FileDiscovery;
 
 const CACHE_DIR_NAME: &str = ".kyto_cache";
-const DISCOVERY_SCHEMA_VERSION: u32 = 3;
+const DISCOVERY_SCHEMA_VERSION: u32 = 4;
+const REWRITE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedFileEntry {
@@ -139,7 +140,10 @@ impl CacheStore {
         if !self.enabled {
             return None;
         }
-        let path = self.root.join("rewritten").join(format!("{content_hash}.py"));
+        let path = self
+            .root
+            .join("rewritten")
+            .join(format!("v{REWRITE_SCHEMA_VERSION}_{content_hash}.py"));
         fs::read_to_string(path).ok()
     }
 
@@ -149,7 +153,7 @@ impl CacheStore {
         }
         let dir = self.root.join("rewritten");
         if fs::create_dir_all(&dir).is_ok() {
-            let path = dir.join(format!("{content_hash}.py"));
+            let path = dir.join(format!("v{REWRITE_SCHEMA_VERSION}_{content_hash}.py"));
             let _ = fs::write(path, rewritten);
         }
     }

@@ -5,9 +5,9 @@ A fast, pytest-compatible Python test runner powered by Rust.
 `kyto` keeps your Python tests in Python while moving the slow machinery around them into a single self-contained Rust binary:
 
 - **Parallel static AST discovery (Rust + Ruff parser + Rayon)** — scans and parses Python test files and `conftest.py` files without importing them, with a `blake3` content-hash cache (`.kyto_cache/`).
-- **Rust-side `assert` rewriting** — rewrites Python `assert` statements into zero-double-eval, short-circuit-safe, line-number-preserving checks with rich pytest-style diffs (dicts, lists, sets, multiline strings, chained comparisons, calls).
-- **Warm Python worker pool (Unix sockets + Windows loopback TCP)** — ships an embedded zero-dependency Python runtime (`worker.py`), separate from `stdin`/`stdout`/`stderr` so output capture never interferes with IPC, with authenticated loopback TCP on Windows (`KYTO_IPC=tcp` override on Unix), native `-n auto` parallel work-stealing, per-test `--timeout` watchdogs (kills & respawns hung workers cleanly), graceful `Ctrl+C` (`SIGINT`) handling, and `--reruns`.
-- **Drop-in pytest interface** — reads `[tool.pytest.ini_options]`, `pytest.ini`, `tox.ini`, `setup.cfg`, and `[tool.kyto]`; matches pytest flags (`-k`, `-m`, `-x`, `--maxfail`, `-v`, `-q`, `-s`, `-n`, `--collect-only`, `--lf`, `--ff`, `--tb`, `--junitxml`, `--durations`), exit codes (`0`, `1`, `2`, `4`, `5`), fixtures, `conftest.py` scopes, `@pytest.mark.parametrize`, `skip`/`skipif`/`xfail`, `unittest.TestCase`, and native `async def` tests/fixtures. Works both alongside installed `pytest` (7/8/9) and standalone via a built-in fallback `pytest` shim.
+- **Rust-side `assert` rewriting** — rewrites Python `assert` statements into zero-double-eval, short-circuit-safe, line-number-preserving checks with lazy nested sub-expression capture, `pytest.register_assert_rewrite(...)` for helper modules, `pytest_assertrepr_compare`, and rich pytest-style diffs (dicts, lists, sets, multiline strings, chained comparisons, calls).
+- **Warm Python worker pool (Unix sockets + Windows loopback TCP)** — ships an embedded zero-dependency Python runtime (`worker.py`), separate from `stdin`/`stdout`/`stderr` so output capture and interactive `--pdb`/`--trace`/`breakpoint()` TTY passthrough never interfere with IPC, with authenticated loopback TCP on Windows (`KYTO_IPC=tcp` override on Unix), native `-n auto` parallel work-stealing, per-test `--timeout` watchdogs (kills & respawns hung workers cleanly, pausing automatically inside `pdb`), graceful `Ctrl+C` (`SIGINT`) handling, and `--reruns`.
+- **Drop-in pytest interface** — reads `[tool.pytest.ini_options]`, `pytest.ini`, `tox.ini`, `setup.cfg`, and `[tool.kyto]`; matches pytest flags (`-k`, `-m`, `-x`, `--maxfail`, `-v`, `-q`, `-s`, `-r`, `--show-capture`, `--import-mode`, `-W`, `--disable-warnings`, `--pdb`, `--trace`, `--log-cli-level`, `-n`, `--collect-only`, `--lf`, `--ff`, `--tb`, `--junitxml`, `--durations`), exit codes (`0`, `1`, `2`, `4`, `5`), fixtures (including shadowing, dynamic scopes, and scoped parametrized grouping), `conftest.py` scopes, xunit hooks, `@pytest.mark.parametrize`, `skip`/`skipif`/`xfail`, warnings control, `unittest.TestCase`/`IsolatedAsyncioTestCase`, and native `async def` tests/fixtures. Works both alongside installed `pytest` (7/8/9) and standalone via a built-in fallback `pytest` shim.
 
 ## Build & Run
 
@@ -57,6 +57,10 @@ kyto -n auto --cov=mypkg --cov-report=term-missing --cov-report=xml --cov-fail-u
 # Built-in pytest-randomly test shuffling & deterministic reseeding
 kyto --randomly tests/
 kyto --randomly-seed=last tests/
+
+# Import modes, warnings control, summary flags, live logs, and interactive pdb
+kyto --import-mode=importlib -W error -ra --log-cli-level=INFO tests/
+kyto --pdb --show-capture=log tests/
 ```
 
 ## Architecture
@@ -110,7 +114,7 @@ Both runners executed against the exact same Python 3.14.10 interpreter (collect
 - [x] Core pytest semantics: fixtures & `conftest.py` scopes, built-in fixtures (`tmp_path`, `tmpdir`, `capsys`, `capfd`, `monkeypatch`, `caplog`, `recwarn`, `cache`), stacked `@parametrize`, `pytest.param`, `pytest_generate_tests`, `skip`/`skipif`/`xfail`, `unittest.TestCase`, and native `async def` tests/fixtures
 - [x] Standalone fallback `pytest` shim plus full interop with installed `pytest` (7/8/9)
 
-### v0.5 — Usable Beta
+### v0.5 — Usable Beta (Done)
 - [x] **Distribution & cross-platform**
   - [x] Package prebuilt PyPI wheels via `maturin` (macOS, Linux `manylinux`/`musl`, Windows) for `pip install kyto` / `uv add --dev kyto`
   - [x] Windows IPC transport (authenticated loopback TCP) alongside Unix domain sockets
@@ -119,14 +123,14 @@ Both runners executed against the exact same Python 3.14.10 interpreter (collect
   - [x] Support `pytest_addoption`, `pytest_configure`/`pytest_unconfigure`, `pytest_collection_modifyitems`, `pytest_sessionstart`/`pytest_sessionfinish`, and `pytest_runtest_makereport`
   - [x] Coverage integration (`--cov`, `--cov-report`) with shard merging across `-n` parallel workers
   - [x] Built-in `mocker` fixture (`pytest-mock` compatibility), `pytest-env`, `pytest-randomly`, and `pytest-subtests`
-- [ ] **Pytest semantic parity**
-  - [ ] Fixture shadowing (`def db(db):` wrapping parent `conftest.py` fixtures)
-  - [ ] Scoped parametrized fixture grouping to avoid redundant setup/teardown cycles
-  - [ ] Dynamic fixture scopes (`scope=callable`), xunit module/class hooks, and `unittest.IsolatedAsyncioTestCase`
-  - [ ] Import modes (`--import-mode=importlib|prepend|append`) for `src/` layouts and namespace packages
-  - [ ] Warnings control (`filterwarnings` config, `-W error`, `@pytest.mark.filterwarnings`)
-  - [ ] `pytest.register_assert_rewrite(...)` for helper modules, nested sub-expression capture, and `pytest_assertrepr_compare`
-  - [ ] Interactive debugging (`--pdb` / `breakpoint()` with TTY passthrough), `-r` summary flags, `--log-cli-level`, and `--show-capture`
+- [x] **Pytest semantic parity**
+  - [x] Fixture shadowing (`def db(db):` wrapping parent `conftest.py` fixtures)
+  - [x] Scoped parametrized fixture grouping to avoid redundant setup/teardown cycles
+  - [x] Dynamic fixture scopes (`scope=callable`), xunit module/class hooks, and `unittest.IsolatedAsyncioTestCase`
+  - [x] Import modes (`--import-mode=importlib|prepend|append`) for `src/` layouts and namespace packages
+  - [x] Warnings control (`filterwarnings` config, `-W error`, `@pytest.mark.filterwarnings`)
+  - [x] `pytest.register_assert_rewrite(...)` for helper modules, nested sub-expression capture, and `pytest_assertrepr_compare`
+  - [x] Interactive debugging (`--pdb` / `breakpoint()` with TTY passthrough), `-r` summary flags, `--log-cli-level`, and `--show-capture`
 
 ### v1.0 — Production Release
 - [ ] **Ecosystem parity matrix in CI** — continuous parity testing against 15–20 real open-source Python packages (e.g. `click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`)

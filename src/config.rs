@@ -47,6 +47,15 @@ pub struct KytoConfig {
     pub env: Vec<EnvRule>,
     pub randomly: bool,
     pub randomly_seed: Option<String>,
+    pub filterwarnings: Vec<String>,
+    pub import_mode: Option<String>,
+    pub log_cli: bool,
+    pub log_cli_level: Option<String>,
+    pub log_cli_format: Option<String>,
+    pub log_cli_date_format: Option<String>,
+    pub log_level: Option<String>,
+    pub log_format: Option<String>,
+    pub log_date_format: Option<String>,
     pub ini_values: HashMap<String, serde_json::Value>,
     pub coverage: CoverageFileConfig,
 }
@@ -89,6 +98,15 @@ impl Default for KytoConfig {
             env: Vec::new(),
             randomly: false,
             randomly_seed: None,
+            filterwarnings: Vec::new(),
+            import_mode: None,
+            log_cli: false,
+            log_cli_level: None,
+            log_cli_format: None,
+            log_cli_date_format: None,
+            log_level: None,
+            log_format: None,
+            log_date_format: None,
             ini_values: HashMap::new(),
             coverage: CoverageFileConfig::default(),
         }
@@ -287,6 +305,45 @@ impl KytoConfig {
                     .collect();
             }
         }
+        if let Some(v) = tbl.get("filterwarnings") {
+            if let Some(arr) = v.as_array() {
+                self.filterwarnings = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            } else if let Some(s) = v.as_str() {
+                self.filterwarnings = s
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+        }
+        if let Some(s) = tbl.get("import_mode").and_then(|v| v.as_str()) {
+            self.import_mode = Some(s.trim().to_string());
+        }
+        if let Some(b) = tbl.get("log_cli").and_then(|v| v.as_bool()) {
+            self.log_cli = b;
+        }
+        if let Some(v) = tbl.get("log_cli_level") {
+            self.log_cli_level = Some(toml_scalar_to_string(v));
+        }
+        if let Some(s) = tbl.get("log_cli_format").and_then(|v| v.as_str()) {
+            self.log_cli_format = Some(s.to_string());
+        }
+        if let Some(s) = tbl.get("log_cli_date_format").and_then(|v| v.as_str()) {
+            self.log_cli_date_format = Some(s.to_string());
+        }
+        if let Some(v) = tbl.get("log_level") {
+            self.log_level = Some(toml_scalar_to_string(v));
+        }
+        if let Some(s) = tbl.get("log_format").and_then(|v| v.as_str()) {
+            self.log_format = Some(s.to_string());
+        }
+        if let Some(s) = tbl.get("log_date_format").and_then(|v| v.as_str()) {
+            self.log_date_format = Some(s.to_string());
+        }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
                 for item in arr {
@@ -452,6 +509,55 @@ impl KytoConfig {
             }
             if let Some(v) = map.get("addopts") {
                 self.addopts = split_shell_words(v);
+            }
+            if let Some(v) = map.get("filterwarnings") {
+                self.filterwarnings = v
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+            if let Some(v) = map.get("import_mode") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.import_mode = Some(s.to_string());
+                }
+            }
+            if let Some(v) = map.get("log_cli") {
+                self.log_cli =
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on");
+            }
+            if let Some(v) = map.get("log_cli_level") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.log_cli_level = Some(s.to_string());
+                }
+            }
+            if let Some(v) = map.get("log_cli_format") {
+                if !v.is_empty() {
+                    self.log_cli_format = Some(v.clone());
+                }
+            }
+            if let Some(v) = map.get("log_cli_date_format") {
+                if !v.is_empty() {
+                    self.log_cli_date_format = Some(v.clone());
+                }
+            }
+            if let Some(v) = map.get("log_level") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.log_level = Some(s.to_string());
+                }
+            }
+            if let Some(v) = map.get("log_format") {
+                if !v.is_empty() {
+                    self.log_format = Some(v.clone());
+                }
+            }
+            if let Some(v) = map.get("log_date_format") {
+                if !v.is_empty() {
+                    self.log_date_format = Some(v.clone());
+                }
             }
             if let Some(v) = map.get("env") {
                 for line in v.lines() {
@@ -872,5 +978,57 @@ env =
         assert_eq!(cfg.env[1].key, "BAZ");
         assert!(cfg.env[1].skip_if_set);
         assert!(!cfg.env[1].transform);
+    }
+
+    #[test]
+    fn parses_filterwarnings_import_mode_and_logging_options() {
+        let mut cfg_toml = KytoConfig::default();
+        cfg_toml
+            .apply_toml(
+                r#"
+[tool.pytest.ini_options]
+filterwarnings = [
+    "error",
+    "ignore:legacy.*:DeprecationWarning",
+]
+import_mode = "importlib"
+log_cli = true
+log_cli_level = "INFO"
+log_cli_format = "%(levelname)s %(message)s"
+log_level = "DEBUG"
+"#,
+                Path::new("pyproject.toml"),
+            )
+            .unwrap();
+        assert_eq!(
+            cfg_toml.filterwarnings,
+            vec!["error", "ignore:legacy.*:DeprecationWarning"]
+        );
+        assert_eq!(cfg_toml.import_mode.as_deref(), Some("importlib"));
+        assert!(cfg_toml.log_cli);
+        assert_eq!(cfg_toml.log_cli_level.as_deref(), Some("INFO"));
+        assert_eq!(
+            cfg_toml.log_cli_format.as_deref(),
+            Some("%(levelname)s %(message)s")
+        );
+        assert_eq!(cfg_toml.log_level.as_deref(), Some("DEBUG"));
+
+        let mut cfg_ini = KytoConfig::default();
+        cfg_ini.apply_ini(
+            r#"
+[pytest]
+filterwarnings =
+    error
+    ignore:custom.*:UserWarning:mymod
+log_cli = true
+log_cli_level = WARNING
+"#,
+        );
+        assert_eq!(
+            cfg_ini.filterwarnings,
+            vec!["error", "ignore:custom.*:UserWarning:mymod"]
+        );
+        assert!(cfg_ini.log_cli);
+        assert_eq!(cfg_ini.log_cli_level.as_deref(), Some("WARNING"));
     }
 }

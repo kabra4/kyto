@@ -6,14 +6,137 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::cli::ColorWhen;
-use crate::protocol::{TestOutcome, TestResultRecord};
+use crate::cli::{ColorWhen, ShowCapture};
+use crate::protocol::{TestOutcome, TestResultRecord, WarningRecord};
+
+#[derive(Debug, Clone)]
+pub struct ReportFlags {
+    pub failed: bool,
+    pub error: bool,
+    pub skipped: bool,
+    pub xfailed: bool,
+    pub xpassed: bool,
+    pub passed: bool,
+    pub passed_output: bool,
+    pub warnings: bool,
+    pub explicit: bool,
+    pub none: bool,
+}
+
+impl ReportFlags {
+    pub fn from_chars(chars: Option<&str>, disable_warnings: bool) -> Self {
+        let mut f = Self {
+            failed: true,
+            error: true,
+            skipped: false,
+            xfailed: false,
+            xpassed: false,
+            passed: false,
+            passed_output: false,
+            warnings: !disable_warnings,
+            explicit: chars.is_some(),
+            none: false,
+        };
+        if let Some(spec) = chars {
+            f.failed = false;
+            f.error = false;
+            // In pytest, `w` remains enabled by default unless `N` or `--disable-warnings` is given.
+            let mut saw_n = false;
+            for ch in spec.chars() {
+                match ch {
+                    'N' => {
+                        f.failed = false;
+                        f.error = false;
+                        f.skipped = false;
+                        f.xfailed = false;
+                        f.xpassed = false;
+                        f.passed = false;
+                        f.passed_output = false;
+                        f.warnings = false;
+                        saw_n = true;
+                    }
+                    'f' => {
+                        f.failed = true;
+                        saw_n = false;
+                    }
+                    'E' => {
+                        f.error = true;
+                        saw_n = false;
+                    }
+                    's' => {
+                        f.skipped = true;
+                        saw_n = false;
+                    }
+                    'x' => {
+                        f.xfailed = true;
+                        saw_n = false;
+                    }
+                    'X' => {
+                        f.xpassed = true;
+                        saw_n = false;
+                    }
+                    'p' => {
+                        f.passed = true;
+                        saw_n = false;
+                    }
+                    'P' => {
+                        f.passed_output = true;
+                        saw_n = false;
+                    }
+                    'w' => {
+                        if !disable_warnings {
+                            f.warnings = true;
+                        }
+                        saw_n = false;
+                    }
+                    'a' => {
+                        f.failed = true;
+                        f.error = true;
+                        f.skipped = true;
+                        f.xfailed = true;
+                        f.xpassed = true;
+                        saw_n = false;
+                    }
+                    'A' => {
+                        f.failed = true;
+                        f.error = true;
+                        f.skipped = true;
+                        f.xfailed = true;
+                        f.xpassed = true;
+                        f.passed = true;
+                        f.passed_output = true;
+                        saw_n = false;
+                    }
+                    _ => {}
+                }
+            }
+            f.none = saw_n;
+        }
+        if disable_warnings {
+            f.warnings = false;
+        }
+        f
+    }
+
+    pub fn includes_outcome(&self, outcome: TestOutcome) -> bool {
+        match outcome {
+            TestOutcome::Failed => self.failed,
+            TestOutcome::Error => self.error,
+            TestOutcome::Skipped => self.skipped,
+            TestOutcome::Xfailed => self.xfailed,
+            TestOutcome::Xpassed => self.xpassed,
+            TestOutcome::Passed => self.passed || self.passed_output,
+        }
+    }
+}
 
 pub struct TerminalReporter {
     pub use_color: bool,
     pub verbose: u8,
     pub quiet: u8,
     pub parallel: bool,
+    pub show_capture: ShowCapture,
+    pub report_flags: ReportFlags,
     state: Mutex<StreamState>,
 }
 
@@ -21,10 +144,19 @@ struct StreamState {
     last_file: Option<String>,
     col: usize,
     any_emitted: bool,
+    mid_line: bool,
+    last_log_header: Option<(String, String)>,
 }
 
 impl TerminalReporter {
-    pub fn new(color: ColorWhen, verbose: u8, quiet: u8, parallel: bool) -> Self {
+    pub fn new(
+        color: ColorWhen,
+        verbose: u8,
+        quiet: u8,
+        parallel: bool,
+        show_capture: ShowCapture,
+        report_flags: ReportFlags,
+    ) -> Self {
         let use_color = match color {
             ColorWhen::Yes => true,
             ColorWhen::No => false,
@@ -37,10 +169,14 @@ impl TerminalReporter {
             verbose,
             quiet,
             parallel,
+            show_capture,
+            report_flags,
             state: Mutex::new(StreamState {
                 last_file: None,
                 col: 0,
                 any_emitted: false,
+                mid_line: false,
+                last_log_header: None,
             }),
         }
     }
@@ -88,12 +224,47 @@ impl TerminalReporter {
         println!();
     }
 
+    pub fn on_live_log(&self, nodeid: &str, phase: &str, line: &str) {
+        let mut st = self.state.lock().unwrap();
+        if st.mid_line {
+            println!();
+            st.mid_line = false;
+            st.col = 0;
+            st.last_file = None;
+        }
+        let header_key = (nodeid.to_string(), phase.to_string());
+        if st.last_log_header.as_ref() != Some(&header_key) {
+            let hdr = center_banner(&format!("live log {phase}"), '-', 80);
+            if self.use_color {
+                println!("{}", hdr.dimmed());
+            } else {
+                println!("{hdr}");
+            }
+            st.last_log_header = Some(header_key);
+        }
+        println!("{line}");
+        let _ = io::stdout().flush();
+    }
+
+    pub fn on_pdb_enter(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.mid_line {
+            println!();
+            st.mid_line = false;
+            st.col = 0;
+            st.last_file = None;
+        }
+        let _ = io::stdout().flush();
+    }
+
     pub fn on_test_result(&self, rec: &TestResultRecord) {
         let mut st = self.state.lock().unwrap();
+        st.last_log_header = None;
 
         if rec.is_subtest {
             if self.verbose > 0 {
                 st.any_emitted = true;
+                st.mid_line = false;
                 let badge = self.format_subtest_word(rec.outcome);
                 let ctx = rec.subtest_context.as_deref().unwrap_or("");
                 let dur = format!("{:.2}ms", rec.duration_ms);
@@ -110,6 +281,7 @@ impl TerminalReporter {
         st.any_emitted = true;
 
         if self.verbose > 0 {
+            st.mid_line = false;
             let badge = self.format_outcome_word(rec.outcome);
             let rerun_note = if rec.reruns > 0 {
                 format!(" (rerun x{})", rec.reruns)
@@ -130,9 +302,11 @@ impl TerminalReporter {
         if self.quiet > 0 || self.parallel {
             print!("{ch}");
             st.col += 1;
+            st.mid_line = true;
             if st.col >= 78 {
                 println!();
                 st.col = 0;
+                st.mid_line = false;
             }
             let _ = io::stdout().flush();
             return;
@@ -141,7 +315,7 @@ impl TerminalReporter {
         // Default sequential pytest-like per-file grouping!
         let file_part = rec.nodeid.split("::").next().unwrap_or(&rec.nodeid);
         if st.last_file.as_deref() != Some(file_part) {
-            if st.last_file.is_some() {
+            if st.mid_line {
                 println!();
             }
             print!("{file_part} ");
@@ -150,13 +324,16 @@ impl TerminalReporter {
         }
         print!("{ch}");
         st.col += 1;
+        st.mid_line = true;
         let _ = io::stdout().flush();
     }
 
     pub fn finish_progress_line(&self) {
-        let st = self.state.lock().unwrap();
-        if st.any_emitted && self.verbose == 0 {
+        let mut st = self.state.lock().unwrap();
+        if st.mid_line {
             println!();
+            st.mid_line = false;
+            st.col = 0;
         }
     }
 
@@ -234,7 +411,15 @@ impl TerminalReporter {
             }
         }
 
-        if !rec.stdout.is_empty() {
+        self.print_captured_sections(rec);
+    }
+
+    fn print_captured_sections(&self, rec: &TestResultRecord) {
+        let show_stdout = matches!(self.show_capture, ShowCapture::All | ShowCapture::Stdout);
+        let show_stderr = matches!(self.show_capture, ShowCapture::All | ShowCapture::Stderr);
+        let show_log = matches!(self.show_capture, ShowCapture::All | ShowCapture::Log);
+
+        if show_stdout && !rec.stdout.is_empty() {
             let cap_hdr = center_banner(&format!("Captured stdout {}", rec.phase), '-', 80);
             println!("{cap_hdr}");
             print!("{}", rec.stdout);
@@ -242,12 +427,83 @@ impl TerminalReporter {
                 println!();
             }
         }
-        if !rec.stderr.is_empty() {
+        if show_stderr && !rec.stderr.is_empty() {
             let cap_hdr = center_banner(&format!("Captured stderr {}", rec.phase), '-', 80);
             println!("{cap_hdr}");
             print!("{}", rec.stderr);
             if !rec.stderr.ends_with('\n') {
                 println!();
+            }
+        }
+        if show_log && !rec.caplog.is_empty() {
+            let cap_hdr = center_banner(&format!("Captured log {}", rec.phase), '-', 80);
+            println!("{cap_hdr}");
+            print!("{}", rec.caplog);
+            if !rec.caplog.ends_with('\n') {
+                println!();
+            }
+        }
+    }
+
+    pub fn print_passes_output(&self, results: &[TestResultRecord]) {
+        if !self.report_flags.passed_output {
+            return;
+        }
+        let passed_with_out: Vec<&TestResultRecord> = results
+            .iter()
+            .filter(|r| {
+                !r.is_subtest
+                    && r.outcome == TestOutcome::Passed
+                    && (!r.stdout.is_empty() || !r.stderr.is_empty() || !r.caplog.is_empty())
+            })
+            .collect();
+        if passed_with_out.is_empty() {
+            return;
+        }
+        println!();
+        let b = center_banner("PASSES", '=', 80);
+        if self.use_color {
+            println!("{}", b.green().bold());
+        } else {
+            println!("{b}");
+        }
+        for rec in passed_with_out {
+            let hdr = center_banner(&rec.nodeid, '_', 80);
+            if self.use_color {
+                println!("{}", hdr.green().bold());
+            } else {
+                println!("{hdr}");
+            }
+            self.print_captured_sections(rec);
+        }
+    }
+
+    pub fn print_warnings_summary(&self, warnings: &[WarningRecord]) {
+        if warnings.is_empty() || !self.report_flags.warnings {
+            return;
+        }
+        if self.quiet > 0 && !self.report_flags.explicit {
+            return;
+        }
+        println!();
+        let b = center_banner("warnings summary", '=', 80);
+        if self.use_color {
+            println!("{}", b.yellow().bold());
+        } else {
+            println!("{b}");
+        }
+        let mut last_nodeid: Option<&str> = None;
+        for w in warnings {
+            if last_nodeid != Some(w.nodeid.as_str()) {
+                println!("{}", w.nodeid);
+                last_nodeid = Some(w.nodeid.as_str());
+            }
+            println!(
+                "  {}:{}: {}: {}",
+                w.filename, w.lineno, w.category, w.message
+            );
+            if !w.source_line.trim().is_empty() {
+                println!("    {}", w.source_line.trim());
             }
         }
     }
@@ -282,11 +538,23 @@ impl TerminalReporter {
     }
 
     pub fn print_short_summary(&self, results: &[TestResultRecord]) {
+        if self.report_flags.none {
+            return;
+        }
+        if self.quiet > 0 && !self.report_flags.explicit {
+            return;
+        }
         let noteworthy: Vec<&TestResultRecord> = results
             .iter()
-            .filter(|r| matches!(r.outcome, TestOutcome::Failed | TestOutcome::Error))
+            .filter(|r| {
+                if r.is_subtest {
+                    return matches!(r.outcome, TestOutcome::Failed | TestOutcome::Error)
+                        && self.report_flags.includes_outcome(r.outcome);
+                }
+                self.report_flags.includes_outcome(r.outcome)
+            })
             .collect();
-        if noteworthy.is_empty() || self.quiet > 0 {
+        if noteworthy.is_empty() {
             return;
         }
         println!();
@@ -297,23 +565,83 @@ impl TerminalReporter {
             println!("{b}");
         }
         for r in noteworthy {
-            let tag = if r.is_subtest {
-                format!(
-                    "SUBFAILED{}",
-                    r.subtest_context.as_deref().unwrap_or("")
-                )
-            } else {
-                match r.outcome {
-                    TestOutcome::Failed => "FAILED".to_string(),
-                    TestOutcome::Error => "ERROR".to_string(),
-                    _ => String::new(),
+            if r.is_subtest {
+                let tag = format!("SUBFAILED{}", r.subtest_context.as_deref().unwrap_or(""));
+                let first_line = r.message.lines().next().unwrap_or("");
+                if self.use_color {
+                    println!("{} {} - {}", tag.red().bold(), r.nodeid, first_line);
+                } else {
+                    println!("{tag} {} - {first_line}", r.nodeid);
                 }
-            };
-            let first_line = r.message.lines().next().unwrap_or("");
-            if self.use_color {
-                println!("{} {} - {}", tag.red().bold(), r.nodeid, first_line);
-            } else {
-                println!("{tag} {} - {first_line}", r.nodeid);
+                continue;
+            }
+            match r.outcome {
+                TestOutcome::Failed => {
+                    let first_line = r.message.lines().next().unwrap_or("");
+                    if self.use_color {
+                        if first_line.is_empty() {
+                            println!("{} {}", "FAILED".red().bold(), r.nodeid);
+                        } else {
+                            println!("{} {} - {}", "FAILED".red().bold(), r.nodeid, first_line);
+                        }
+                    } else if first_line.is_empty() {
+                        println!("FAILED {}", r.nodeid);
+                    } else {
+                        println!("FAILED {} - {first_line}", r.nodeid);
+                    }
+                }
+                TestOutcome::Error => {
+                    let first_line = r.message.lines().next().unwrap_or("");
+                    if self.use_color {
+                        println!("{} {} - {}", "ERROR".red().bold(), r.nodeid, first_line);
+                    } else {
+                        println!("ERROR {} - {first_line}", r.nodeid);
+                    }
+                }
+                TestOutcome::Skipped => {
+                    let loc = r.location.as_deref().unwrap_or(&r.nodeid);
+                    let detail = r.reason.as_deref().unwrap_or(&r.message);
+                    if self.use_color {
+                        println!("{} {} - {}", "SKIPPED".yellow(), loc, detail);
+                    } else {
+                        println!("SKIPPED {loc} - {detail}");
+                    }
+                }
+                TestOutcome::Xfailed => {
+                    let detail = r.reason.as_deref().unwrap_or(&r.message);
+                    if self.use_color {
+                        if detail.is_empty() {
+                            println!("{} {}", "XFAIL".yellow(), r.nodeid);
+                        } else {
+                            println!("{} {} - {}", "XFAIL".yellow(), r.nodeid, detail);
+                        }
+                    } else if detail.is_empty() {
+                        println!("XFAIL {}", r.nodeid);
+                    } else {
+                        println!("XFAIL {} - {detail}", r.nodeid);
+                    }
+                }
+                TestOutcome::Xpassed => {
+                    let detail = r.reason.as_deref().unwrap_or("");
+                    if self.use_color {
+                        if detail.is_empty() {
+                            println!("{} {}", "XPASS".yellow().bold(), r.nodeid);
+                        } else {
+                            println!("{} {} - {}", "XPASS".yellow().bold(), r.nodeid, detail);
+                        }
+                    } else if detail.is_empty() {
+                        println!("XPASS {}", r.nodeid);
+                    } else {
+                        println!("XPASS {} - {detail}", r.nodeid);
+                    }
+                }
+                TestOutcome::Passed => {
+                    if self.use_color {
+                        println!("{} {}", "PASSED".green(), r.nodeid);
+                    } else {
+                        println!("PASSED {}", r.nodeid);
+                    }
+                }
             }
         }
     }
@@ -321,6 +649,7 @@ impl TerminalReporter {
     pub fn print_final_summary(
         &self,
         results: &[TestResultRecord],
+        warnings_count: usize,
         deselected: usize,
         elapsed: Duration,
         hit_maxfail: bool,
@@ -402,6 +731,12 @@ impl TerminalReporter {
         }
         if reruns > 0 {
             parts.push(format!("{reruns} rerun{}", if reruns == 1 { "" } else { "s" }));
+        }
+        if warnings_count > 0 {
+            parts.push(format!(
+                "{warnings_count} warning{}",
+                if warnings_count == 1 { "" } else { "s" }
+            ));
         }
         if parts.is_empty() {
             parts.push("no tests ran".into());

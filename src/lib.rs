@@ -21,13 +21,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::{CacheStore, hash_bytes};
-use crate::cli::{Cli, TargetSpec};
+use crate::cli::{Cli, ImportMode, ShowCapture, TargetSpec};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
 use crate::discover::{discover_tests, find_initial_conftests_for_addoption};
 use crate::expr::FilterExpr;
 use crate::protocol::TestOutcome;
-use crate::reporter::{TerminalReporter, write_junit_xml};
+use crate::reporter::{ReportFlags, TerminalReporter, write_junit_xml};
 use crate::rewrite::rewrite_assertions;
 use crate::worker::{
     WorkerInitError, build_worker_runtime_config, collect_dynamic_modules, collect_session_modules,
@@ -43,17 +43,29 @@ pub mod exit_code {
 }
 
 static INTERRUPT_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static IN_PDB_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static COV_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// Install a process-wide `Ctrl+C` (`SIGINT`) handler once.
 /// First interrupt requests graceful worker shutdown + partial summary (exit code 2);
 /// second interrupt terminates immediately with code 130.
-pub fn install_interrupt_handler() -> Arc<AtomicBool> {
+/// While inside an interactive debugger (`--pdb` / `breakpoint()`), SIGINT is passed
+/// through to the Python debugger instead of aborting the test runner.
+pub fn install_interrupt_handler() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+    let in_pdb = IN_PDB_FLAG
+        .get_or_init(|| Arc::new(AtomicBool::new(false)))
+        .clone();
+    in_pdb.store(false, Ordering::SeqCst);
+
+    let in_pdb_for_handler = Arc::clone(&in_pdb);
     let flag = INTERRUPT_FLAG
         .get_or_init(|| {
             let f = Arc::new(AtomicBool::new(false));
             let handler_flag = Arc::clone(&f);
             let _ = ctrlc::set_handler(move || {
+                if in_pdb_for_handler.load(Ordering::SeqCst) {
+                    return;
+                }
                 let already = handler_flag.swap(true, Ordering::SeqCst);
                 if already {
                     std::process::exit(130);
@@ -63,7 +75,7 @@ pub fn install_interrupt_handler() -> Arc<AtomicBool> {
         })
         .clone();
     flag.store(false, Ordering::SeqCst);
-    flag
+    (flag, in_pdb)
 }
 
 /// Apply recognized pytest `addopts` flags when the user didn't explicitly set them on the CLI.
@@ -87,6 +99,70 @@ fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--randomly" => cli.randomly = true,
             "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
             "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
+            "--pdb" => cli.pdb = true,
+            "--trace" => cli.trace = true,
+            "--disable-warnings" | "--disable-pytest-warnings" => cli.disable_warnings = true,
+            "--pdbcls" if i + 1 < addopts.len() && cli.pdbcls.is_none() => {
+                cli.pdbcls = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--pdbcls=") && cli.pdbcls.is_none() => {
+                cli.pdbcls = Some(tok["--pdbcls=".len()..].to_string());
+            }
+            "-r" if i + 1 < addopts.len() && cli.report_chars.is_none() => {
+                cli.report_chars = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-r") && tok.len() > 2 && cli.report_chars.is_none() => {
+                cli.report_chars = Some(tok[2..].to_string());
+            }
+            "-W" | "--pythonwarnings" if i + 1 < addopts.len() => {
+                cli.pythonwarnings.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-W") && tok.len() > 2 => {
+                cli.pythonwarnings.push(tok[2..].to_string());
+            }
+            _ if tok.starts_with("--pythonwarnings=") => {
+                cli.pythonwarnings
+                    .push(tok["--pythonwarnings=".len()..].to_string());
+            }
+            "--import-mode" if i + 1 < addopts.len() && cli.import_mode.is_none() => {
+                if let Some(m) = ImportMode::parse_str(&addopts[i + 1]) {
+                    cli.import_mode = Some(m);
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--import-mode=") && cli.import_mode.is_none() => {
+                if let Some(m) = ImportMode::parse_str(&tok["--import-mode=".len()..]) {
+                    cli.import_mode = Some(m);
+                }
+            }
+            "--show-capture" if i + 1 < addopts.len() && cli.show_capture.is_none() => {
+                if let Some(sc) = ShowCapture::parse_str(&addopts[i + 1]) {
+                    cli.show_capture = Some(sc);
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--show-capture=") && cli.show_capture.is_none() => {
+                if let Some(sc) = ShowCapture::parse_str(&tok["--show-capture=".len()..]) {
+                    cli.show_capture = Some(sc);
+                }
+            }
+            "--log-cli-level" if i + 1 < addopts.len() && cli.log_cli_level.is_none() => {
+                cli.log_cli_level = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--log-cli-level=") && cli.log_cli_level.is_none() => {
+                cli.log_cli_level = Some(tok["--log-cli-level=".len()..].to_string());
+            }
+            "--log-level" if i + 1 < addopts.len() && cli.log_level.is_none() => {
+                cli.log_level = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--log-level=") && cli.log_level.is_none() => {
+                cli.log_level = Some(tok["--log-level=".len()..].to_string());
+            }
             "-m" if i + 1 < addopts.len() && cli.mark.is_none() => {
                 cli.mark = Some(addopts[i + 1].clone());
                 i += 1;
@@ -220,7 +296,7 @@ fn resolve_randomly_seed(cli: &Cli, config: &KytoConfig, cache: &CacheStore) -> 
 
 pub fn run(mut cli: Cli) -> Result<i32> {
     let total_start = Instant::now();
-    let interrupted = install_interrupt_handler();
+    let (interrupted, in_pdb) = install_interrupt_handler();
 
     let initial_target_paths: Vec<PathBuf> = cli
         .targets
@@ -239,7 +315,11 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
 
     let addopts_custom = if !config.addopts.is_empty() {
-        apply_addopts(&mut cli, &config.addopts)
+        // Preserve CLI `-W` precedence over `addopts` `-W` by putting addopts warnings first.
+        let cli_warnings = std::mem::take(&mut cli.pythonwarnings);
+        let custom = apply_addopts(&mut cli, &config.addopts);
+        cli.pythonwarnings.extend(cli_warnings);
+        custom
     } else {
         Vec::new()
     };
@@ -401,7 +481,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
 
     if discovery.modules.is_empty() {
-        let reporter = TerminalReporter::new(cli.color, cli.verbose, cli.quiet, false);
+        let report_flags =
+            ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
+        let reporter = TerminalReporter::new(
+            cli.color,
+            cli.verbose,
+            cli.quiet,
+            false,
+            cli.effective_show_capture(),
+            report_flags,
+        );
         let py = worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)
             .unwrap_or_else(|_| PathBuf::from("python3"));
         reporter.print_header(
@@ -417,6 +506,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         );
         reporter.print_final_summary(
             &[],
+            0,
             discovery.static_deselected_count,
             total_start.elapsed(),
             false,
@@ -453,6 +543,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             || discovery.has_session_hooks
             || discovery.has_configure_hook
             || discovery.has_makereport_hook
+            || discovery.has_scoped_parametrized_fixture
+            || cli.interactive_debugger_enabled()
             || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
 
     let runtime_cfg = build_worker_runtime_config(
@@ -475,7 +567,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     )?;
 
     let effective_workers = runtime_cfg.workers.min(discovery.modules.len()).max(1);
-    let reporter = TerminalReporter::new(cli.color, cli.verbose, cli.quiet, effective_workers > 1);
+    let report_flags = ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
+    let reporter = TerminalReporter::new(
+        cli.color,
+        cli.verbose,
+        cli.quiet,
+        effective_workers > 1,
+        cli.effective_show_capture(),
+        report_flags,
+    );
     reporter.print_header(
         &config.rootdir,
         config.config_source.as_deref(),
@@ -493,8 +593,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         &discovery.modules,
         &cache,
         Arc::clone(&interrupted),
+        Arc::clone(&in_pdb),
         |rec| {
             reporter.on_test_result(rec);
+        },
+        |nodeid, phase, line| {
+            reporter.on_live_log(nodeid, phase, line);
+        },
+        || {
+            reporter.on_pdb_enter();
         },
     ) {
         Ok(o) => o,
@@ -516,6 +623,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     reporter.finish_progress_line();
     reporter.print_failures(&run_outcome.results);
+    reporter.print_passes_output(&run_outcome.results);
+    reporter.print_warnings_summary(&run_outcome.warnings);
 
     if let Some(dur_limit) = cli.durations {
         reporter.print_durations(&run_outcome.results, dur_limit);
@@ -538,6 +647,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     let total_elapsed = total_start.elapsed();
     reporter.print_final_summary(
         &run_outcome.results,
+        run_outcome.warnings.len(),
         total_deselected,
         total_elapsed,
         run_outcome.hit_maxfail,
@@ -613,6 +723,7 @@ fn run_collect_only(
 ) -> Result<i32> {
     let needs_session_collect = !cli.static_collect
         && (discovery.has_collection_modifyitems_hook
+            || discovery.has_scoped_parametrized_fixture
             || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
 
     if needs_session_collect {
