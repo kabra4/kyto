@@ -5,7 +5,7 @@
 **A fast, pytest-compatible Python test runner powered by Rust.**
 
 [![CI](https://github.com/kabra4/kyto/actions/workflows/ci.yml/badge.svg)](https://github.com/kabra4/kyto/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.5.0--beta-blue)](https://github.com/kabra4/kyto)
+[![PyPI](https://img.shields.io/pypi/v/kyto)](https://pypi.org/project/kyto/)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Rust](https://img.shields.io/badge/rust-edition%202024-DEA584?logo=rust&logoColor=white)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -56,18 +56,26 @@ python3 benches/compare_pytest.py
 
 ## Quick Start
 
-### Build & Install
+### Install
 
 ```bash
-# Option 1: Build native Rust release binary
+pip install kyto          # or: uv add --dev kyto
+kyto -v tests/
+
+uvx kyto tests/           # try it without installing
+```
+
+Prebuilt wheels for Linux (x86_64, arm64, musl), macOS (Intel, Apple Silicon) and Windows.
+
+<details>
+<summary>Build from source</summary>
+
+```bash
 cargo build --release
 ./target/release/kyto -v tests/
-
-# Option 2: Build a Python wheel via Maturin and install into your venv
-uvx maturin build --release --out dist
-uv pip install dist/kyto-*.whl
-kyto -v tests/
 ```
+
+</details>
 
 ### Everyday Usage
 
@@ -205,13 +213,27 @@ python3 benches/compare_pytest.py
 
 ## Roadmap
 
-### v1.0 — Production Release *(Next)*
+### v1.0 — Safe drop-in for pytest *(Next)*
 
-- [ ] **Ecosystem parity matrix in CI** — continuous parity testing against 15–20 real open-source Python packages (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.)
-- [ ] **Automatic pytest fallback** — detect unsupported third-party plugins (e.g. `pytest-django`, custom `pluggy` plugins) and delegate cleanly to `pytest`
-- [ ] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes (`session`/`module`/`class`/`function`) and `asyncio_mode = "auto" | "strict"`
+The goal: switching from pytest never makes a suite fail, skip or pass differently.
+
+- [ ] **Automatic pytest fallback** *(in progress)* — detect unsupported plugins, flags and config (e.g. `pytest-django`, Hypothesis, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
+- [ ] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
+- [ ] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
+- [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
+- [ ] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
+- [ ] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, hook wrappers, `pytest_collect_file`, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary`
+- [ ] **xdist scheduling parity** — `--dist loadscope|loadfile|loadgroup` and `@pytest.mark.xdist_group`
+- [ ] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes and `asyncio_mode = "auto" | "strict"`
 - [ ] **Doctests** — `--doctest-modules` and `--doctest-glob`
-- [ ] **Warm `fork()` pre-import pool (Unix)** — import heavy frameworks once in a parent worker and fork children to eliminate N× startup cost under `-n auto`
+- [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
+- [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes
+- [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest -n auto`
+- [ ] **Docs** — "Known differences from pytest" page, CHANGELOG, CONTRIBUTING
+
+### v1.x — Faster than pytest-xdist
+
+- [ ] **Warm `fork()` pre-import pool (Unix)** — import heavy frameworks once in a parent worker and fork children to remove N× startup cost under `-n auto`
 - [ ] **Incremental affected-test runs (`--affected`)** — combine static import graphs with `git diff` to run only impacted tests
 - [ ] **Watch mode (`--watch`)** — sub-100ms edit → re-run loop backed by file watching, import graph filtering, and warm workers
 
@@ -219,7 +241,7 @@ python3 benches/compare_pytest.py
 <summary><strong>v0.5 — Usable Beta (Completed)</strong></summary>
 
 - [x] **Distribution & cross-platform**
-  - [x] Prebuilt PyPI wheel pipeline via `maturin` (macOS, Linux `manylinux`/`musl`, Windows)
+  - [x] Published on PyPI with prebuilt wheels (macOS, Linux `manylinux`/`musl`, Windows)
   - [x] Windows IPC transport (authenticated loopback TCP) alongside Unix domain sockets
   - [x] Graceful `Ctrl+C` (`SIGINT`) handling with clean worker shutdown, partial summary, and exit code `2`
 - [x] **Core `conftest.py` hooks & built-in plugins**
