@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Amerim embedded Python worker runtime.
+Kyto embedded Python worker runtime.
 Communicates with the Rust coordinator over a Unix domain socket using newline-delimited JSON.
 Zero external dependencies (stdlib only); interoperates seamlessly with installed pytest 7/8/9
 and provides a built-in fallback pytest shim when pytest is not installed.
@@ -51,7 +51,7 @@ CaptureResult = namedtuple("CaptureResult", ["out", "err"])
 
 
 # ---------------------------------------------------------------------------
-# Rich Assertion Runtime (`__amerim_rt__`)
+# Rich Assertion Runtime (`__kyto_rt__`)
 # ---------------------------------------------------------------------------
 
 def _safe_repr(obj: Any, max_len: int = 240) -> str:
@@ -155,7 +155,7 @@ def _raise_assertion(detail: str, msg_fn: Optional[Callable[[], Any]]) -> None:
     raise AssertionError(detail)
 
 
-class _AmerimAssertionRuntime:
+class _KytoAssertionRuntime:
     """Fast runtime helpers called by Rust-rewritten Python `assert` statements."""
 
     @staticmethod
@@ -294,36 +294,36 @@ class _AmerimAssertionRuntime:
         _raise_assertion("\n".join(lines), msg_fn)
 
 
-__amerim_rt__ = _AmerimAssertionRuntime()
+__kyto_rt__ = _KytoAssertionRuntime()
 
 
 # ---------------------------------------------------------------------------
 # Outcome Exceptions & Fallback `pytest` Shim (when pytest is not installed)
 # ---------------------------------------------------------------------------
 
-class _AmerimOutcome(BaseException):
+class _KytoOutcome(BaseException):
     def __init__(self, msg: str = "") -> None:
         super().__init__(msg)
         self.msg = msg
 
 
-class _AmerimSkipped(_AmerimOutcome):
+class _KytoSkipped(_KytoOutcome):
     pass
 
 
-class _AmerimFailed(_AmerimOutcome):
+class _KytoFailed(_KytoOutcome):
     pass
 
 
-class _AmerimXFailed(_AmerimOutcome):
+class _KytoXFailed(_KytoOutcome):
     pass
 
 
-class _AmerimExit(_AmerimOutcome):
+class _KytoExit(_KytoOutcome):
     pass
 
 
-class _AmerimUsageError(Exception):
+class _KytoUsageError(Exception):
     pass
 
 
@@ -527,7 +527,7 @@ class _ShimApprox:
 builtins_abs = abs
 
 
-class _AmerimMonkeyPatch:
+class _KytoMonkeyPatch:
     _NOTSET = object()
 
     def __init__(self) -> None:
@@ -670,7 +670,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
         name: Optional[str] = None,
     ) -> Any:
         def _wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
-            fn._amerim_fixture = {  # type: ignore[attr-defined]
+            fn._kyto_fixture = {  # type: ignore[attr-defined]
                 "scope": scope,
                 "params": list(params) if params is not None else None,
                 "autouse": autouse,
@@ -707,22 +707,22 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
         return _ShimApprox(expected, rel=rel, abs=abs, nan_ok=nan_ok)
 
     def skip(reason: str = "", allow_module_level: bool = False) -> None:
-        raise _AmerimSkipped(reason)
+        raise _KytoSkipped(reason)
 
     def fail(reason: str = "", pytrace: bool = True) -> None:
-        raise _AmerimFailed(reason)
+        raise _KytoFailed(reason)
 
     def xfail(reason: str = "") -> None:
-        raise _AmerimXFailed(reason)
+        raise _KytoXFailed(reason)
 
     def exit_fn(reason: str = "", returncode: Optional[int] = None) -> None:
-        raise _AmerimExit(reason)
+        raise _KytoExit(reason)
 
     def importorskip(modname: str, minversion: Optional[str] = None, reason: Optional[str] = None) -> Any:
         try:
             return importlib.import_module(modname)
         except ImportError:
-            raise _AmerimSkipped(reason or f"could not import {modname!r}")
+            raise _KytoSkipped(reason or f"could not import {modname!r}")
 
     def hookimpl(
         function: Optional[Callable[..., Any]] = None,
@@ -761,7 +761,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
             return function
         return lambda fn: fn
 
-    mod.__version__ = "amerim-shim-0.1"  # type: ignore[attr-defined]
+    mod.__version__ = "kyto-shim-0.1"  # type: ignore[attr-defined]
     mod.fixture = fixture  # type: ignore[attr-defined]
     mod.mark = _ShimMarkGenerator()  # type: ignore[attr-defined]
     mod.param = param  # type: ignore[attr-defined]
@@ -773,10 +773,10 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     mod.xfail = xfail  # type: ignore[attr-defined]
     mod.exit = exit_fn  # type: ignore[attr-defined]
     mod.importorskip = importorskip  # type: ignore[attr-defined]
-    mod.MonkeyPatch = _AmerimMonkeyPatch  # type: ignore[attr-defined]
+    mod.MonkeyPatch = _KytoMonkeyPatch  # type: ignore[attr-defined]
     mod.hookimpl = hookimpl  # type: ignore[attr-defined]
     mod.hookspec = hookspec  # type: ignore[attr-defined]
-    mod.UsageError = _AmerimUsageError  # type: ignore[attr-defined]
+    mod.UsageError = _KytoUsageError  # type: ignore[attr-defined]
     mod.Stash = _Stash  # type: ignore[attr-defined]
     mod.StashKey = _StashKey  # type: ignore[attr-defined]
     mod.ExitCode = _ExitCode  # type: ignore[attr-defined]
@@ -785,13 +785,13 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     return None
 
 
-# Collect all outcome exception classes from both real pytest and amerim shim.
+# Collect all outcome exception classes from both real pytest and kyto shim.
 def _get_outcome_classes():
-    skipped = [_AmerimSkipped, unittest.SkipTest]
-    failed = [_AmerimFailed]
-    xfailed = [_AmerimXFailed]
-    exited = [_AmerimExit]
-    usage_errors = [_AmerimUsageError]
+    skipped = [_KytoSkipped, unittest.SkipTest]
+    failed = [_KytoFailed]
+    xfailed = [_KytoXFailed]
+    exited = [_KytoExit]
+    usage_errors = [_KytoUsageError]
     try:
         from _pytest import outcomes as _po  # type: ignore
 
@@ -1133,7 +1133,7 @@ class _RecWarn:
 
 class _TmpPathFactory:
     def __init__(self) -> None:
-        self._base = pathlib.Path(tempfile.mkdtemp(prefix="amerim-")).resolve()
+        self._base = pathlib.Path(tempfile.mkdtemp(prefix="kyto-")).resolve()
         self._counters: Dict[str, int] = {}
 
     def getbasetemp(self) -> pathlib.Path:
@@ -1227,7 +1227,7 @@ class _LegacyTmpDir:
 
 class _UserCache:
     def __init__(self, rootdir: str) -> None:
-        self._path = pathlib.Path(rootdir) / ".amerim_cache" / "user_cache.json"
+        self._path = pathlib.Path(rootdir) / ".kyto_cache" / "user_cache.json"
         self._data: Dict[str, Any] = {}
         if self._path.is_file():
             try:
@@ -1636,7 +1636,7 @@ def _reseed_random(seed: int) -> None:
 _COV_CACHE_MISS = object()
 
 
-class _AmerimCoverageTracer:
+class _KytoCoverageTracer:
     """
     Fast, zero-dependency line coverage tracer writing per-worker shards.
     Uses PEP 669 `sys.monitoring` with per-site `DISABLE` on Python 3.12+,
@@ -1695,7 +1695,7 @@ class _AmerimCoverageTracer:
             tid = None
             for cand in (mon.COVERAGE_ID, 2, 3, 4, 5):
                 try:
-                    mon.use_tool_id(cand, "amerim_cov")
+                    mon.use_tool_id(cand, "kyto_cov")
                     tid = cand
                     break
                 except ValueError:
@@ -1793,7 +1793,7 @@ class _AmerimCoverageTracer:
 
 
 # ---------------------------------------------------------------------------
-# Pytest Introspection Helpers (pytest 7, 8, 9, and amerim shim)
+# Pytest Introspection Helpers (pytest 7, 8, 9, and kyto shim)
 # ---------------------------------------------------------------------------
 
 SCOPE_ORDER = {"session": 0, "package": 1, "module": 2, "class": 3, "function": 4}
@@ -1868,8 +1868,8 @@ def _extract_fixture_def(attr_name: str, obj: Any, owner_order: int) -> Optional
             owner_order=owner_order,
         )
 
-    # Amerim built-in shim
-    shim = getattr(obj, "_amerim_fixture", None)
+    # Kyto built-in shim
+    shim = getattr(obj, "_kyto_fixture", None)
     if shim is not None:
         return _FixtureDef(
             name=shim.get("name") or attr_name,
@@ -1944,10 +1944,10 @@ _OPTION_NOTSET = object()
 
 class _SilentArgParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:  # type: ignore[override]
-        raise _AmerimUsageError(message)
+        raise _KytoUsageError(message)
 
     def exit(self, status: int = 0, message: Optional[str] = None) -> None:  # type: ignore[override]
-        raise _AmerimUsageError(message or f"argument parsing failed (status {status})")
+        raise _KytoUsageError(message or f"argument parsing failed (status {status})")
 
 
 class _OptionGroup:
@@ -1972,7 +1972,7 @@ class _Parser:
     }
 
     def __init__(self) -> None:
-        self._ap = _SilentArgParser(prog="amerim", add_help=False, conflict_handler="resolve")
+        self._ap = _SilentArgParser(prog="kyto", add_help=False, conflict_handler="resolve")
         self._groups: Dict[str, _OptionGroup] = {}
         self._opt_to_dest: Dict[str, str] = {}
         self._registered_opts: List[Tuple[Tuple[str, ...], Dict[str, Any]]] = []
@@ -2023,10 +2023,10 @@ class _Parser:
 
     def parse_options(self, tokens: Sequence[str], strict_unknown: bool = True) -> Tuple[argparse.Namespace, List[str]]:
         """Parse CLI tokens using registered options, returning `(namespace, remaining_positionals)`."""
-        ap = _SilentArgParser(prog="amerim", add_help=False, conflict_handler="resolve")
+        ap = _SilentArgParser(prog="kyto", add_help=False, conflict_handler="resolve")
         for opts, kw in self._registered_opts:
             ap.add_argument(*opts, **kw)
-        ap.add_argument("__amerim_targets__", nargs="*")
+        ap.add_argument("__kyto_targets__", nargs="*")
 
         try:
             ns, unknown = ap.parse_known_intermixed_args(list(tokens))
@@ -2035,11 +2035,11 @@ class _Parser:
             ns, unknown = ap.parse_known_args(list(tokens))
 
         if strict_unknown and unknown:
-            raise _AmerimUsageError(f"unrecognized arguments: {' '.join(unknown)}")
+            raise _KytoUsageError(f"unrecognized arguments: {' '.join(unknown)}")
 
-        targets = list(getattr(ns, "__amerim_targets__", []))
-        if hasattr(ns, "__amerim_targets__"):
-            delattr(ns, "__amerim_targets__")
+        targets = list(getattr(ns, "__kyto_targets__", []))
+        if hasattr(ns, "__kyto_targets__"):
+            delattr(ns, "__kyto_targets__")
         return ns, targets
 
 
@@ -2110,7 +2110,7 @@ class _HookOutcome:
 def _extract_hookimpl_meta(fn: Any) -> Dict[str, Any]:
     meta = getattr(fn, "pytest_impl", None)
     if meta is None:
-        meta = getattr(fn, "_amerim_hookimpl", None)
+        meta = getattr(fn, "_kyto_hookimpl", None)
     if isinstance(meta, dict):
         return {
             "hookwrapper": bool(meta.get("hookwrapper", False)),
@@ -2334,7 +2334,7 @@ class _HookManager:
                     pass
 
 
-class _AmerimConfigObj:
+class _KytoConfigObj:
     def __init__(
         self,
         rootdir: str,
@@ -2370,7 +2370,7 @@ class _AmerimConfigObj:
         if hasattr(self.option, dest):
             val = getattr(self.option, dest)
             if skip and not val:
-                raise _AmerimSkipped(f"no {name!r} option found")
+                raise _KytoSkipped(f"no {name!r} option found")
             return val
         if default is not _OPTION_NOTSET:
             return default
@@ -2436,7 +2436,7 @@ class _AmerimConfigObj:
 class _Session:
     """Pytest-compatible `Session` object passed to `pytest_sessionstart`, `pytest_collection_modifyitems`, `pytest_sessionfinish`."""
 
-    def __init__(self, config: _AmerimConfigObj) -> None:
+    def __init__(self, config: _KytoConfigObj) -> None:
         self.config = config
         self.items: List["_TestNode"] = []
         self.testscollected: int = 0
@@ -2542,7 +2542,7 @@ class _TestNode:
         indirect_params: Dict[str, Any],
         fixture_param_choices: Dict[str, Tuple[int, Any]],
         is_unittest: bool,
-        config: _AmerimConfigObj,
+        config: _KytoConfigObj,
         session: Optional[_Session] = None,
         conftests: Optional[List[Dict[str, Any]]] = None,
         fixturenames: Optional[List[str]] = None,
@@ -2650,7 +2650,7 @@ class _FixtureRequest:
 # ---------------------------------------------------------------------------
 
 class _Metafunc:
-    def __init__(self, func: Callable[..., Any], fixturenames: List[str], module: types.ModuleType, cls: Optional[type], config: _AmerimConfigObj) -> None:
+    def __init__(self, func: Callable[..., Any], fixturenames: List[str], module: types.ModuleType, cls: Optional[type], config: _KytoConfigObj) -> None:
         self.function = func
         self.fixturenames = list(fixturenames)
         self.module = module
@@ -2683,7 +2683,7 @@ class _RewrittenLoader(importlib.abc.SourceLoader):
         return self.source.encode("utf-8")
 
     def exec_module(self, module: types.ModuleType) -> None:
-        module.__dict__["__amerim_rt__"] = __amerim_rt__
+        module.__dict__["__kyto_rt__"] = __kyto_rt__
         code = compile(self.source, self.path, "exec")
         exec(code, module.__dict__)
 
@@ -2820,7 +2820,7 @@ class _WorkerRunner:
         self.user_cache: Optional[_UserCache] = None
         self.parser = _Parser()
         self.hook_manager = _HookManager()
-        self.config_obj: Optional[_AmerimConfigObj] = None
+        self.config_obj: Optional[_KytoConfigObj] = None
         self.session: Optional[_Session] = None
         self._configured = False
         self._session_started = False
@@ -2830,7 +2830,7 @@ class _WorkerRunner:
         self.randomly_seed: Optional[int] = None
         self.randomly_reorganize: bool = True
         self.randomly_reset_seed: bool = True
-        self.cov_tracer: Optional[_AmerimCoverageTracer] = None
+        self.cov_tracer: Optional[_KytoCoverageTracer] = None
         self.worker_id: str = "master"
 
         # Active fixture instances & finalizers per scope:
@@ -2881,7 +2881,7 @@ class _WorkerRunner:
             return _LegacyTmpDir(tmp_path)
 
         def fx_monkeypatch():
-            mp = _AmerimMonkeyPatch()
+            mp = _KytoMonkeyPatch()
             yield mp
             mp.undo()
 
@@ -2974,7 +2974,7 @@ class _WorkerRunner:
         runner = self
 
         class _BuiltinFilterPlugin:
-            def pytest_collection_modifyitems(self, session: _Session, config: _AmerimConfigObj, items: List[_TestNode]) -> None:
+            def pytest_collection_modifyitems(self, session: _Session, config: _KytoConfigObj, items: List[_TestNode]) -> None:
                 if runner.m_expr is None and runner.k_expr is None:
                     return
                 selected: List[_TestNode] = []
@@ -3013,7 +3013,7 @@ class _WorkerRunner:
             self.user_cache = _UserCache(self.rootdir)
             self.parser = _Parser()
             self.hook_manager = _HookManager()
-            self.config_obj = _AmerimConfigObj(
+            self.config_obj = _KytoConfigObj(
                 self.rootdir,
                 self.user_cache,
                 self.parser,
@@ -3068,7 +3068,7 @@ class _WorkerRunner:
             self.tb_style = cmd.get("tb_style", "short")
             self.xfail_strict = bool(cmd.get("xfail_strict", False))
             self.worker_id = str(cmd.get("worker_id") or "master")
-            os.environ["AMERIM_WORKER_ID"] = self.worker_id
+            os.environ["KYTO_WORKER_ID"] = self.worker_id
 
             if cmd.get("k_expr"):
                 self.k_expr = _FilterExpr.parse(cmd["k_expr"])
@@ -3102,7 +3102,7 @@ class _WorkerRunner:
             # 3. Start built-in coverage tracer BEFORE importing conftest.py or test modules
             # so module-level defs/imports inside target packages are measured!
             if cmd.get("cov_enabled") and cmd.get("cov_shard_path"):
-                self.cov_tracer = _AmerimCoverageTracer(
+                self.cov_tracer = _KytoCoverageTracer(
                     rootdir=self.rootdir,
                     source_roots=cmd.get("cov_source_roots", []),
                     omit_patterns=cmd.get("cov_omit", []),
@@ -3114,7 +3114,7 @@ class _WorkerRunner:
             self.parser = _Parser()
             self.hook_manager = _HookManager()
             self._register_builtin_filter_plugin()
-            self.config_obj = _AmerimConfigObj(
+            self.config_obj = _KytoConfigObj(
                 self.rootdir,
                 self.user_cache,
                 self.parser,
@@ -3144,7 +3144,7 @@ class _WorkerRunner:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]
                 if bad:
-                    raise _AmerimUsageError(f"unrecognized arguments: {' '.join(bad)}")
+                    raise _KytoUsageError(f"unrecognized arguments: {' '.join(bad)}")
 
             self.hook_manager.call_hook(
                 "pytest_configure",
@@ -3211,7 +3211,7 @@ class _WorkerRunner:
         mod = types.ModuleType(mod_name)
         mod.__file__ = abs_path
         mod.__package__ = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
-        mod.__dict__["__amerim_rt__"] = __amerim_rt__
+        mod.__dict__["__kyto_rt__"] = __kyto_rt__
         sys.modules[mod_name] = mod
 
         code = compile(src, abs_path, "exec")
@@ -3230,7 +3230,7 @@ class _WorkerRunner:
             if parent_dir not in sys.path:
                 sys.path.insert(0, parent_dir)
             safe_id = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(real, self.rootdir))
-            mod_name = f"_amerim_conftest_{safe_id}"
+            mod_name = f"_kyto_conftest_{safe_id}"
             mod = self._exec_file_as_module(abs_p, cf.get("rewritten_source"), mod_name)
             self.conftest_cache[real] = mod
             fxs: Dict[str, _FixtureDef] = {}
@@ -3269,7 +3269,7 @@ class _WorkerRunner:
         if existing is not None and getattr(existing, "__file__", None):
             if os.path.realpath(existing.__file__) != os.path.realpath(abs_path):
                 safe = re.sub(r"[^A-Za-z0-9_]", "_", os.path.relpath(abs_path, self.rootdir))
-                mod_name = f"_amerim_mod_{safe}"
+                mod_name = f"_kyto_mod_{safe}"
         return self._exec_file_as_module(abs_path, rewritten_source, mod_name)
 
     def _collect_fixture_map(
@@ -4035,8 +4035,8 @@ class _WorkerRunner:
         skip_reason = self._check_skip_marks(node)
         if skip_reason is not None:
             now = time.perf_counter()
-            skip_exc = _AmerimSkipped(skip_reason)
-            s_call = _CallInfo("setup", _ShimExceptionInfo(_AmerimSkipped, skip_exc, None), now, now)
+            skip_exc = _KytoSkipped(skip_reason)
+            s_call = _CallInfo("setup", _ShimExceptionInfo(_KytoSkipped, skip_exc, None), now, now)
             rep_s = self._invoke_makereport(node, s_call)
             t_call = _CallInfo("teardown", None, now, now)
             self._invoke_makereport(node, t_call)
@@ -4066,8 +4066,8 @@ class _WorkerRunner:
         if xfail_info is not None and not xfail_info["run"]:
             now = time.perf_counter()
             xf_reason = xfail_info["reason"] or "[NOTRUN]"
-            xf_exc = _AmerimXFailed(xf_reason)
-            s_call = _CallInfo("setup", _ShimExceptionInfo(_AmerimXFailed, xf_exc, None), now, now)
+            xf_exc = _KytoXFailed(xf_reason)
+            s_call = _CallInfo("setup", _ShimExceptionInfo(_KytoXFailed, xf_exc, None), now, now)
             self._invoke_makereport(node, s_call, xfail_info=xfail_info)
             t_call = _CallInfo("teardown", None, now, now)
             self._invoke_makereport(node, t_call)
@@ -4286,7 +4286,7 @@ class _WorkerRunner:
                 captured_err = cap.err
                 self._active_capsys = None
 
-        # Combine setup / call / teardown reports into Amerim's TestResultRecord
+        # Combine setup / call / teardown reports into Kyto's TestResultRecord
         outcome = "passed"
         phase = "call"
         message = ""
@@ -4813,7 +4813,7 @@ def main() -> None:
         sys.exit(2)
 
     endpoint = sys.argv[1]
-    auth_token = os.environ.get("AMERIM_IPC_TOKEN", "")
+    auth_token = os.environ.get("KYTO_IPC_TOKEN", "")
     pytest_ver = _install_pytest_shim_if_needed()
 
     sock = _connect_ipc(endpoint)

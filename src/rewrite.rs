@@ -3,7 +3,7 @@ use ruff_python_ast::{CmpOp, Expr, Stmt, StmtAssert, UnaryOp};
 use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
 
-/// Rewrite all `assert` statements in Python source code into calls to `__amerim_rt__.*`,
+/// Rewrite all `assert` statements in Python source code into calls to `__kyto_rt__.*`,
 /// preserving exact line numbers, evaluation order, short-circuiting, and lazy assertion messages.
 pub fn rewrite_assertions(source: &str) -> String {
     let Ok(parsed) = parse_module(source) else {
@@ -97,7 +97,7 @@ fn rewrite_single_assert(
             let lhs_lbl = py_string_literal(&normalize_label(lhs_src));
             let rhs_lbl = py_string_literal(&normalize_label(rhs_src));
             format!(
-                "__amerim_rt__.assert_cmp(({lhs_src}), {op}, ({rhs_src}), {lhs_lbl}, {rhs_lbl}, {full_label}, {msg_arg})",
+                "__kyto_rt__.assert_cmp(({lhs_src}), {op}, ({rhs_src}), {lhs_lbl}, {rhs_lbl}, {full_label}, {msg_arg})",
                 op = py_string_literal(op_str),
             )
         }
@@ -122,7 +122,7 @@ fn rewrite_single_assert(
                 ));
             }
             format!(
-                "__amerim_rt__.assert_chain(({first_src}), [{}], {first_lbl}, {full_label}, {msg_arg})",
+                "__kyto_rt__.assert_chain(({first_src}), [{}], {first_lbl}, {full_label}, {msg_arg})",
                 steps.join(", ")
             )
         }
@@ -132,7 +132,7 @@ fn rewrite_single_assert(
             let op_src = slice_expr(source, &u.operand);
             let op_lbl = py_string_literal(&normalize_label(op_src));
             format!(
-                "__amerim_rt__.assert_not(({op_src}), {op_lbl}, {full_label}, {msg_arg})"
+                "__kyto_rt__.assert_not(({op_src}), {op_lbl}, {full_label}, {msg_arg})"
             )
         }
 
@@ -146,7 +146,7 @@ fn rewrite_single_assert(
                 labels.push(py_string_literal(&normalize_label(v_src)));
             }
             format!(
-                "__amerim_rt__.assert_boolop({}, [{}], [{}], {full_label}, {msg_arg})",
+                "__kyto_rt__.assert_boolop({}, [{}], [{}], {full_label}, {msg_arg})",
                 py_string_literal(b.op.as_str()),
                 thunks.join(", "),
                 labels.join(", "),
@@ -181,7 +181,7 @@ fn rewrite_single_assert(
             }
 
             format!(
-                "__amerim_rt__.assert_call(({func_src}), {args_tuple}, [{}], {func_lbl}, [{}], {full_label}, {msg_arg})",
+                "__kyto_rt__.assert_call(({func_src}), {args_tuple}, [{}], {func_lbl}, [{}], {full_label}, {msg_arg})",
                 kw_pairs.join(", "),
                 arg_labels.join(", "),
             )
@@ -190,7 +190,7 @@ fn rewrite_single_assert(
         // Case 6: General expression `assert expr`
         other => {
             let expr_src = slice_expr(source, other);
-            format!("__amerim_rt__.assert_truthy(({expr_src}), {full_label}, {msg_arg})")
+            format!("__kyto_rt__.assert_truthy(({expr_src}), {full_label}, {msg_arg})")
         }
     };
 
@@ -343,12 +343,12 @@ def test_example():
             rewritten.lines().count(),
             "line count must be preserved!\nRewritten:\n{rewritten}"
         );
-        assert!(rewritten.contains("__amerim_rt__.assert_cmp((x), \"==\", (3)"));
-        assert!(rewritten.contains("__amerim_rt__.assert_boolop(\"and\""));
-        assert!(rewritten.contains("__amerim_rt__.assert_not((False)"));
-        assert!(rewritten.contains("__amerim_rt__.assert_call((isinstance)"));
-        assert!(rewritten.contains("__amerim_rt__.assert_chain((0)"));
-        assert!(rewritten.contains("__amerim_rt__.assert_truthy((y)"));
+        assert!(rewritten.contains("__kyto_rt__.assert_cmp((x), \"==\", (3)"));
+        assert!(rewritten.contains("__kyto_rt__.assert_boolop(\"and\""));
+        assert!(rewritten.contains("__kyto_rt__.assert_not((False)"));
+        assert!(rewritten.contains("__kyto_rt__.assert_call((isinstance)"));
+        assert!(rewritten.contains("__kyto_rt__.assert_chain((0)"));
+        assert!(rewritten.contains("__kyto_rt__.assert_truthy((y)"));
 
         // Verify the rewritten output parses cleanly as valid Python!
         assert!(
@@ -369,7 +369,7 @@ async def test_async():
         assert_eq!(src.lines().count(), rewritten.lines().count());
         // Walrus inside boolop must NOT be moved into a lambda!
         assert!(!rewritten.contains("lambda: ((n :="));
-        assert!(rewritten.contains("__amerim_rt__.assert_cmp((await get_val()), \"==\", (42)"));
+        assert!(rewritten.contains("__kyto_rt__.assert_cmp((await get_val()), \"==\", (42)"));
         assert!(parse_module(&rewritten).is_ok());
     }
 }

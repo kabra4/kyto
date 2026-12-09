@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::discover::FileDiscovery;
 
-const CACHE_DIR_NAME: &str = ".amerim_cache";
+const CACHE_DIR_NAME: &str = ".kyto_cache";
 const DISCOVERY_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

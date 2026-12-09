@@ -92,7 +92,7 @@ jobs:
     needs: [linux, macos, windows, sdist]
     environment:
       name: pypi
-      url: https://pypi.org/p/amerim
+      url: https://pypi.org/p/kyto
     permissions:
       id-token: write
     steps:

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::{CacheStore, hash_bytes};
-use crate::config::{AmerimConfig, EnvRule};
+use crate::config::{KytoConfig, EnvRule};
 use crate::discover::SelectedModule;
 use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
 use crate::protocol::{
@@ -146,7 +146,7 @@ pub fn resolve_python_executable(explicit: Option<&Path>, rootdir: &Path) -> Res
         cur = dir.parent();
     }
 
-    // 3. Virtualenv that `amerim` itself is installed into (sibling python next to `amerim` binary)
+    // 3. Virtualenv that `kyto` itself is installed into (sibling python next to `kyto` binary)
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             let is_venv = bin_dir
@@ -205,10 +205,10 @@ fn find_in_path(cmd: &Path) -> Option<PathBuf> {
 /// Materialize the embedded `worker.py` into a content-hashed path in the temp directory.
 fn ensure_worker_script() -> Result<PathBuf> {
     let hash = &hash_bytes(WORKER_SCRIPT.as_bytes())[..16];
-    let path = std::env::temp_dir().join(format!("amerim_worker_{hash}.py"));
+    let path = std::env::temp_dir().join(format!("kyto_worker_{hash}.py"));
     if !path.is_file() {
         let tmp = std::env::temp_dir().join(format!(
-            "amerim_worker_{hash}_{}.py.tmp",
+            "kyto_worker_{hash}_{}.py.tmp",
             std::process::id()
         ));
         fs::write(&tmp, WORKER_SCRIPT)
@@ -371,7 +371,7 @@ impl WorkerProcess {
         cmd.arg("-u")
             .arg(worker_script)
             .arg(&endpoint)
-            .env("AMERIM_IPC_TOKEN", &auth_token)
+            .env("KYTO_IPC_TOKEN", &auth_token)
             .current_dir(rootdir)
             .stdin(Stdio::null());
 
@@ -664,7 +664,7 @@ impl Drop for WorkerProcess {
 /// Parse & disambiguate unknown CLI options against `conftest.py`'s `pytest_addoption(parser)`.
 pub fn parse_custom_options(
     python_exe: &Path,
-    config: &AmerimConfig,
+    config: &KytoConfig,
     conftest_paths: &[PathBuf],
     tokens: &[String],
     interrupted: &AtomicBool,
@@ -1489,7 +1489,7 @@ fn detect_python_version_fallback(python: &Path) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn build_worker_runtime_config(
     cli: &crate::cli::Cli,
-    config: &AmerimConfig,
+    config: &KytoConfig,
     conftests: Vec<PathBuf>,
     lastfailed_only: Option<Vec<String>>,
     failed_first: Option<Vec<String>>,

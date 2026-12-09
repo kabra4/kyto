@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::{AmerimConfig, absolutize, canonicalize_lossy};
+use crate::config::{KytoConfig, absolutize, canonicalize_lossy};
 use crate::discover::make_rel_path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub struct CoverageSummary {
 impl CoverageSession {
     pub fn from_cli_and_config(
         cli: &crate::cli::Cli,
-        config: &AmerimConfig,
+        config: &KytoConfig,
         shard_dir: PathBuf,
     ) -> Result<Self> {
         let mut raw_sources: Vec<String> = cli.cov.clone();
@@ -335,7 +335,7 @@ impl CoverageSession {
     }
 }
 
-pub fn resolve_cov_source_roots(specs: &[String], config: &AmerimConfig) -> Vec<PathBuf> {
+pub fn resolve_cov_source_roots(specs: &[String], config: &KytoConfig) -> Vec<PathBuf> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| config.rootdir.clone());
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1025,7 +1025,7 @@ fn write_cobertura_xml(path: &Path, summary: &CoverageSummary) -> Result<()> {
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     xml.push_str(&format!(
-        "<coverage version=\"amerim\" lines-valid=\"{}\" lines-covered=\"{}\" line-rate=\"{:.4}\" branch-rate=\"0\" complexity=\"0\">\n",
+        "<coverage version=\"kyto\" lines-valid=\"{}\" lines-covered=\"{}\" line-rate=\"{:.4}\" branch-rate=\"0\" complexity=\"0\">\n",
         summary.total_stmts, lines_covered, line_rate
     ));
     xml.push_str("  <packages>\n");
@@ -1104,7 +1104,7 @@ fn write_json_report(path: &Path, summary: &CoverageSummary) -> Result<()> {
         "meta": {
             "format": 3,
             "version": env!("CARGO_PKG_VERSION"),
-            "generator": "amerim",
+            "generator": "kyto",
             "shards_merged": summary.shards_merged,
         },
         "files": files_map,
@@ -1201,10 +1201,10 @@ fn write_html_report(dir: &Path, summary: &CoverageSummary) -> Result<()> {
     }
 
     let index_html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>amerim coverage report</title>\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>kyto coverage report</title>\
         <style>body{{font-family:system-ui,sans-serif;margin:24px}}table{{border-collapse:collapse;width:100%}}\
         th,td{{border-bottom:1px solid #ddd;padding:8px 12px;text-align:left}}tfoot td{{font-weight:bold}}</style></head>\
-        <body><h1>amerim Coverage Report</h1><p>Total coverage: <strong>{:.1}%</strong> ({} statements, {} missed)</p>\
+        <body><h1>kyto Coverage Report</h1><p>Total coverage: <strong>{:.1}%</strong> ({} statements, {} missed)</p>\
         <table><thead><tr><th>File</th><th>Stmts</th><th>Miss</th><th>Cover</th><th>Missing</th></tr></thead>\
         <tbody>{rows}</tbody>\
         <tfoot><tr><td>TOTAL</td><td>{}</td><td>{}</td><td>{:.1}%</td><td></td></tr></tfoot></table></body></html>",

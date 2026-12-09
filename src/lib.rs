@@ -22,7 +22,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::{CacheStore, hash_bytes};
 use crate::cli::{Cli, TargetSpec};
-use crate::config::AmerimConfig;
+use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
 use crate::discover::{discover_tests, find_initial_conftests_for_addoption};
 use crate::expr::FilterExpr;
@@ -187,7 +187,7 @@ fn generate_random_seed() -> u64 {
     h.finish() & 0xFFFF_FFFF
 }
 
-fn resolve_randomly_seed(cli: &Cli, config: &AmerimConfig, cache: &CacheStore) -> Option<u64> {
+fn resolve_randomly_seed(cli: &Cli, config: &KytoConfig, cache: &CacheStore) -> Option<u64> {
     let enabled = cli.randomly_enabled() || config.randomly || config.randomly_seed.is_some();
     if !enabled {
         return None;
@@ -228,7 +228,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         .map(|s| TargetSpec::parse(s).path)
         .collect();
 
-    let mut config = AmerimConfig::load(
+    let mut config = KytoConfig::load(
         cli.rootdir.as_deref(),
         cli.config_file.as_deref(),
         &initial_target_paths,
@@ -256,7 +256,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                     .iter()
                     .map(|s| s.as_str())
                     .collect();
-                eprintln!("amerim: error: unrecognized arguments: {}", bad.join(" "));
+                eprintln!("kyto: error: unrecognized arguments: {}", bad.join(" "));
                 return Ok(exit_code::USAGE_ERROR);
             }
             let py = worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?;
@@ -271,7 +271,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             )?;
             if !parsed.ok {
                 eprintln!(
-                    "amerim: error: {}",
+                    "kyto: error: {}",
                     parsed
                         .error
                         .unwrap_or_else(|| "invalid custom option".to_string())
@@ -295,7 +295,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Some(s) => match FilterExpr::parse(s) {
             Ok(e) => Some(e),
             Err(err) => {
-                eprintln!("amerim: invalid -k expression: {err}");
+                eprintln!("kyto: invalid -k expression: {err}");
                 return Ok(exit_code::USAGE_ERROR);
             }
         },
@@ -305,7 +305,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Some(s) => match FilterExpr::parse(s) {
             Ok(e) => Some(e),
             Err(err) => {
-                eprintln!("amerim: invalid -m expression: {err}");
+                eprintln!("kyto: invalid -m expression: {err}");
                 return Ok(exit_code::USAGE_ERROR);
             }
         },
@@ -351,7 +351,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     ) {
         Ok(d) => d,
         Err(err) => {
-            eprintln!("amerim: {err}");
+            eprintln!("kyto: {err}");
             return Ok(exit_code::USAGE_ERROR);
         }
     };
@@ -433,14 +433,14 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     let cov_session: Option<CoverageSession> = if cli.coverage_enabled() {
         let seq = COV_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let shard_dir = std::env::temp_dir().join(format!(
-            "amerim_cov_{}_{}",
+            "kyto_cov_{}_{}",
             std::process::id(),
             seq
         ));
         match CoverageSession::from_cli_and_config(&cli, &config, shard_dir) {
             Ok(cs) => Some(cs),
             Err(err) => {
-                eprintln!("amerim: error: {err}");
+                eprintln!("kyto: error: {err}");
                 return Ok(exit_code::USAGE_ERROR);
             }
         }
@@ -503,7 +503,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 let _ = fs::remove_dir_all(&cs.shard_dir);
             }
             if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
-                eprintln!("amerim: error: {}", init_err.message);
+                eprintln!("kyto: error: {}", init_err.message);
                 return Ok(if init_err.usage_error {
                     exit_code::USAGE_ERROR
                 } else {
@@ -600,7 +600,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 #[allow(clippy::too_many_arguments)]
 fn run_collect_only(
     cli: &Cli,
-    config: &AmerimConfig,
+    config: &KytoConfig,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     discovery_dur: std::time::Duration,
@@ -646,7 +646,7 @@ fn run_collect_only(
             Ok(r) => r,
             Err(err) => {
                 if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
-                    eprintln!("amerim: error: {}", init_err.message);
+                    eprintln!("kyto: error: {}", init_err.message);
                     return Ok(if init_err.usage_error {
                         exit_code::USAGE_ERROR
                     } else {
@@ -719,7 +719,7 @@ fn run_collect_only(
             Ok(r) => r,
             Err(err) => {
                 if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
-                    eprintln!("amerim: error: {}", init_err.message);
+                    eprintln!("kyto: error: {}", init_err.message);
                     return Ok(if init_err.usage_error {
                         exit_code::USAGE_ERROR
                     } else {

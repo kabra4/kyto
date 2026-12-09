@@ -1,11 +1,11 @@
 [package]
-name = "amerim"
+name = "kyto"
 version = "0.1.0"
 edition = "2024"
 description = "A fast, pytest-compatible Python test runner powered by Rust"
 
 [[bin]]
-name = "amerim"
+name = "kyto"
 path = "src/main.rs"
 
 [dependencies]

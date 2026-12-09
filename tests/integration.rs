@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use tempfile::TempDir;
 
-fn amerim_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_amerim"))
+fn kyto_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_kyto"))
 }
 
 fn fixture_suite_dir() -> PathBuf {
@@ -13,17 +13,17 @@ fn fixture_suite_dir() -> PathBuf {
 
 #[test]
 fn runs_full_fixture_suite_with_default_python() {
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["-v", "--no-cache"])
         .arg(fixture_suite_dir())
         .output()
-        .expect("failed to execute amerim");
+        .expect("failed to execute kyto");
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "amerim failed (code={:?}):\nSTDOUT:\n{}\nSTDERR:\n{}",
+        "kyto failed (code={:?}):\nSTDOUT:\n{}\nSTDERR:\n{}",
         out.status.code(),
         stdout,
         stderr
@@ -36,11 +36,11 @@ fn runs_full_fixture_suite_with_default_python() {
 
 #[test]
 fn runs_parallel_workers_across_modules() {
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["-n", "4", "--no-cache"])
         .arg(fixture_suite_dir())
         .output()
-        .expect("failed to execute amerim");
+        .expect("failed to execute kyto");
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "parallel run failed:\n{stdout}");
@@ -51,7 +51,7 @@ fn runs_parallel_workers_across_modules() {
 #[test]
 fn filters_by_keyword_and_marker_expressions() {
     // -m "slow or db"
-    let out_m = Command::new(amerim_bin())
+    let out_m = Command::new(kyto_bin())
         .args(["-m", "slow or db", "-v", "--no-cache"])
         .arg(fixture_suite_dir())
         .output()
@@ -63,7 +63,7 @@ fn filters_by_keyword_and_marker_expressions() {
     assert!(stdout_m.contains("test_marked_db"), "stdout:\n{stdout_m}");
 
     // -k "cancel_out or alpha"
-    let out_k = Command::new(amerim_bin())
+    let out_k = Command::new(kyto_bin())
         .args(["-k", "cancel_out or alpha", "-v", "--no-cache"])
         .arg(fixture_suite_dir())
         .output()
@@ -112,7 +112,7 @@ def test_after_multiline_line_number():
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["--color=no", "--no-cache"])
         .arg(&test_file)
         .output()
@@ -131,7 +131,7 @@ def test_after_multiline_line_number():
     );
     // Original source line shown in traceback (not rewritten internal helper)!
     assert!(stdout.contains("assert val == 99"), "stdout:\n{stdout}");
-    assert!(!stdout.contains("__amerim_rt__"), "internal runtime leaked into traceback!\n{stdout}");
+    assert!(!stdout.contains("__kyto_rt__"), "internal runtime leaked into traceback!\n{stdout}");
 }
 
 #[test]
@@ -154,7 +154,7 @@ def test_fast_after():
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["--timeout", "0.4", "-v", "--color=no", "--no-cache"])
         .arg(&test_file)
         .output()
@@ -191,7 +191,7 @@ def test_passes_on_third_try():
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["--reruns", "2", "-v", "--color=no", "--no-cache"])
         .arg(&test_file)
         .output()
@@ -223,7 +223,7 @@ def test_bad_2():
     .unwrap();
 
     // 1. -x stops on first failure
-    let out_x = Command::new(amerim_bin())
+    let out_x = Command::new(kyto_bin())
         .args(["-x", "--color=no"])
         .arg(&test_file)
         .output()
@@ -233,7 +233,7 @@ def test_bad_2():
     assert!(stdout_x.contains("1 failed, 1 passed"), "stdout:\n{stdout_x}");
 
     // 2. Full run with --junitxml populates lastfailed cache
-    let out_full = Command::new(amerim_bin())
+    let out_full = Command::new(kyto_bin())
         .args(["--color=no", "--junitxml"])
         .arg(&xml_file)
         .arg(&test_file)
@@ -241,12 +241,12 @@ def test_bad_2():
         .unwrap();
     assert_eq!(out_full.status.code(), Some(1));
     let xml = fs::read_to_string(&xml_file).unwrap();
-    assert!(xml.contains("<testsuite name=\"amerim\" tests=\"3\""));
+    assert!(xml.contains("<testsuite name=\"kyto\" tests=\"3\""));
     assert!(xml.contains("failures=\"2\""));
     assert!(xml.contains("test_bad_1"));
 
     // 3. --lf reruns ONLY the 2 failed tests!
-    let out_lf = Command::new(amerim_bin())
+    let out_lf = Command::new(kyto_bin())
         .args(["--lf", "-v", "--color=no"])
         .arg(&test_file)
         .output()
@@ -257,7 +257,7 @@ def test_bad_2():
     assert!(!stdout_lf.contains("test_ok_1"), "stdout:\n{stdout_lf}");
 
     // 4. Exit code 5 when 0 tests collected
-    let out_empty = Command::new(amerim_bin())
+    let out_empty = Command::new(kyto_bin())
         .args(["-k", "does_not_match_anything", "--no-cache"])
         .arg(&test_file)
         .output()
@@ -265,7 +265,7 @@ def test_bad_2():
     assert_eq!(out_empty.status.code(), Some(5));
 
     // 5. Exit code 4 on invalid -k expression
-    let out_bad_expr = Command::new(amerim_bin())
+    let out_bad_expr = Command::new(kyto_bin())
         .args(["-k", "(unclosed", "--no-cache"])
         .arg(&test_file)
         .output()
@@ -294,38 +294,38 @@ fn exact_nodeid_parity_with_installed_pytest_if_available() {
         .collect();
     pytest_ids.sort();
 
-    let am_out = Command::new(amerim_bin())
+    let am_out = Command::new(kyto_bin())
         .args(["--collect-only", "-q", "--no-cache"])
         .arg(&suite)
         .output()
         .unwrap();
-    let mut amerim_ids: Vec<String> = String::from_utf8_lossy(&am_out.stdout)
+    let mut kyto_ids: Vec<String> = String::from_utf8_lossy(&am_out.stdout)
         .lines()
         .filter(|l| l.contains("::"))
         .map(|l| l.trim().to_string())
         .collect();
-    amerim_ids.sort();
+    kyto_ids.sort();
 
     assert_eq!(
-        amerim_ids, pytest_ids,
+        kyto_ids, pytest_ids,
         "collected nodeids diverged from pytest!"
     );
 }
 
 #[test]
 fn runs_full_suite_over_authenticated_tcp_ipc() {
-    let out = Command::new(amerim_bin())
-        .env("AMERIM_IPC", "tcp")
+    let out = Command::new(kyto_bin())
+        .env("KYTO_IPC", "tcp")
         .args(["-n", "4", "-v", "--no-cache"])
         .arg(fixture_suite_dir())
         .output()
-        .expect("failed to execute amerim over TCP IPC");
+        .expect("failed to execute kyto over TCP IPC");
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "amerim over TCP IPC failed (code={:?}):\nSTDOUT:\n{}\nSTDERR:\n{}",
+        "kyto over TCP IPC failed (code={:?}):\nSTDOUT:\n{}\nSTDERR:\n{}",
         out.status.code(),
         stdout,
         stderr
@@ -366,15 +366,15 @@ def test_never_reached():
     )
     .unwrap();
 
-    let child = Command::new(amerim_bin())
+    let child = Command::new(kyto_bin())
         .args(["-v", "--color=no", "--no-cache"])
         .arg(&test_file)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("failed to spawn amerim");
+        .expect("failed to spawn kyto");
 
-    let amerim_pid = child.id();
+    let kyto_pid = child.id();
 
     // Wait until test_blocks_forever has written the worker PID (up to 5s).
     let wait_deadline = Instant::now() + Duration::from_secs(5);
@@ -390,15 +390,15 @@ def test_never_reached():
         .trim()
         .to_string();
 
-    // Send SIGINT directly to amerim (simulating Ctrl+C).
+    // Send SIGINT directly to kyto (simulating Ctrl+C).
     let sig_start = Instant::now();
     let kill_status = Command::new("kill")
-        .args(["-INT", &amerim_pid.to_string()])
+        .args(["-INT", &kyto_pid.to_string()])
         .status()
         .expect("failed to run kill -INT");
     assert!(kill_status.success());
 
-    let output = child.wait_with_output().expect("failed to wait for amerim");
+    let output = child.wait_with_output().expect("failed to wait for kyto");
     let shutdown_elapsed = sig_start.elapsed();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -494,7 +494,7 @@ def pytest_unconfigure(config):
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["--custom", "--no-cache", "--color=no"])
         .arg(tmp.path())
         .output()
@@ -503,7 +503,7 @@ def pytest_unconfigure(config):
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "amerim failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        "kyto failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     );
 
     let log = fs::read_to_string(&log_file).unwrap();
@@ -531,7 +531,7 @@ def pytest_unconfigure(config):
 "#,
     )
     .unwrap();
-    let out_fail = Command::new(amerim_bin())
+    let out_fail = Command::new(kyto_bin())
         .args(["--no-cache", "--color=no"])
         .arg(tmp.path())
         .output()
@@ -595,7 +595,7 @@ addopts = "--from-addopts"
     .unwrap();
 
     // Pass both bool flag, value flag, and an existing directory as value of --data-dir!
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args([
             "--runslow",
             "--env",
@@ -617,7 +617,7 @@ addopts = "--from-addopts"
     assert!(stdout.contains("1 passed"), "stdout:\n{stdout}");
 
     // Unknown flag NOT registered in pytest_addoption must return exit code 4 (USAGE_ERROR)
-    let out_bad = Command::new(amerim_bin())
+    let out_bad = Command::new(kyto_bin())
         .args(["--totally-unknown-flag", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -633,7 +633,7 @@ addopts = "--from-addopts"
     // Also verify unknown flag when NO conftest exists returns exit code 4 without spawning Python
     let tmp_nocf = TempDir::new().unwrap();
     fs::write(tmp_nocf.path().join("test_plain.py"), "def test_a(): assert True\n").unwrap();
-    let out_bad2 = Command::new(amerim_bin())
+    let out_bad2 = Command::new(kyto_bin())
         .args(["--bogus-flag", "--no-cache"])
         .arg(tmp_nocf.path())
         .output()
@@ -700,7 +700,7 @@ def test_beta_slow():
     .unwrap();
 
     // 1. --collect-only reflects reversed cross-module order and deselection
-    let out_co = Command::new(amerim_bin())
+    let out_co = Command::new(kyto_bin())
         .args(["--collect-only", "-q", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -717,7 +717,7 @@ def test_beta_slow():
     );
 
     // 2. Run without --runslow: test_beta_slow skipped, test_alpha passed, test_drop_me deselected
-    let out_run = Command::new(amerim_bin())
+    let out_run = Command::new(kyto_bin())
         .args(["-v", "--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -730,7 +730,7 @@ def test_beta_slow():
     assert!(pos_b < pos_a, "expected reversed execution order!\n{stdout}");
 
     // 3. Run with `-m special`: dynamically added marker selects ONLY test_alpha!
-    let out_m = Command::new(amerim_bin())
+    let out_m = Command::new(kyto_bin())
         .args(["-m", "special", "-v", "--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -780,7 +780,7 @@ def test_will_fail():
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -813,7 +813,7 @@ def pytest_runtest_makereport(item, call):
     )
     .unwrap();
 
-    let out2 = Command::new(amerim_bin())
+    let out2 = Command::new(kyto_bin())
         .args(["-v", "--color=no", "--no-cache"])
         .arg(tmp2.path())
         .output()
@@ -893,7 +893,7 @@ def unused_branch(flag: bool) -> int:
     let lcov_path = tmp.path().join("cov.lcov");
     let html_dir = tmp.path().join("htmlcov_out");
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args([
             "-n",
             "4",
@@ -945,7 +945,7 @@ def unused_branch(flag: bool) -> int:
     assert!(html_dir.join("index.html").is_file());
 
     // Now verify `--cov-fail-under=100` fails with exit code 1!
-    let out_fail = Command::new(amerim_bin())
+    let out_fail = Command::new(kyto_bin())
         .args([
             "-n",
             "2",
@@ -1014,10 +1014,10 @@ def test_spy_and_stub_and_stop(mocker):
     g = target_mod.Greeter()
     spy = mocker.spy(g, "greet")
     assert g.greet("world") == "hello world"
-    assert g.greet("amerim") == "hello amerim"
+    assert g.greet("kyto") == "hello kyto"
     assert spy.call_count == 2
-    assert spy.spy_return == "hello amerim"
-    assert spy.spy_return_list == ["hello world", "hello amerim"]
+    assert spy.spy_return == "hello kyto"
+    assert spy.spy_return_list == ["hello world", "hello kyto"]
 
     exc_spy = mocker.spy(g, "explode")
     with pytest.raises(ValueError, match="kaboom"):
@@ -1052,7 +1052,7 @@ def test_module_mocker(module_mocker):
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["-v", "--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -1074,17 +1074,17 @@ fn builtin_pytest_env_toml_and_ini() {
         tmp.path().join("pyproject.toml"),
         r#"[tool.pytest.ini_options]
 env = [
-    "AMERIM_TEST_MODE=ci",
-    "D:AMERIM_EXISTING=should_not_override",
-    "D:AMERIM_DEFAULT_ONLY=fallback_val",
-    "R:AMERIM_RAW_LIT={AMERIM_TEST_MODE}",
-    "AMERIM_INTERP=mode-{AMERIM_TEST_MODE}",
+    "KYTO_TEST_MODE=ci",
+    "D:KYTO_EXISTING=should_not_override",
+    "D:KYTO_DEFAULT_ONLY=fallback_val",
+    "R:KYTO_RAW_LIT={KYTO_TEST_MODE}",
+    "KYTO_INTERP=mode-{KYTO_TEST_MODE}",
 ]
 
 [tool.pytest_env]
-AMERIM_TABLE_VAL = "from_table"
-AMERIM_UNSET_ME = { unset = true }
-AMERIM_NO_TRANSFORM = { value = "{AMERIM_TEST_MODE}", transform = false }
+KYTO_TABLE_VAL = "from_table"
+KYTO_UNSET_ME = { unset = true }
+KYTO_NO_TRANSFORM = { value = "{KYTO_TEST_MODE}", transform = false }
 "#,
     )
     .unwrap();
@@ -1094,24 +1094,24 @@ AMERIM_NO_TRANSFORM = { value = "{AMERIM_TEST_MODE}", transform = false }
         r#"import os
 
 # Module-level read proves env is applied BEFORE test module import!
-AT_IMPORT = os.environ.get("AMERIM_TEST_MODE")
+AT_IMPORT = os.environ.get("KYTO_TEST_MODE")
 
 def test_env_rules():
     assert AT_IMPORT == "ci"
-    assert os.environ["AMERIM_EXISTING"] == "preset_outer"
-    assert os.environ["AMERIM_DEFAULT_ONLY"] == "fallback_val"
-    assert os.environ["AMERIM_RAW_LIT"] == "{AMERIM_TEST_MODE}"
-    assert os.environ["AMERIM_INTERP"] == "mode-ci"
-    assert os.environ["AMERIM_TABLE_VAL"] == "from_table"
-    assert os.environ["AMERIM_NO_TRANSFORM"] == "{AMERIM_TEST_MODE}"
-    assert "AMERIM_UNSET_ME" not in os.environ
+    assert os.environ["KYTO_EXISTING"] == "preset_outer"
+    assert os.environ["KYTO_DEFAULT_ONLY"] == "fallback_val"
+    assert os.environ["KYTO_RAW_LIT"] == "{KYTO_TEST_MODE}"
+    assert os.environ["KYTO_INTERP"] == "mode-ci"
+    assert os.environ["KYTO_TABLE_VAL"] == "from_table"
+    assert os.environ["KYTO_NO_TRANSFORM"] == "{KYTO_TEST_MODE}"
+    assert "KYTO_UNSET_ME" not in os.environ
 "#,
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
-        .env("AMERIM_EXISTING", "preset_outer")
-        .env("AMERIM_UNSET_ME", "delete_me")
+    let out = Command::new(kyto_bin())
+        .env("KYTO_EXISTING", "preset_outer")
+        .env("KYTO_UNSET_ME", "delete_me")
         .args(["--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -1140,7 +1140,7 @@ def test_ini():
 "#,
     )
     .unwrap();
-    let out_ini = Command::new(amerim_bin())
+    let out_ini = Command::new(kyto_bin())
         .args(["--color=no", "--no-cache"])
         .arg(tmp_ini.path())
         .output()
@@ -1192,7 +1192,7 @@ def test_b4(): assert True
     };
 
     // Run 1 with explicit seed 424242 (cache enabled so seed is saved for `--randomly-seed=last`!)
-    let out1 = Command::new(amerim_bin())
+    let out1 = Command::new(kyto_bin())
         .args(["--randomly-seed=424242", "-v", "--color=no"])
         .arg(tmp.path())
         .output()
@@ -1204,7 +1204,7 @@ def test_b4(): assert True
     assert_eq!(order1.len(), 8);
 
     // Run 2 with `--randomly-seed=last`: MUST reproduce the exact same seed & execution order!
-    let out_last = Command::new(amerim_bin())
+    let out_last = Command::new(kyto_bin())
         .args(["--randomly-seed=last", "-v", "--color=no"])
         .arg(tmp.path())
         .output()
@@ -1215,7 +1215,7 @@ def test_b4(): assert True
     assert_eq!(extract_order(&s_last), order1);
 
     // Run 3 with `--collect-only --randomly-seed=424242`: MUST match execution order!
-    let out_co = Command::new(amerim_bin())
+    let out_co = Command::new(kyto_bin())
         .args(["--collect-only", "-q", "--randomly-seed=424242", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -1228,7 +1228,7 @@ def test_b4(): assert True
     assert_eq!(co_order, order1);
 
     // Run 4 with a different seed: order should differ!
-    let out2 = Command::new(amerim_bin())
+    let out2 = Command::new(kyto_bin())
         .args(["--randomly-seed=999999", "-v", "--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -1238,7 +1238,7 @@ def test_b4(): assert True
     assert_ne!(order1, order2, "different random seeds should produce different orders");
 
     // Run 5 with `--randomly-dont-reorganize`: keeps deterministic definition order!
-    let out_noreorg = Command::new(amerim_bin())
+    let out_noreorg = Command::new(kyto_bin())
         .args([
             "--randomly-seed=424242",
             "--randomly-dont-reorganize",
@@ -1303,7 +1303,7 @@ class TestUTSub(unittest.TestCase):
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args(["-v", "--color=no", "--no-cache"])
         .arg(tmp.path())
         .output()
@@ -1407,7 +1407,7 @@ def test_all(request, mocker, subtests):
     )
     .unwrap();
 
-    let out = Command::new(amerim_bin())
+    let out = Command::new(kyto_bin())
         .args([
             "--python",
             py_exe,

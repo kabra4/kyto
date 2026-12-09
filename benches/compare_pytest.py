@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Apples-to-apples benchmark & parity harness comparing `amerim` (release build) vs `pytest`
+Apples-to-apples benchmark & parity harness comparing `kyto` (release build) vs `pytest`
 using the EXACT same Python interpreter.
 """
 
@@ -65,7 +65,7 @@ def generate_suite(root: pathlib.Path, num_files: int = 100, tests_per_file: int
             "    def test_two(self):\n"
             "        assert {'a': 1} == {'a': 1}\n"
             "    def test_three(self):\n"
-            "        assert isinstance('amerim', str)\n"
+            "        assert isinstance('kyto', str)\n"
         )
         (tests_dir / f"test_mod_{i:03d}.py").write_text("".join(lines))
 
@@ -103,15 +103,15 @@ def time_cmd(cmd: list[str], cwd: pathlib.Path, runs: int = 3, clean_dirs: list[
 
 def main() -> None:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
-    amerim_bin = repo_root / "target" / "release" / "amerim"
-    if not amerim_bin.is_file():
+    kyto_bin = repo_root / "target" / "release" / "kyto"
+    if not kyto_bin.is_file():
         print("Building release binary...")
         subprocess.run(["cargo", "build", "--release"], cwd=repo_root, check=True)
 
     py_exe = detect_pytest_python()
-    print(f"Benchmarking amerim ({amerim_bin}) vs pytest using Python: {py_exe}")
+    print(f"Benchmarking kyto ({kyto_bin}) vs pytest using Python: {py_exe}")
 
-    with tempfile.TemporaryDirectory(prefix="amerim-bench-") as tmp_str:
+    with tempfile.TemporaryDirectory(prefix="kyto-bench-") as tmp_str:
         suite = pathlib.Path(tmp_str) / "unit_2000"
         suite.mkdir()
         generate_suite(suite, num_files=100, tests_per_file=20)
@@ -123,10 +123,10 @@ def main() -> None:
 
         print("\n--- Parity check on 2,000-test suite ---")
         p_col = subprocess.run(["pytest", "--collect-only", "-q"], cwd=suite, capture_output=True, text=True)
-        a_col = subprocess.run([str(amerim_bin), "--python", py_exe, "--collect-only", "-q"], cwd=suite, capture_output=True, text=True)
+        a_col = subprocess.run([str(kyto_bin), "--python", py_exe, "--collect-only", "-q"], cwd=suite, capture_output=True, text=True)
         p_count = sum(1 for l in p_col.stdout.splitlines() if "::" in l)
         a_count = sum(1 for l in a_col.stdout.splitlines() if "::" in l)
-        print(f"Collected count: pytest={p_count}, amerim={a_count} ({'MATCH' if p_count == a_count else 'MISMATCH!'})")
+        print(f"Collected count: pytest={p_count}, kyto={a_count} ({'MATCH' if p_count == a_count else 'MISMATCH!'})")
 
         rows = []
 
@@ -137,7 +137,7 @@ def main() -> None:
             runs=3,
         )
         t_am_cold, rc_am_cold, _ = time_cmd(
-            [str(amerim_bin), "--python", py_exe, "--collect-only", "-q", "--no-cache"],
+            [str(kyto_bin), "--python", py_exe, "--collect-only", "-q", "--no-cache"],
             suite,
             runs=3,
         )
@@ -145,9 +145,9 @@ def main() -> None:
         rows.append(("Collect 2,000 tests (100 files, cold)", t_py, t_am_cold))
 
         # 2. Warm collection (cache primed)
-        subprocess.run([str(amerim_bin), "--python", py_exe, "--collect-only", "-q"], cwd=suite, stdout=subprocess.DEVNULL)
+        subprocess.run([str(kyto_bin), "--python", py_exe, "--collect-only", "-q"], cwd=suite, stdout=subprocess.DEVNULL)
         t_am_warm, rc_am_warm, _ = time_cmd(
-            [str(amerim_bin), "--python", py_exe, "--collect-only", "-q"],
+            [str(kyto_bin), "--python", py_exe, "--collect-only", "-q"],
             suite,
             runs=5,
         )
@@ -156,28 +156,28 @@ def main() -> None:
 
         # 3. Selective marker run (-m needle -> 2 tests in 2/100 files!)
         t_py_m, rc1, _ = time_cmd(["pytest", "-m", "needle", "-q"], suite, runs=3)
-        t_am_m, rc2, _ = time_cmd([str(amerim_bin), "--python", py_exe, "-m", "needle", "-q"], suite, runs=3)
+        t_am_m, rc2, _ = time_cmd([str(kyto_bin), "--python", py_exe, "-m", "needle", "-q"], suite, runs=3)
         assert rc1 == 0 and rc2 == 0
         rows.append(("Selective `-m needle` (2 of 2,000 tests)", t_py_m, t_am_m))
 
         # 4. Run all 2,000 fast tests (sequential -n 1)
         t_py_run, rc1, _ = time_cmd(["pytest", "-q"], suite, runs=3)
-        t_am_seq, rc2, _ = time_cmd([str(amerim_bin), "--python", py_exe, "-q"], suite, runs=3)
+        t_am_seq, rc2, _ = time_cmd([str(kyto_bin), "--python", py_exe, "-q"], suite, runs=3)
         assert rc1 == 0 and rc2 == 0
         rows.append(("Run 2,000 fast tests (sequential)", t_py_run, t_am_seq))
 
         # 5. Run all 2,000 fast tests (parallel -n auto)
-        t_am_par, rc2, _ = time_cmd([str(amerim_bin), "--python", py_exe, "-n", "auto", "-q"], suite, runs=3)
+        t_am_par, rc2, _ = time_cmd([str(kyto_bin), "--python", py_exe, "-n", "auto", "-q"], suite, runs=3)
         assert rc2 == 0
-        rows.append(("Run 2,000 fast tests (`amerim -n auto`)", t_py_run, t_am_par))
+        rows.append(("Run 2,000 fast tests (`kyto -n auto`)", t_py_run, t_am_par))
 
         # 6. Run 160 I/O-bound tests (1.28s serial work)
         t_py_io, rc1, _ = time_cmd(["pytest", "-q"], io_suite, runs=2)
-        t_am_io, rc2, _ = time_cmd([str(amerim_bin), "--python", py_exe, "-n", "auto", "-q"], io_suite, runs=2)
+        t_am_io, rc2, _ = time_cmd([str(kyto_bin), "--python", py_exe, "-n", "auto", "-q"], io_suite, runs=2)
         assert rc1 == 0 and rc2 == 0
         rows.append(("Run 160 I/O tests (8ms each, `-n auto`)", t_py_io, t_am_io))
 
-        print("\n| Scenario | pytest | amerim | Speedup |")
+        print("\n| Scenario | pytest | kyto | Speedup |")
         print("|---|---:|---:|---:|")
         for label, tp, ta in rows:
             speedup = tp / ta if ta > 0 else float("inf")

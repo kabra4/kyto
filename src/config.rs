@@ -31,7 +31,7 @@ pub struct CoverageFileConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct AmerimConfig {
+pub struct KytoConfig {
     pub rootdir: PathBuf,
     pub config_source: Option<PathBuf>,
     pub testpaths: Vec<String>,
@@ -51,7 +51,7 @@ pub struct AmerimConfig {
     pub coverage: CoverageFileConfig,
 }
 
-impl Default for AmerimConfig {
+impl Default for KytoConfig {
     fn default() -> Self {
         Self {
             rootdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -72,7 +72,7 @@ impl Default for AmerimConfig {
                 ".mypy_cache".into(),
                 ".ruff_cache".into(),
                 ".pytest_cache".into(),
-                ".amerim_cache".into(),
+                ".kyto_cache".into(),
                 "__pycache__".into(),
                 "node_modules".into(),
                 "build".into(),
@@ -95,7 +95,7 @@ impl Default for AmerimConfig {
     }
 }
 
-impl AmerimConfig {
+impl KytoConfig {
     pub fn load(
         explicit_root: Option<&Path>,
         explicit_config: Option<&Path>,
@@ -202,7 +202,7 @@ impl AmerimConfig {
         let doc: toml::Value = toml::from_str(content)
             .with_context(|| format!("failed to parse TOML config {}", path.display()))?;
 
-        // First apply [tool.pytest.ini_options], then [tool.amerim] (if present) as override.
+        // First apply [tool.pytest.ini_options], then [tool.kyto] (if present) as override.
         if let Some(tbl) = doc
             .get("tool")
             .and_then(|t| t.get("pytest"))
@@ -220,7 +220,7 @@ impl AmerimConfig {
         }
         if let Some(tbl) = doc
             .get("tool")
-            .and_then(|t| t.get("amerim"))
+            .and_then(|t| t.get("kyto"))
             .and_then(|o| o.as_table())
         {
             self.apply_toml_table(tbl);
@@ -394,7 +394,7 @@ impl AmerimConfig {
         if let Some(map) = sections
             .get("pytest")
             .or_else(|| sections.get("tool:pytest"))
-            .or_else(|| sections.get("amerim"))
+            .or_else(|| sections.get("kyto"))
         {
             for (k, v) in map {
                 self.ini_values
@@ -621,16 +621,16 @@ fn find_root_and_config(start: &Path, fallback: &Path) -> (PathBuf, Option<PathB
             return (dir.to_path_buf(), Some(pytest_ini));
         }
 
-        let amerim_toml = dir.join("amerim.toml");
-        if amerim_toml.is_file() {
-            return (dir.to_path_buf(), Some(amerim_toml));
+        let kyto_toml = dir.join("kyto.toml");
+        if kyto_toml.is_file() {
+            return (dir.to_path_buf(), Some(kyto_toml));
         }
 
         let pyproject = dir.join("pyproject.toml");
         if pyproject.is_file() {
             if let Ok(text) = fs::read_to_string(&pyproject) {
                 if text.contains("[tool.pytest.ini_options]")
-                    || text.contains("[tool.amerim]")
+                    || text.contains("[tool.kyto]")
                     || text.contains("[tool.pytest_env]")
                 {
                     return (dir.to_path_buf(), Some(pyproject));
@@ -778,7 +778,7 @@ mod tests {
 
     #[test]
     fn parses_pyproject_pytest_options_and_env_and_coverage() {
-        let mut cfg = AmerimConfig::default();
+        let mut cfg = KytoConfig::default();
         cfg.apply_toml(
             r#"
 [tool.pytest.ini_options]
@@ -849,7 +849,7 @@ show_missing = true
 
     #[test]
     fn parses_pytest_ini_with_env() {
-        let mut cfg = AmerimConfig::default();
+        let mut cfg = KytoConfig::default();
         cfg.apply_ini(
             r#"
 [pytest]

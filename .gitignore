@@ -1,6 +1,6 @@
 /target/
 /dist/
-.amerim_cache/
+.kyto_cache/
 .pytest_cache/
 __pycache__/
 *.pyc

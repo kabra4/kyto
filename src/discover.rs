@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::{CacheStore, CachedFileEntry, file_stat_key, hash_bytes};
 use crate::cli::TargetSpec;
-use crate::config::{AmerimConfig, absolutize, canonicalize_lossy};
+use crate::config::{KytoConfig, absolutize, canonicalize_lossy};
 use crate::expr::FilterExpr;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +112,7 @@ pub struct DiscoverySummary {
 }
 
 pub fn discover_tests(
-    config: &AmerimConfig,
+    config: &KytoConfig,
     raw_targets: &[String],
     k_expr: Option<&FilterExpr>,
     m_expr: Option<&FilterExpr>,
@@ -549,7 +549,7 @@ pub fn find_ancestor_conftests(rootdir: &Path, file_path: &Path) -> Vec<PathBuf>
 /// Quickly locate initial `conftest.py` files (rootdir, testpaths, candidate targets, and ancestors)
 /// and report whether any of them statically define `pytest_addoption`.
 pub fn find_initial_conftests_for_addoption(
-    config: &AmerimConfig,
+    config: &KytoConfig,
     candidate_targets: &[PathBuf],
 ) -> (Vec<PathBuf>, bool) {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1331,7 +1331,7 @@ mod tests {
 
     #[test]
     fn parses_functions_classes_markers_and_parametrize() {
-        let cfg = AmerimConfig::default();
+        let cfg = KytoConfig::default();
         let cg = cfg.build_class_globset().unwrap();
         let fg = cfg.build_function_globset().unwrap();
 

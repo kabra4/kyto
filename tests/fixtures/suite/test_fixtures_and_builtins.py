@@ -19,8 +19,8 @@ def test_session_and_module_scope_two(session_db, module_counter):
 
 def test_tmp_path_and_tmpdir(tmp_path, tmpdir):
     p = tmp_path / "hello.txt"
-    p.write_text("amerim")
-    assert p.read_text() == "amerim"
+    p.write_text("kyto")
+    assert p.read_text() == "kyto"
 
     d = tmpdir.join("sub.txt")
     d.write("legacy")
@@ -38,8 +38,8 @@ def test_capsys(capsys):
 
 
 def test_monkeypatch(monkeypatch):
-    monkeypatch.setenv("AMERIM_TEST_VAR", "rust_fast")
-    assert os.environ["AMERIM_TEST_VAR"] == "rust_fast"
+    monkeypatch.setenv("KYTO_TEST_VAR", "rust_fast")
+    assert os.environ["KYTO_TEST_VAR"] == "rust_fast"
 
     d = {"k": 1}
     monkeypatch.setitem(d, "k", 99)
@@ -47,12 +47,12 @@ def test_monkeypatch(monkeypatch):
 
 
 def test_monkeypatch_undone():
-    assert "AMERIM_TEST_VAR" not in os.environ
+    assert "KYTO_TEST_VAR" not in os.environ
 
 
 def test_caplog(caplog):
-    logger = logging.getLogger("amerim.demo")
-    with caplog.at_level(logging.INFO, logger="amerim.demo"):
+    logger = logging.getLogger("kyto.demo")
+    with caplog.at_level(logging.INFO, logger="kyto.demo"):
         logger.info("hello log")
     assert "hello log" in caplog.messages
 

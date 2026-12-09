@@ -21,9 +21,9 @@ pub enum IpcTransportKind {
 }
 
 impl IpcTransportKind {
-    /// Select default IPC transport for the current platform, with `AMERIM_IPC=tcp|unix` override.
+    /// Select default IPC transport for the current platform, with `KYTO_IPC=tcp|unix` override.
     pub fn default_for_platform() -> Self {
-        if let Ok(val) = std::env::var("AMERIM_IPC") {
+        if let Ok(val) = std::env::var("KYTO_IPC") {
             let lower = val.trim().to_ascii_lowercase();
             if lower == "tcp" {
                 return IpcTransportKind::Tcp;
@@ -65,7 +65,7 @@ impl IpcListener {
             IpcTransportKind::Unix => {
                 let seq = IPC_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let sock_path = std::env::temp_dir()
-                    .join(format!("amerim_{}_{}.sock", std::process::id(), seq));
+                    .join(format!("kyto_{}_{}.sock", std::process::id(), seq));
                 let _ = fs::remove_file(&sock_path);
                 let listener = UnixListener::bind(&sock_path).with_context(|| {
                     format!("failed to bind Unix socket {}", sock_path.display())

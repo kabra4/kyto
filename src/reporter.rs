@@ -61,7 +61,7 @@ impl TerminalReporter {
         if self.quiet > 0 {
             return;
         }
-        let banner = center_banner("amerim test session", '=', 80);
+        let banner = center_banner("kyto test session", '=', 80);
         if self.use_color {
             println!("{}", banner.bold());
         } else {
@@ -617,7 +617,7 @@ pub fn write_junit_xml(path: &Path, results: &[TestResultRecord], elapsed: Durat
     xml.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     xml.push_str("<testsuites>\n");
     xml.push_str(&format!(
-        "  <testsuite name=\"amerim\" tests=\"{total}\" errors=\"{errors}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{:.6}\">\n",
+        "  <testsuite name=\"kyto\" tests=\"{total}\" errors=\"{errors}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{:.6}\">\n",
         elapsed.as_secs_f64()
     ));
 
@@ -705,7 +705,7 @@ fn split_junit_names(nodeid: &str) -> (String, String) {
             let mod_part = file.trim_end_matches(".py").replace('/', ".");
             (mod_part, (*func).to_string())
         }
-        _ => ("amerim".into(), nodeid.to_string()),
+        _ => ("kyto".into(), nodeid.to_string()),
     }
 }
 

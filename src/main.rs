@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use amerim::cli::Cli;
+use kyto::cli::Cli;
 
 fn main() -> ExitCode {
     let cli = match Cli::parse_with_extra_args() {
@@ -9,18 +9,18 @@ fn main() -> ExitCode {
             let _ = err.print();
             let code = match err.kind() {
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
-                    amerim::exit_code::OK
+                    kyto::exit_code::OK
                 }
-                _ => amerim::exit_code::USAGE_ERROR,
+                _ => kyto::exit_code::USAGE_ERROR,
             };
             return ExitCode::from(code as u8);
         }
     };
-    match amerim::run(cli) {
+    match kyto::run(cli) {
         Ok(code) => ExitCode::from(code as u8),
         Err(err) => {
-            eprintln!("amerim: error: {err:#}");
-            ExitCode::from(amerim::exit_code::INTERRUPTED_OR_ERROR as u8)
+            eprintln!("kyto: error: {err:#}");
+            ExitCode::from(kyto::exit_code::INTERRUPTED_OR_ERROR as u8)
         }
     }
 }

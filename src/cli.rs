@@ -36,7 +36,7 @@ pub enum CaptureMode {
 
 #[derive(Debug, Parser, Clone)]
 #[command(
-    name = "amerim",
+    name = "kyto",
     version,
     about = "A fast, pytest-compatible Python test runner powered by Rust"
 )]
@@ -163,7 +163,7 @@ pub struct Cli {
     pub randomly_dont_reset_seed: bool,
 
     /// Path to Python interpreter to use for test workers
-    #[arg(long = "python", value_name = "PATH", env = "AMERIM_PYTHON")]
+    #[arg(long = "python", value_name = "PATH", env = "KYTO_PYTHON")]
     pub python: Option<PathBuf>,
 
     /// Define root directory for tests
@@ -190,7 +190,7 @@ pub struct Cli {
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,
 
-    /// Custom CLI options not recognized by amerim itself (forwarded to `pytest_addoption`)
+    /// Custom CLI options not recognized by kyto itself (forwarded to `pytest_addoption`)
     #[arg(skip)]
     pub extra_args: Vec<String>,
 
@@ -292,13 +292,13 @@ impl Cli {
             return Ok(cli);
         }
 
-        // Slow path: split known amerim flags from unknown flags + positionals so
+        // Slow path: split known kyto flags from unknown flags + positionals so
         // `pytest_addoption` in conftest.py can parse custom flags accurately.
         let (known_longs, known_shorts) = known_flag_specs();
         let mut known_argv: Vec<String> = vec![raw_argv
             .first()
             .cloned()
-            .unwrap_or_else(|| "amerim".to_string())];
+            .unwrap_or_else(|| "kyto".to_string())];
         let mut pending_tokens: Vec<String> = Vec::new();
         let mut unknown_flags: Vec<String> = Vec::new();
         let mut candidate_targets: Vec<String> = Vec::new();
@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn parses_cov_and_randomly_and_unknown_custom_flags() {
         let argv: Vec<String> = [
-            "amerim",
+            "kyto",
             "-v",
             "--cov=mypkg",
             "--cov-report=term-missing",
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn bare_cov_defaults_to_dot() {
-        let argv: Vec<String> = ["amerim", "tests/", "--cov"]
+        let argv: Vec<String> = ["kyto", "tests/", "--cov"]
             .iter()
             .map(|s| s.to_string())
             .collect();
