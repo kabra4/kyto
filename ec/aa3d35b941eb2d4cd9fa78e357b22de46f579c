@@ -1,0 +1,41 @@
+src/verify.rs
+  s_f28abed9d450ab::t_c074e0e5c30cae 1-209,214-306,309-365,367-368,370-518
+  s_f28abed9d450ab::t_4b04abaa2918fe 210-213
+  s_f28abed9d450ab::t_2f53e3f09c4649 307-308
+  s_f28abed9d450ab::t_d6edf564f8a8a8 366
+  s_f28abed9d450ab::t_b4ddda0aa73586 369
+Cargo.lock
+  s_f28abed9d450ab::t_58ffa64620ed84 515,694-702
+Cargo.toml
+  s_f28abed9d450ab::t_f2a2b23e237b5f 19
+README.md
+  s_f28abed9d450ab::t_f420a6e6eb0c9d 118,123-124,232
+src/cli/args.rs
+  s_f28abed9d450ab::t_ce9cf4d49e1ce0 13,229-232
+src/fallback/delegate.rs
+  s_f28abed9d450ab::t_c09f3d9173c993 19,45,255
+src/lib.rs
+  s_f28abed9d450ab::t_f002168e493f58 13
+src/run/mod.rs
+  s_f28abed9d450ab::t_cf94dffcf22a49 103-106
+tests/integration/main.rs
+  s_f28abed9d450ab::t_152f1705213be3 17
+tests/integration/verify.rs
+  s_f28abed9d450ab::t_4a814d13cb9dea 1-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ecaa3d35b941eb2d4cd9fa78e357b22de46f579c",
+  "prompts": {},
+  "sessions": {
+    "s_f28abed9d450ab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "03a88c3b-131a-4d0b-a769-2952f4e82a41",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
