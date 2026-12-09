@@ -1,0 +1,64 @@
+src/fallback/context.rs
+  s_7bc9863f5455fd::t_2bf30e8cdeee95 1-7
+  s_7bc9863f5455fd::t_2de59604ee65a0 8-145
+src/fallback/delegate.rs
+  s_7bc9863f5455fd::t_ce6d3f092fe9dd 1-15
+  s_7bc9863f5455fd::t_eca7b01daf4ea7 16-18
+  s_6a12e1e5391077::t_c966b9e60cab5c 19-285
+src/fallback/checks.rs
+  s_7bc9863f5455fd::t_f3e49998d4bcb1 94,134,145,169,182,187,197,220,271,284,290,315,331,334,342,353,373,393,405,410,415,420,425,428,465,537,576
+  s_7bc9863f5455fd::t_ebf7e9cd1379a1 435
+  s_7bc9863f5455fd::t_8a660cb281025a 4-5
+  s_7bc9863f5455fd::t_e1b7d251cc3031 1-3,6-9
+  s_7bc9863f5455fd::t_10b86346d0d741 10-93,95-133,135-144,146-168,170-181,183-186,188-196,198-219,221-270,272-283,285-289,291-314,316-330,332-333,335-341,343-352,354-372,374-392,394-404,406-409,411-414,416-419,421-424,426-427,429-434,436-464,466-536,538-575,577
+src/fallback/mod.rs
+  s_7bc9863f5455fd::t_d2f408e3543474 1-2,5-23
+src/fallback/scan.rs
+  s_7bc9863f5455fd::t_a23bcf8df6dc80 1-8
+  s_7bc9863f5455fd::t_aeb64c00ea59f5 9-11
+  s_ea12fa697706df::t_70a9d54e4e52d3 12-617
+src/fallback/plugins.rs
+  s_7bc9863f5455fd::t_ff95a528f48f0d 1-3
+  s_7bc9863f5455fd::t_403206ff76b96e 4-6
+  s_71763daab61c23::t_82367d39e360dd 7-406
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "14921b2215b6de0b71bb9b20f65891d171ddd069",
+  "prompts": {},
+  "sessions": {
+    "s_6a12e1e5391077": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a497b7628160a4ace",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_71763daab61c23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab16726cfc59cdd74",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7bc9863f5455fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3588752-07bb-4e6e-b314-66202f04a417",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_ea12fa697706df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ace2669cbfd5a6867",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
