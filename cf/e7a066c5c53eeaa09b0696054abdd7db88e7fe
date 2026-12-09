@@ -1,0 +1,29 @@
+README.md
+  s_28507e7a095a80::t_79ddef998229e8 117,120-121
+src/cli.rs
+  s_28507e7a095a80::t_9733e6df67c6a5 116,427-428,432-433,435,718-723
+src/doctor.rs
+  s_28507e7a095a80::t_b78aded1b5c1c2 11,13-14,31-36,38-39,44-50,55-56,80-82,90-115,118,141-149,277-282,287-290,308,329,336-390
+src/fallback.rs
+  s_28507e7a095a80::t_6b1b79be1c4d08 1506,1529
+src/lib.rs
+  s_28507e7a095a80::t_fbf686e70a2269 824-829,888-910,912,914,1401-1403,1463-1487
+tests/integration.rs
+  s_28507e7a095a80::t_61c67d52ff324b 3633-3691
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cfe7a066c5c53eeaa09b0696054abdd7db88e7fe",
+  "prompts": {},
+  "sessions": {
+    "s_28507e7a095a80": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "69fad355-fa9f-486a-ac15-e5c5b946d2ba",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
