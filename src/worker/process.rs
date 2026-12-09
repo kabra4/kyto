@@ -31,6 +31,17 @@ pub(super) struct WorkerProcess {
     writer: IpcStream,
     pub(super) python_version: String,
     pub(super) pytest_version: Option<String>,
+    /// Lines from `pytest_report_header`, sent with `init_ok`.
+    pub(super) report_header: Vec<String>,
+    /// A loaded conftest or plugin implements `pytest_terminal_summary`.
+    pub(super) has_terminal_summary: bool,
+}
+
+/// What a worker sends back when its session is torn down.
+#[derive(Default)]
+pub(super) struct ShutdownOutput {
+    pub(super) errors: Vec<TestResultRecord>,
+    pub(super) terminal_summary: String,
 }
 
 impl WorkerProcess {
@@ -119,6 +130,8 @@ impl WorkerProcess {
             reader,
             writer,
             python_version: String::new(),
+            report_header: Vec::new(),
+            has_terminal_summary: false,
             pytest_version: None,
         };
 
@@ -219,7 +232,14 @@ impl WorkerProcess {
         })?;
 
         match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
-            ReadEventResult::Event(WorkerEvent::InitOk) => Ok(worker),
+            ReadEventResult::Event(WorkerEvent::InitOk {
+                report_header,
+                has_terminal_summary,
+            }) => {
+                worker.report_header = report_header;
+                worker.has_terminal_summary = has_terminal_summary;
+                Ok(worker)
+            }
             ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
                 worker.kill_and_wait();
                 Err(anyhow::Error::new(WorkerFallbackRequired { reason }))
@@ -344,13 +364,29 @@ impl WorkerProcess {
         interrupted: &AtomicBool,
         on_live_log: &dyn Fn(&str, &str, &str),
     ) -> Vec<TestResultRecord> {
+        self.shutdown_with_summary(exitstatus, None, interrupted, on_live_log)
+            .errors
+    }
+
+    /// Tear down the session; with `summary_results`, the worker also runs
+    /// `pytest_terminal_summary` over them and returns its text.
+    pub(super) fn shutdown_with_summary(
+        &mut self,
+        exitstatus: i32,
+        summary_results: Option<Vec<TestResultRecord>>,
+        interrupted: &AtomicBool,
+        on_live_log: &dyn Fn(&str, &str, &str),
+    ) -> ShutdownOutput {
         if interrupted.load(Ordering::SeqCst) {
             self.kill_and_wait();
-            return Vec::new();
+            return ShutdownOutput::default();
         }
-        let mut teardown_errors = Vec::new();
+        let mut out = ShutdownOutput::default();
         if self
-            .send_cmd(&HostCommand::TeardownSession { exitstatus })
+            .send_cmd(&HostCommand::TeardownSession {
+                exitstatus,
+                summary_results,
+            })
             .is_ok()
         {
             loop {
@@ -360,8 +396,14 @@ impl WorkerProcess {
                         phase,
                         line,
                     })) => on_live_log(&nodeid, &phase, &line),
-                    Ok(ReadEventResult::Event(WorkerEvent::SessionDone { errors })) => {
-                        teardown_errors = errors;
+                    Ok(ReadEventResult::Event(WorkerEvent::SessionDone {
+                        errors,
+                        terminal_summary,
+                    })) => {
+                        out = ShutdownOutput {
+                            errors,
+                            terminal_summary,
+                        };
                         break;
                     }
                     _ => break,
@@ -370,7 +412,7 @@ impl WorkerProcess {
         }
         let _ = self.send_cmd(&HostCommand::Shutdown);
         let _ = self.child.wait();
-        teardown_errors
+        out
     }
 
     pub(super) fn kill_and_wait(&mut self) {

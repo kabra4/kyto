@@ -12,7 +12,7 @@ use crate::protocol::{
 
 use super::config::WorkerRuntimeConfig;
 use super::process::{ReadEventResult, WorkerProcess};
-use super::results::{RunOutcome, make_crash_record, make_timeout_record};
+use super::results::{RunOutcome, make_crash_record, make_timeout_record, summary_results};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_single_session<R, F, L, P>(
@@ -29,14 +29,14 @@ pub(super) fn run_single_session<R, F, L, P>(
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
-    R: Fn(),
+    R: Fn(&[String]),
     F: Fn(&TestResultRecord),
     L: Fn(&str, &str, &str),
     P: Fn(),
 {
     let mut worker =
         WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", true, &interrupted)?;
-    on_ready();
+    on_ready(&worker.report_header);
     let mut results: Vec<TestResultRecord> = Vec::with_capacity(parse_error_records.len());
     for rec in parse_error_records {
         on_result(&rec);
@@ -249,8 +249,12 @@ where
         0
     };
 
-    let td_errors = worker.shutdown_gracefully_with_logs(exitstatus, &interrupted, &on_live_log);
-    for rec in td_errors {
+    let summary_input = worker
+        .has_terminal_summary
+        .then(|| summary_results(&results));
+    let shutdown =
+        worker.shutdown_with_summary(exitstatus, summary_input, &interrupted, &on_live_log);
+    for rec in shutdown.errors {
         on_result(&rec);
         results.push(rec);
     }
@@ -263,5 +267,6 @@ where
         runtime_deselected: deselected_total,
         hit_maxfail,
         interrupted: was_interrupted,
+        terminal_summary: shutdown.terminal_summary,
     })
 }

@@ -5,7 +5,9 @@ from __future__ import annotations
 import bdb
 import inspect
 import os
+import sys
 import time
+import traceback
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -168,16 +170,62 @@ class _RunnerExecuteMixin:
             )
 
         if not self.hook_manager.has_hooks("pytest_runtest_makereport"):
-            return _default()
+            rep = _default()
+        else:
+            rep = self.hook_manager.call_hook(
+                "pytest_runtest_makereport",
+                {"item": item, "call": call},
+                firstresult=True,
+                default_impl=_default,
+                lifo=True,
+            )
+            if rep is None:
+                rep = _default()
+        self._log_report(item, rep)
+        return rep
 
-        rep = self.hook_manager.call_hook(
-            "pytest_runtest_makereport",
-            {"item": item, "call": call},
-            firstresult=True,
-            default_impl=_default,
+    def _log_report(self, item: _TestNode, rep: _TestReport) -> None:
+        """`pytest_runtest_logreport(report)`; a failing hook is printed, not fatal (pytest: INTERNALERROR)."""
+        if not self.hook_manager.has_hooks("pytest_runtest_logreport"):
+            return
+        try:
+            self.hook_manager.call_hook(
+                "pytest_runtest_logreport",
+                {"report": rep},
+                allowed_conftest_ids=self._conftest_ids(item._conftests),
+            )
+        except Exception:
+            traceback.print_exc(file=sys.__stderr__)
+
+    def _log_item_hook(self, hook_name: str, node: _TestNode) -> None:
+        """`pytest_runtest_logstart` / `pytest_runtest_logfinish(nodeid, location)`."""
+        if not self.hook_manager.has_hooks(hook_name):
+            return
+        try:
+            self.hook_manager.call_hook(
+                hook_name,
+                {"nodeid": node.nodeid, "location": node.location},
+                allowed_conftest_ids=self._conftest_ids(node._conftests),
+            )
+        except Exception:
+            traceback.print_exc(file=sys.__stderr__)
+
+    def _call_runtest_hook(self, hook_name: str, node: _TestNode, default: Any, **extra: Any) -> None:
+        """Run `pytest_runtest_{setup,call,teardown}`; kyto's own phase work is the default impl.
+
+        Conftest impls run before it (pytest's built-in impl is registered first, so LIFO runs it
+        last); wrappers wrap all of it. Exceptions raised here become the phase's exception.
+        """
+        if not self.hook_manager.has_hooks(hook_name):
+            default()
+            return
+        self.hook_manager.call_hook(
+            hook_name,
+            {"item": node, **extra},
+            default_impl=lambda **_kw: default(),
             lifo=True,
+            allowed_conftest_ids=self._active_conftest_ids,
         )
-        return rep if rep is not None else _default()
 
     # ---- Execute a Single Test Item ----
 
@@ -271,11 +319,7 @@ class _RunnerExecuteMixin:
 
         node._instance = None
         prev_active_cfs = self._active_conftest_ids
-        self._active_conftest_ids = {
-            id(self.conftest_cache[os.path.realpath(cf["abs_path"])])
-            for cf in conftests
-            if os.path.realpath(cf["abs_path"]) in self.conftest_cache
-        }
+        self._active_conftest_ids = self._conftest_ids(conftests)
 
         # Start sys capture & per-test log capture
         capsys_handle: Optional[_CapSys] = None
@@ -319,50 +363,11 @@ class _RunnerExecuteMixin:
             setup_excinfo: Optional[_ShimExceptionInfo] = None
             call_kwargs: Dict[str, Any] = {}
             try:
-                # 0. Apply `@pytest.mark.filterwarnings(...)` marks (module -> class -> function -> param)
-                mark_filters: List[str] = []
-                for m in node.own_markers:
-                    if m.name == "filterwarnings":
-                        for arg in m.args:
-                            mark_filters.append(str(arg))
-                if mark_filters:
-                    _apply_parsed_warning_filters(mark_filters)
-
-                # 1. Run module/class xunit hooks & unittest class/module hooks in proper scope order
-                self._ensure_xunit_module_setup(node)
-                if node.cls is not None:
-                    self._ensure_xunit_class_setup(node)
-
-                # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
-                autouse_tops: List[_FixtureDef] = []
-                for stack in self._current_fixture_map.values():
-                    if any(fd.autouse for fd in stack):
-                        autouse_tops.append(stack[-1])
-                autouse_tops.sort(
-                    key=lambda fd: (SCOPE_ORDER[fd.resolve_scope(self.config_obj)], fd.owner_order),
+                self._call_runtest_hook(
+                    "pytest_runtest_setup",
+                    node,
+                    lambda: self._setup_node(node, call_kwargs),
                 )
-                for fd in autouse_tops:
-                    self.resolve_fixture(fd.name, node, requesting_scope="function")
-
-                # 3. Run `@pytest.mark.usefixtures(...)`
-                for m in node.own_markers:
-                    if m.name == "usefixtures":
-                        for fx_name in m.args:
-                            self.resolve_fixture(str(fx_name), node, requesting_scope="function")
-
-                # 4. Resolve test function arguments
-                fn_argnames = self._get_func_argnames(node.function, is_method=(node.cls is not None))
-                if not node.is_unittest:
-                    for aname in fn_argnames:
-                        call_kwargs[aname] = self.resolve_fixture(aname, node, requesting_scope="function")
-                else:
-                    for aname in fn_argnames:
-                        if aname in node.callspec_params:
-                            call_kwargs[aname] = node.callspec_params[aname]
-
-                # 5. Run function/method xunit setup hooks (in SETUP phase so errors report as setup ERROR!)
-                if not node.is_unittest:
-                    self._run_xunit_func_setup(node)
             except BaseException as exc:
                 if isinstance(exc, KeyboardInterrupt):
                     raise
@@ -396,27 +401,16 @@ class _RunnerExecuteMixin:
                 t_call0 = time.perf_counter()
                 call_excinfo: Optional[_ShimExceptionInfo] = None
                 call_result: Any = None
+                call_out: List[Any] = [None]
                 try:
-                    if node.is_unittest and node.cls is not None:
-                        self._run_unittest_method(node, call_kwargs, ut_class_setup_done, subtests_obj)
-                    else:
-                        if node.cls is not None:
-                            inst = node.get_class_instance()
-                            target_fn = getattr(inst, node.function.__name__)
-                        else:
-                            target_fn = node.function
-
-                        if self.trace_enabled and not inspect.iscoroutinefunction(target_fn):
-                            dbg = self._make_pdb_instance()
-                            call_result = dbg.runcall(target_fn, **call_kwargs)
-                        elif inspect.iscoroutinefunction(target_fn):
-                            call_result = self._get_event_loop().run_until_complete(target_fn(**call_kwargs))
-                        else:
-                            res = target_fn(**call_kwargs)
-                            if inspect.isawaitable(res):
-                                call_result = self._get_event_loop().run_until_complete(res)
-                            else:
-                                call_result = res
+                    self._call_runtest_hook(
+                        "pytest_runtest_call",
+                        node,
+                        lambda: call_out.__setitem__(
+                            0, self._call_node(node, call_kwargs, ut_class_setup_done, subtests_obj)
+                        ),
+                    )
+                    call_result = call_out[0]
                 except BaseException as exc:
                     if isinstance(exc, KeyboardInterrupt):
                         raise
@@ -453,27 +447,24 @@ class _RunnerExecuteMixin:
                 _reseed_random(self.randomly_seed)
 
             t_td0 = time.perf_counter()
-            td_errors = self._teardown_scope("function", node.nodeid)
+            td_errors: List[Any] = []
+            td_ran = [False]
 
-            # In session mode, eagerly tear down scopes ending after this item so
-            # session/module/class teardown runs before the final item's makereport:teardown
-            # (matching pytest's exact lifecycle order!).
-            if is_last_in_session:
-                for sc_name in ("class", "module", "package", "session"):
-                    all_keys = list(
-                        dict.fromkeys(
-                            list(self.scope_finalizers[sc_name].keys())
-                            + list(self.scope_entries[sc_name].keys())
-                        )
-                    )
-                    for k in all_keys:
-                        td_errors.extend(self._teardown_scope(sc_name, k))
-                    self.active_scope_keys[sc_name] = "session" if sc_name == "session" else None
-            elif next_node is not None:
-                td_errors.extend(self._teardown_stale_param_fixtures(next_node))
-                next_pkg = os.path.dirname(next_node.abs_path)
-                next_cls = (next_node.abs_path, next_node.cls.__name__) if next_node.cls is not None else None
-                td_errors.extend(self._transition_scopes(next_pkg, next_node.abs_path, next_cls))
+            def _do_teardown() -> None:
+                td_ran[0] = True
+                td_errors.extend(self._teardown_node(node, next_node, is_last_in_session))
+
+            try:
+                self._call_runtest_hook(
+                    "pytest_runtest_teardown", node, _do_teardown, nextitem=next_node
+                )
+            except BaseException as exc:
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                td_errors.insert(0, ("function", exc, exc.__traceback__))
+            if not td_ran[0]:
+                # A hook raised before kyto's teardown ran: fixtures must still be torn down.
+                _do_teardown()
 
             t_td1 = time.perf_counter()
             teardown_ms = (t_td1 - t_td0) * 1000.0
@@ -586,3 +577,112 @@ class _RunnerExecuteMixin:
             "subtest_passed_count": subtests_obj.passed_count,
         }
         return parent_rec, subtests_obj.records
+
+    def _setup_node(self, node: _TestNode, call_kwargs: Dict[str, Any]) -> None:
+        """kyto's own setup phase: marks, xunit hooks, autouse/usefixtures and test arguments."""
+        # 0. Apply `@pytest.mark.filterwarnings(...)` marks (module -> class -> function -> param)
+        mark_filters: List[str] = []
+        for m in node.own_markers:
+            if m.name == "filterwarnings":
+                for arg in m.args:
+                    mark_filters.append(str(arg))
+        if mark_filters:
+            _apply_parsed_warning_filters(mark_filters)
+
+        # 1. Run module/class xunit hooks & unittest class/module hooks in proper scope order
+        self._ensure_xunit_module_setup(node)
+        if node.cls is not None:
+            self._ensure_xunit_class_setup(node)
+
+        # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
+        autouse_tops: List[_FixtureDef] = []
+        for stack in self._current_fixture_map.values():
+            if any(fd.autouse for fd in stack):
+                autouse_tops.append(stack[-1])
+        autouse_tops.sort(
+            key=lambda fd: (SCOPE_ORDER[fd.resolve_scope(self.config_obj)], fd.owner_order),
+        )
+        for fd in autouse_tops:
+            self.resolve_fixture(fd.name, node, requesting_scope="function")
+
+        # 3. Run `@pytest.mark.usefixtures(...)`
+        for m in node.own_markers:
+            if m.name == "usefixtures":
+                for fx_name in m.args:
+                    self.resolve_fixture(str(fx_name), node, requesting_scope="function")
+
+        # 4. Resolve test function arguments
+        fn_argnames = self._get_func_argnames(node.function, is_method=(node.cls is not None))
+        if not node.is_unittest:
+            for aname in fn_argnames:
+                call_kwargs[aname] = self.resolve_fixture(aname, node, requesting_scope="function")
+        else:
+            for aname in fn_argnames:
+                if aname in node.callspec_params:
+                    call_kwargs[aname] = node.callspec_params[aname]
+
+        # 5. Run function/method xunit setup hooks (in SETUP phase so errors report as setup ERROR!)
+        if not node.is_unittest:
+            self._run_xunit_func_setup(node)
+
+    def _call_node(
+        self,
+        node: _TestNode,
+        call_kwargs: Dict[str, Any],
+        ut_class_setup_done: Dict[type, bool],
+        subtests_obj: _Subtests,
+    ) -> Any:
+        """kyto's own call phase: run the test function and return its result."""
+        if node.is_unittest and node.cls is not None:
+            self._run_unittest_method(node, call_kwargs, ut_class_setup_done, subtests_obj)
+            return None
+        if node.cls is not None:
+            inst = node.get_class_instance()
+            target_fn = getattr(inst, node.function.__name__)
+        else:
+            target_fn = node.function
+
+        if self.trace_enabled and not inspect.iscoroutinefunction(target_fn):
+            dbg = self._make_pdb_instance()
+            return dbg.runcall(target_fn, **call_kwargs)
+        if inspect.iscoroutinefunction(target_fn):
+            return self._get_event_loop().run_until_complete(target_fn(**call_kwargs))
+        res = target_fn(**call_kwargs)
+        if inspect.isawaitable(res):
+            return self._get_event_loop().run_until_complete(res)
+        return res
+
+    def _teardown_node(
+        self, node: _TestNode, next_node: Optional[_TestNode], is_last_in_session: bool
+    ) -> List[Any]:
+        """kyto's own teardown phase: function fixtures plus scopes that end after this item."""
+        td_errors = self._teardown_scope("function", node.nodeid)
+        # In session mode, eagerly tear down scopes ending after this item so
+        # session/module/class teardown runs before the final item's makereport:teardown
+        # (matching pytest's exact lifecycle order!).
+        if is_last_in_session:
+            for sc_name in ("class", "module", "package", "session"):
+                all_keys = list(
+                    dict.fromkeys(
+                        list(self.scope_finalizers[sc_name].keys())
+                        + list(self.scope_entries[sc_name].keys())
+                    )
+                )
+                for k in all_keys:
+                    td_errors.extend(self._teardown_scope(sc_name, k))
+                self.active_scope_keys[sc_name] = "session" if sc_name == "session" else None
+        elif next_node is not None:
+            td_errors.extend(self._teardown_stale_param_fixtures(next_node))
+            next_pkg = os.path.dirname(next_node.abs_path)
+            next_cls = (next_node.abs_path, next_node.cls.__name__) if next_node.cls is not None else None
+            td_errors.extend(self._transition_scopes(next_pkg, next_node.abs_path, next_cls))
+        return td_errors
+
+    def _conftest_ids(self, conftests: List[Dict[str, Any]]) -> set:
+        """Ids of the loaded conftest modules visible to an item (its hook scope, like pytest's ihook)."""
+        ids = set()
+        for cf in conftests:
+            mod = self.conftest_cache.get(os.path.realpath(cf["abs_path"]))
+            if mod is not None:
+                ids.add(id(mod))
+        return ids

@@ -60,6 +60,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("shim_types.py"),
     worker_file!("state.py"),
     worker_file!("subtests.py"),
+    worker_file!("terminal.py"),
     worker_file!("tmp_cache.py"),
     worker_file!("tracebacks.py"),
     worker_file!("warnings_util.py"),

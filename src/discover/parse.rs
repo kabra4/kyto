@@ -38,6 +38,7 @@ pub fn parse_file_discovery(
                 has_session_hooks: false,
                 has_makereport_hook: false,
                 has_assertrepr_hook: false,
+                has_ignore_collect_hook: false,
                 pytest_plugins: Vec::new(),
                 has_dynamic_pytest_plugins: false,
                 unsupported_hooks: Vec::new(),
@@ -65,6 +66,7 @@ pub fn parse_file_discovery(
     let mut has_session_hooks = false;
     let mut has_makereport_hook = false;
     let mut has_assertrepr_hook = false;
+    let mut has_ignore_collect_hook = false;
     let mut pytest_plugins: Vec<String> = Vec::new();
     let mut has_dynamic_pytest_plugins = false;
     let mut unsupported_hooks: Vec<String> = Vec::new();
@@ -157,7 +159,16 @@ pub fn parse_file_discovery(
                             }
                             "pytest_runtest_makereport" => has_makereport_hook = true,
                             "pytest_assertrepr_compare" => has_assertrepr_hook = true,
-                            "pytest_deselected" => {}
+                            "pytest_ignore_collect" => has_ignore_collect_hook = true,
+                            "pytest_deselected"
+                            | "pytest_runtest_setup"
+                            | "pytest_runtest_call"
+                            | "pytest_runtest_teardown"
+                            | "pytest_runtest_logstart"
+                            | "pytest_runtest_logfinish"
+                            | "pytest_runtest_logreport"
+                            | "pytest_report_header"
+                            | "pytest_terminal_summary" => {}
                             _ => {
                                 if !unsupported_hooks.contains(hname) {
                                     unsupported_hooks.push(hname.clone());
@@ -311,6 +322,7 @@ pub fn parse_file_discovery(
         has_session_hooks,
         has_makereport_hook,
         has_assertrepr_hook,
+        has_ignore_collect_hook,
         pytest_plugins,
         has_dynamic_pytest_plugins,
         unsupported_hooks,
@@ -492,11 +504,18 @@ def pytest_not_a_hook(anyio_backend):
 def pytest_configure(config):
     pass
 
+def pytest_report_teststatus(report, config):
+    pass
+
 def pytest_terminal_summary(terminalreporter):
     pass
 
-@pytest.hookimpl(specname="pytest_runtest_setup")
-def custom_setup_name(item):
+@pytest.hookimpl(specname="pytest_pycollect_makeitem")
+def custom_makeitem(collector, name, obj):
+    pass
+
+@pytest.hookimpl(specname="pytest_ignore_collect")
+def custom_ignore(collection_path):
     pass
 
 @pytest.hookspec
@@ -507,8 +526,11 @@ def pytest_custom_hook(arg):
         assert_eq!(cf_disc.pytest_plugins, vec!["my_pkg.plugin", "pytester"]);
         assert!(!cf_disc.has_dynamic_pytest_plugins);
         assert!(cf_disc.has_configure_hook);
-        assert!(cf_disc.unsupported_hooks.contains(&"pytest_terminal_summary".to_string()));
-        assert!(cf_disc.unsupported_hooks.contains(&"pytest_runtest_setup".to_string()));
+        assert!(cf_disc.unsupported_hooks.contains(&"pytest_report_teststatus".to_string()));
+        assert!(cf_disc.unsupported_hooks.contains(&"pytest_pycollect_makeitem".to_string()));
+        assert!(!cf_disc.unsupported_hooks.contains(&"pytest_terminal_summary".to_string()));
+        assert!(!cf_disc.unsupported_hooks.contains(&"pytest_ignore_collect".to_string()));
+        assert!(cf_disc.has_ignore_collect_hook);
         assert!(cf_disc.unsupported_hooks.iter().any(|h| h.contains("pytest_custom_hook")));
         assert!(!cf_disc.unsupported_hooks.contains(&"pytest_not_a_hook".to_string()));
         assert_eq!(cf_disc.fixtures.len(), 1);

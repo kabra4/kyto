@@ -11,6 +11,13 @@ pub struct RunOutcome {
     pub runtime_deselected: usize,
     pub hit_maxfail: bool,
     pub interrupted: bool,
+    /// Text written by `pytest_terminal_summary` hooks.
+    pub terminal_summary: String,
+}
+
+/// Results handed to `pytest_terminal_summary` as `terminalreporter.stats` (subtests left out).
+pub(super) fn summary_results(results: &[TestResultRecord]) -> Vec<TestResultRecord> {
+    results.iter().filter(|r| !r.is_subtest).cloned().collect()
 }
 
 #[derive(Debug, Clone)]

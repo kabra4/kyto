@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import itertools
 import os
+import pathlib
 import unittest
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -128,6 +129,8 @@ class _RunnerCollectMixin:
         self._current_warning_nodeid = rel_path
         try:
             cf_mods = self._load_conftests(conftests)
+            if self._ignored_by_hook(abs_path, cf_mods):
+                return [], 0
             mod = self._load_test_module(abs_path, rewritten_source)
         finally:
             self._current_warning_nodeid = prev_warn_nid
@@ -486,3 +489,35 @@ class _RunnerCollectMixin:
             self.session.testscollected = len(nodes)
 
         return nodes, deselected
+
+    def _ignored_by_hook(self, abs_path: str, cf_mods: List[Any]) -> bool:
+        """`pytest_ignore_collect(collection_path, config)` for each directory under rootdir, then the file.
+
+        Like pytest, a path is asked only of conftests above it, and the first non-None answer wins.
+        """
+        if not self.hook_manager.has_hooks("pytest_ignore_collect"):
+            return False
+        root = pathlib.Path(self.rootdir)
+        target = pathlib.Path(abs_path)
+        try:
+            parts = target.relative_to(root).parts
+        except ValueError:
+            parts = (target.name,)
+            root = target.parent
+        cf_dirs = [(id(m), os.path.dirname(os.path.realpath(getattr(m, "__file__", "") or ""))) for m in cf_mods]
+        path = root
+        for part in parts:
+            path = path / part
+            parent = os.path.realpath(str(path.parent))
+            allowed = {
+                mid for mid, d in cf_dirs if parent == d or parent.startswith(d.rstrip(os.sep) + os.sep)
+            }
+            res = self.hook_manager.call_hook(
+                "pytest_ignore_collect",
+                {"collection_path": path, "path": path, "config": self.config_obj},
+                firstresult=True,
+                allowed_conftest_ids=allowed,
+            )
+            if res:
+                return True
+        return False

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import sys
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, List, Sequence
 
 from kyto_worker.config import _KytoConfigObj, _Session
 from kyto_worker.cov_tracer import _KytoCoverageTracer
@@ -14,6 +15,7 @@ from kyto_worker.options import _Parser
 from kyto_worker.outcomes import _KytoFallbackRequired, _KytoUsageError
 from kyto_worker.plugins import _check_mod_pytest_plugins, _norm_plugin_name, _scan_exotic_pytest11_plugins
 from kyto_worker.session_helpers import _apply_env_rules, _reseed_random
+from kyto_worker.terminal import collapse_header_lines
 from kyto_worker.tmp_cache import _UserCache
 from kyto_worker import tracebacks
 from kyto_worker.tracebacks import _format_traceback
@@ -243,7 +245,13 @@ class _RunnerInitMixin:
             )
             self._session_started = True
 
-            self.send({"event": "init_ok"})
+            self.send(
+                {
+                    "event": "init_ok",
+                    "report_header": self._report_header_lines(),
+                    "has_terminal_summary": self.hook_manager.has_hooks("pytest_terminal_summary"),
+                }
+            )
         except _KytoFallbackRequired as exc:
             if self.cov_tracer is not None:
                 try:
@@ -257,3 +265,14 @@ class _RunnerInitMixin:
         except BaseException as exc:
             msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
             self.send({"event": "init_error", "message": lr or msg, "usage_error": False})
+
+    def _report_header_lines(self) -> List[str]:
+        """Lines from `pytest_report_header(config, start_path)`, shown under kyto's session header."""
+        if not self.hook_manager.has_hooks("pytest_report_header"):
+            return []
+        start_path = pathlib.Path(os.getcwd())
+        results = self.hook_manager.call_hook(
+            "pytest_report_header",
+            {"config": self.config_obj, "start_path": start_path, "startdir": start_path},
+        )
+        return collapse_header_lines(results or [])

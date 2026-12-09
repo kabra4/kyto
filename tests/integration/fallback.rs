@@ -230,11 +230,14 @@ fn automatic_fallback_for_conftest_hooks_pytest_plugins_custom_collector_and_run
     );
     assert!(s1.contains("1 passed"), "STDOUT:\n{s1}");
 
-    // 2. Unsupported hook (`pytest_terminal_summary`) in conftest.py
+    // 2. Unsupported hook (`pytest_report_teststatus`) in conftest.py
     let tmp2 = temp_dir();
     fs::write(
         tmp2.path().join("conftest.py"),
-        r#"def pytest_terminal_summary(terminalreporter):
+        r#"def pytest_report_teststatus(report, config):
+    return None
+
+def pytest_terminal_summary(terminalreporter):
     terminalreporter.write_line("CUSTOM_HOOK_SUMMARY_OK")
 "#,
     )
@@ -254,7 +257,7 @@ fn automatic_fallback_for_conftest_hooks_pytest_plugins_custom_collector_and_run
     let e2 = String::from_utf8_lossy(&out2.stderr);
     assert!(out2.status.success(), "STDOUT:\n{s2}\nSTDERR:\n{e2}");
     assert!(
-        e2.contains("falling back to pytest") && e2.contains("pytest_terminal_summary"),
+        e2.contains("falling back to pytest") && e2.contains("pytest_report_teststatus"),
         "STDERR:\n{e2}"
     );
     assert!(s2.contains("CUSTOM_HOOK_SUMMARY_OK"), "STDOUT:\n{s2}");
@@ -301,6 +304,9 @@ def pytest_collect_file(parent, file_path):
     fs::write(
         tmp4.path().join("conftest.py"),
         r#"class DynamicPlugin:
+    def pytest_report_teststatus(self, report, config):
+        return None
+
     def pytest_terminal_summary(self, terminalreporter):
         terminalreporter.write_line("DYNAMIC_REGISTERED_PLUGIN_RAN")
 
@@ -324,7 +330,7 @@ def pytest_configure(config):
     let e4 = String::from_utf8_lossy(&out4.stderr);
     assert!(out4.status.success(), "STDOUT:\n{s4}\nSTDERR:\n{e4}");
     assert!(
-        e4.contains("falling back to pytest") && e4.contains("pytest_terminal_summary"),
+        e4.contains("falling back to pytest") && e4.contains("pytest_report_teststatus"),
         "STDERR:\n{e4}"
     );
     assert!(

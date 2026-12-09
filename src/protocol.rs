@@ -151,6 +151,9 @@ pub enum HostCommand {
     TeardownSession {
         #[serde(default)]
         exitstatus: i32,
+        /// Final results for `pytest_terminal_summary`; sent only to the worker that runs it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary_results: Option<Vec<TestResultRecord>>,
     },
     Shutdown,
 }
@@ -264,7 +267,13 @@ pub enum WorkerEvent {
         #[serde(default)]
         remaining_targets: Vec<String>,
     },
-    InitOk,
+    InitOk {
+        /// Lines from `pytest_report_header`.
+        #[serde(default)]
+        report_header: Vec<String>,
+        #[serde(default)]
+        has_terminal_summary: bool,
+    },
     InitError {
         message: String,
         #[serde(default)]
@@ -312,5 +321,8 @@ pub enum WorkerEvent {
     },
     SessionDone {
         errors: Vec<TestResultRecord>,
+        /// Text written by `pytest_terminal_summary` hooks.
+        #[serde(default)]
+        terminal_summary: String,
     },
 }

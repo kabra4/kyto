@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 use crate::discover::FileDiscovery;
 
 const CACHE_DIR_NAME: &str = ".kyto_cache";
-const DISCOVERY_SCHEMA_VERSION: u32 = 6;
+const DISCOVERY_SCHEMA_VERSION: u32 = 7;
 const REWRITE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

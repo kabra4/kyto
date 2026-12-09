@@ -77,6 +77,7 @@ impl TerminalReporter {
         cache_hits: usize,
         discovery_dur: Duration,
         randomly_seed: Option<u64>,
+        report_header: &[String],
     ) {
         if self.quiet > 0 {
             return;
@@ -86,6 +87,10 @@ impl TerminalReporter {
             println!("{}", banner.bold());
         } else {
             println!("{banner}");
+        }
+        // pytest prints `pytest_report_header` lines above its rootdir/configfile lines.
+        for line in report_header {
+            println!("{line}");
         }
         println!("rootdir: {}", rootdir.display());
         if let Some(cfg) = config_source {

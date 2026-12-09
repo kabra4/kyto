@@ -464,6 +464,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             discovery.cache_hits,
             discovery_dur,
             randomly_seed,
+            &[],
         );
         reporter.print_final_summary(
             &[],
@@ -553,7 +554,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         &cache,
         Arc::clone(&interrupted),
         Arc::clone(&in_pdb),
-        || {
+        |report_header| {
             reporter.print_header(
                 &config.rootdir,
                 config.config_source.as_deref(),
@@ -564,6 +565,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 discovery.cache_hits,
                 discovery_dur,
                 randomly_seed,
+                report_header,
             );
             if let Some(plan) = stepwise_plan.as_ref().filter(|_| cli.quiet == 0) {
                 println!("stepwise: {}", plan.status);
@@ -609,6 +611,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     reporter.print_failures(&run_outcome.results);
     reporter.print_passes_output(&run_outcome.results);
     reporter.print_warnings_summary(&run_outcome.warnings);
+    // pytest prints `pytest_terminal_summary` output after the warnings, before durations.
+    print!("{}", run_outcome.terminal_summary);
 
     if let Some(dur_limit) = cli.durations {
         reporter.print_durations(&run_outcome.results, dur_limit);
