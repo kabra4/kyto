@@ -1,0 +1,112 @@
+src/discover/fixtures.rs
+  s_7bc9863f5455fd::t_8760a50b0e97d6 1-9
+  s_7bc9863f5455fd::t_9b77a93e6cba59 25
+  s_7bc9863f5455fd::t_97143c3ea0b4a5 10-12,22-24
+  s_7bc9863f5455fd::t_cd357da6e6b536 26-28
+  s_2a6fbef96e5cc4::t_fb057e03d36e8f 13-21,29-82
+src/discover/select.rs
+  s_7bc9863f5455fd::t_82a73f2cfba644 1-5
+  s_7bc9863f5455fd::t_76171b108dfb3a 6-8
+  s_31906cf3b5d7ec::t_3550185a7179d0 9-24
+src/discover/walk.rs
+  s_7bc9863f5455fd::t_f8123593dd0195 1-10
+  s_7bc9863f5455fd::t_86fce00513002a 11-13
+  s_ea12fa697706df::t_9d89dcf02cf684 14-79
+src/discover/skip.rs
+  s_7bc9863f5455fd::t_0acb44366decf0 1-8
+  s_7bc9863f5455fd::t_88dd1f95f0c1c0 9-11
+  s_ea12fa697706df::t_11efaadde24ac5 12-112
+src/discover/model.rs
+  s_7bc9863f5455fd::t_5d4b4a0d0d6c14 1-6
+  s_7bc9863f5455fd::t_f8115729c73e97 7-165
+src/discover/conftest.rs
+  s_7bc9863f5455fd::t_697028bfce7bd3 1-11
+  s_7bc9863f5455fd::t_7d59386adb3271 12-14
+  s_31906cf3b5d7ec::t_6ac6e4bb291124 15-116
+src/discover/mod.rs
+  s_7bc9863f5455fd::t_3bfcd2c4baee59 1-13,18,25-31,33-34
+src/discover/parse.rs
+  s_7bc9863f5455fd::t_06b65ccfdca9aa 393
+  s_7bc9863f5455fd::t_4e7f214cceb28b 404
+  s_7bc9863f5455fd::t_454e9029ad189c 323
+  s_7bc9863f5455fd::t_8bcfb5edae8ab2 378
+  s_7bc9863f5455fd::t_03dfda0bc9ef9f 1-15
+  s_7bc9863f5455fd::t_b9c5f0e859b8ea 16-18,320-322
+  s_7bc9863f5455fd::t_0d25f48ee4a0c1 324-326,375-377
+  s_7bc9863f5455fd::t_0247bd0963afa8 379-381,390-392
+  s_7bc9863f5455fd::t_3925a4292fd1f2 394-396,401-403
+  s_7bc9863f5455fd::t_e62293a328d05f 405-407
+  s_71763daab61c23::t_6acd036d5b489f 19-319,327-374,382-389,397-400,408-537
+src/discover/marks.rs
+  s_7bc9863f5455fd::t_f5052ec0e685b4 1-16
+  s_7bc9863f5455fd::t_56c7c1acf4c5bd 127
+  s_7bc9863f5455fd::t_a739f4d147b302 17-19,124-126
+  s_7bc9863f5455fd::t_7f6e7bd1a96c6e 128-130
+  s_6a12e1e5391077::t_0cc3ce39b46de7 20-123,131-180
+src/discover/hooks.rs
+  s_7bc9863f5455fd::t_42dbb41e61d1fa 96
+  s_7bc9863f5455fd::t_6b0fcde0985fd0 1-7
+  s_7bc9863f5455fd::t_bebd147cc6e753 55
+  s_7bc9863f5455fd::t_813449177b5c50 8-54,56-95,97-108
+src/discover/parametrize.rs
+  s_7bc9863f5455fd::t_0a48be2afb0855 7
+  s_7bc9863f5455fd::t_7a743ab8fb53b6 198
+  s_7bc9863f5455fd::t_60b0e3deb3a828 1-4
+  s_7bc9863f5455fd::t_bb0cf7d4b29f8b 5-6,8-197,199-213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "09741c2da20d1a51b5ef622cfb2702e52b3dcf82",
+  "prompts": {},
+  "sessions": {
+    "s_2a6fbef96e5cc4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab8452016032d20ee",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_31906cf3b5d7ec": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ae0c2b8b362814456",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_6a12e1e5391077": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a497b7628160a4ace",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_71763daab61c23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab16726cfc59cdd74",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7bc9863f5455fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3588752-07bb-4e6e-b314-66202f04a417",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_ea12fa697706df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ace2669cbfd5a6867",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
