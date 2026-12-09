@@ -371,6 +371,17 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         ini_keys: &[],
         trigger_on_async: false,
     },
+    DormantPluginSpec {
+        canonical: "platformdirs",
+        names: &["platformdirs"],
+        markers: &[],
+        external_fixtures: &["platformdirs_isolated"],
+        any_fixtures: &[],
+        imports: &[],
+        cli_prefixes: &[],
+        ini_keys: &[],
+        trigger_on_async: false,
+    },
 ];
 
 pub fn find_dormant_spec(ep_name: &str, dist_name: &str) -> Option<&'static DormantPluginSpec> {
@@ -1956,5 +1967,44 @@ foo = bar:baz
         let reason = check_pre_discovery_fallback(&cli, &cfg_asyncio, &[], &pctx, &scan)
             .expect("asyncio_mode should still trigger fallback");
         assert!(reason.detail.contains("asyncio_mode"), "reason: {reason}");
+    }
+
+    #[test]
+    fn platformdirs_dormant_plugin_triggers_only_on_fixture() {
+        assert_eq!(
+            classify_plugin("platformdirs", "platformdirs"),
+            PluginTier::Dormant
+        );
+
+        let cli = Cli::parse_from_with_extra_args(&["kyto".to_string()]).unwrap();
+        let cfg = KytoConfig::default();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult {
+            installed: vec![InstalledPlugin {
+                entry_point: "platformdirs".into(),
+                value: "platformdirs.pytest_plugin".into(),
+                dist_name: "platformdirs".into(),
+            }],
+            site_packages: Vec::new(),
+            pytest_detected: true,
+        };
+
+        // Pre-discovery: installed platformdirs alone must NOT trigger fallback.
+        assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
+
+        // Post-discovery: importing the regular platformdirs library must NOT trigger fallback.
+        let mut signals = DiscoveryFallbackSignals::default();
+        signals.imports.insert("platformdirs".into());
+        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
+
+        // Post-discovery: requesting the `platformdirs_isolated` fixture DOES trigger fallback.
+        signals.requested_fixtures.insert("platformdirs_isolated".into());
+        let reason = check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan)
+            .expect("should trigger fallback when platformdirs_isolated fixture is requested");
+        assert!(reason.detail.contains("platformdirs"), "reason: {reason}");
+
+        // Locally defined `platformdirs_isolated` fixture overrides the plugin fixture -> no fallback.
+        signals.defined_fixtures.insert("platformdirs_isolated".into());
+        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
     }
 }
