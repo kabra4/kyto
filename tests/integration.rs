@@ -7,6 +7,19 @@ fn kyto_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_kyto"))
 }
 
+/// Temp dir under the long-name temp path. On Windows CI `%TEMP%` is an 8.3 short path
+/// (`C:\Users\RUNNER~1\...`) that pytest can't match against its collected `Dir` nodes.
+fn temp_dir() -> TempDir {
+    let base = std::env::temp_dir();
+    let base = fs::canonicalize(&base).unwrap_or(base);
+    #[cfg(windows)]
+    let base = match base.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(stripped) => PathBuf::from(stripped),
+        None => base,
+    };
+    TempDir::new_in(base).unwrap()
+}
+
 fn fixture_suite_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/suite")
 }
@@ -80,7 +93,7 @@ fn filters_by_keyword_and_marker_expressions() {
 
 #[test]
 fn rich_assertion_failure_diffs_and_exact_line_numbers() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let test_file = tmp.path().join("test_diffs.py");
     fs::write(
         &test_file,
@@ -136,7 +149,7 @@ def test_after_multiline_line_number():
 
 #[test]
 fn timeout_kills_hung_worker_and_continues_remaining_tests() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let test_file = tmp.path().join("test_timeout.py");
     fs::write(
         &test_file,
@@ -171,7 +184,7 @@ def test_fast_after():
 
 #[test]
 fn reruns_recovers_flaky_test() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let counter_file = tmp.path().join("count.txt");
     let test_file = tmp.path().join("test_flaky.py");
     fs::write(
@@ -205,7 +218,7 @@ def test_passes_on_third_try():
 
 #[test]
 fn exitfirst_and_lastfailed_and_junitxml_and_exit_codes() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let test_file = tmp.path().join("test_flow.py");
     let xml_file = tmp.path().join("report.xml");
     fs::write(
@@ -342,7 +355,7 @@ fn sigint_stops_workers_cleanly_with_partial_summary_and_exit_code_2() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let worker_pid_file = tmp.path().join("worker.pid");
     let test_file = tmp.path().join("test_interrupt.py");
     fs::write(
@@ -442,7 +455,7 @@ def test_never_reached():
 
 #[test]
 fn conftest_hooks_full_lifecycle_and_exact_ordering() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let log_file = tmp.path().join("lifecycle.txt");
 
     fs::write(
@@ -551,7 +564,7 @@ def pytest_unconfigure(config):
 
 #[test]
 fn conftest_addoption_custom_flags_groups_ini_and_usage_errors() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let existing_data_dir = tmp.path().join("data_dir");
     fs::create_dir_all(&existing_data_dir).unwrap();
 
@@ -633,7 +646,7 @@ addopts = "--from-addopts"
     );
 
     // Also verify unknown flag when NO conftest exists returns exit code 4 without spawning Python
-    let tmp_nocf = TempDir::new().unwrap();
+    let tmp_nocf = temp_dir();
     fs::write(tmp_nocf.path().join("test_plain.py"), "def test_a(): assert True\n").unwrap();
     let out_bad2 = Command::new(kyto_bin())
         .args(["--bogus-flag", "--no-cache"])
@@ -645,7 +658,7 @@ addopts = "--from-addopts"
 
 #[test]
 fn conftest_collection_modifyitems_reorders_deselects_and_adds_dynamic_markers() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("conftest.py"),
         r#"import pytest
@@ -746,7 +759,7 @@ def test_beta_slow():
 
 #[test]
 fn conftest_makereport_hookwrapper_and_new_wrapper_expose_rep_in_teardown() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let results_file = tmp.path().join("teardown_seen.txt");
 
     fs::write(
@@ -794,7 +807,7 @@ def test_will_fail():
     assert_eq!(seen, "test_will_pass:passed\ntest_will_fail:failed\n");
 
     // Also test modern pytest 8+ `@pytest.hookimpl(wrapper=True)` mutating report outcome!
-    let tmp2 = TempDir::new().unwrap();
+    let tmp2 = temp_dir();
     fs::write(
         tmp2.path().join("conftest.py"),
         r#"import pytest
@@ -829,7 +842,7 @@ def pytest_runtest_makereport(item, call):
 
 #[test]
 fn coverage_reports_and_parallel_shard_merging_and_fail_under() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let pkg = tmp.path().join("mypkg");
     fs::create_dir_all(&pkg).unwrap();
     fs::write(pkg.join("__init__.py"), "").unwrap();
@@ -971,7 +984,7 @@ def unused_branch(flag: bool) -> int:
 
 #[test]
 fn builtin_mocker_fixture_pytest_mock_parity() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("target_mod.py"),
         r#"VALUE = "original"
@@ -1073,7 +1086,7 @@ def test_module_mocker(module_mocker):
 #[test]
 fn builtin_pytest_env_toml_and_ini() {
     // 1. pyproject.toml ([tool.pytest.ini_options] env + [tool.pytest_env])
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("pyproject.toml"),
         r#"[tool.pytest.ini_options]
@@ -1125,7 +1138,7 @@ def test_env_rules():
     assert!(stdout.contains("1 passed"), "stdout:\n{stdout}");
 
     // 2. pytest.ini `env =`
-    let tmp_ini = TempDir::new().unwrap();
+    let tmp_ini = temp_dir();
     fs::write(
         tmp_ini.path().join("pytest.ini"),
         r#"[pytest]
@@ -1154,7 +1167,7 @@ def test_ini():
 
 #[test]
 fn builtin_pytest_randomly_reproducibility_last_and_reseeding() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("test_rand_a.py"),
         r#"import random
@@ -1272,7 +1285,7 @@ def test_b4(): assert True
 
 #[test]
 fn builtin_subtests_fixture_and_unittest_subtest() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("test_subtests.py"),
         r#"import unittest
@@ -1366,7 +1379,7 @@ fn hooks_and_plugins_interop_with_installed_pytest_interpreter() {
         return;
     }
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let pkg = tmp.path().join("demo");
     fs::create_dir_all(&pkg).unwrap();
     fs::write(pkg.join("__init__.py"), "").unwrap();
@@ -1441,7 +1454,7 @@ def test_all(request, mocker, subtests):
 
 #[test]
 fn fixture_shadowing_multilevel_conftest_module_class_builtin_and_parametrized() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("pyproject.toml"),
         "[tool.pytest.ini_options]\n",
@@ -1564,7 +1577,7 @@ class TestClassShadow:
     assert!(auto_log.lines().all(|l| l == "sub_override"));
 
     // Verify true cycle (no parent!) and scope mismatch still raise clear setup errors
-    let tmp_err = TempDir::new().unwrap();
+    let tmp_err = temp_dir();
     fs::write(
         tmp_err.path().join("conftest.py"),
         r#"import pytest
@@ -1608,7 +1621,7 @@ def test_scope_mismatch(narrow):
 
 #[test]
 fn scoped_parametrized_fixture_grouping_minimizes_setup_teardown_cycles() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("pyproject.toml"),
         "[tool.pytest.ini_options]\n",
@@ -1778,7 +1791,7 @@ def test_plain(request):
 
 #[test]
 fn dynamic_fixture_scope_xunit_hooks_and_isolated_asyncio_testcase() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("conftest.py"),
         r#"import pytest
@@ -1975,7 +1988,7 @@ def test_check_xunit_ordering(request):
     assert!(s2.contains("8 passed, 1 skipped"), "stdout:\n{s2}");
 
     // Verify setup_method error reports as setup ERROR (not call FAILED!)
-    let tmp_sm = TempDir::new().unwrap();
+    let tmp_sm = temp_dir();
     fs::write(
         tmp_sm.path().join("test_sm_err.py"),
         r#"class TestBoom:
@@ -1999,7 +2012,7 @@ def test_check_xunit_ordering(request):
 
 #[test]
 fn import_modes_importlib_prepend_append_src_layout_and_namespace_packages() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("pyproject.toml"),
         r#"[tool.pytest.ini_options]
@@ -2076,7 +2089,7 @@ def test_in_b(side):
     assert!(s_imp.contains("2 passed"), "stdout:\n{s_imp}");
 
     // 2. `--import-mode=prepend` (default) on duplicate non-package filenames reports import file mismatch!
-    let tmp_dup = TempDir::new().unwrap();
+    let tmp_dup = temp_dir();
     fs::create_dir_all(tmp_dup.path().join("a")).unwrap();
     fs::create_dir_all(tmp_dup.path().join("b")).unwrap();
     fs::write(tmp_dup.path().join("a/test_same.py"), "def test_1(): assert True\n").unwrap();
@@ -2092,8 +2105,8 @@ def test_in_b(side):
 
     // 3. `--import-mode=append` vs `--import-mode=prepend` sys.path precedence test:
     // Put a shadowing `shadowmod.py` both in an external PYTHONPATH dir and in rootdir!
-    let tmp_app = TempDir::new().unwrap();
-    let ext_site = TempDir::new().unwrap();
+    let tmp_app = temp_dir();
+    let ext_site = temp_dir();
     fs::write(ext_site.path().join("shadowmod.py"), "ORIGIN = 'installed'\n").unwrap();
     fs::write(tmp_app.path().join("shadowmod.py"), "ORIGIN = 'local'\n").unwrap();
     fs::write(
@@ -2134,7 +2147,7 @@ def test_origin_installed():
 
 #[test]
 fn warnings_control_config_cli_mark_and_summary() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("pyproject.toml"),
         r#"[tool.pytest.ini_options]
@@ -2219,7 +2232,7 @@ def test_pytest_warns_still_catches_under_error():
 
 #[test]
 fn assertion_parity_register_assert_rewrite_nested_subexpr_and_assertrepr_compare() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
 
     // Helper module & package registered via `pytest.register_assert_rewrite`
     fs::write(
@@ -2366,7 +2379,7 @@ fn interactive_pdb_breakpoint_report_chars_live_logs_and_show_capture() {
     use std::process::Stdio;
 
     // 1. `-r` summary flags (`-ra`, `-rP`, `-rN`), `--log-cli-level`, and `--show-capture`
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("test_reporting.py"),
         r#"import logging
@@ -2473,7 +2486,7 @@ def test_xpass_case():
     assert!(s_live.contains("LIVE_INFO_PASS_MARKER"), "stdout:\n{s_live}");
 
     // 2. Interactive `--pdb` post-mortem with piped commands (`p secret_val` + `q` stopping next test!)
-    let tmp_pdb = TempDir::new().unwrap();
+    let tmp_pdb = temp_dir();
     fs::write(
         tmp_pdb.path().join("test_pdb_demo.py"),
         r#"def test_fails_into_pdb():
@@ -2510,7 +2523,7 @@ def test_should_not_run_after_pdb_quit():
     );
 
     // 3. Interactive `breakpoint()` inside a passing test (even with default capture enabled!)
-    let tmp_bp = TempDir::new().unwrap();
+    let tmp_bp = temp_dir();
     fs::write(
         tmp_bp.path().join("test_bp.py"),
         r#"def test_hits_breakpoint():
@@ -2566,7 +2579,7 @@ fn pytest_semantics_interop_with_installed_pytest_interpreter() {
         return;
     }
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(
         tmp.path().join("pyproject.toml"),
         r#"[tool.pytest.ini_options]
@@ -2690,7 +2703,7 @@ fn automatic_fallback_for_third_party_pytest11_plugin_and_suppression() {
         return;
     };
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let plugin_site = tmp.path().join("plugin_site");
     let suite_dir = tmp.path().join("project");
     fs::create_dir_all(&plugin_site).unwrap();
@@ -2877,7 +2890,7 @@ fn automatic_fallback_for_conftest_hooks_pytest_plugins_custom_collector_and_run
     };
 
     // 1. `pytest_plugins` declared in conftest.py
-    let tmp1 = TempDir::new().unwrap();
+    let tmp1 = temp_dir();
     fs::write(
         tmp1.path().join("local_fix_plugin.py"),
         "import pytest\n\n@pytest.fixture\ndef injected_val():\n    return 4242\n",
@@ -2910,7 +2923,7 @@ fn automatic_fallback_for_conftest_hooks_pytest_plugins_custom_collector_and_run
     assert!(s1.contains("1 passed"), "STDOUT:\n{s1}");
 
     // 2. Unsupported hook (`pytest_terminal_summary`) in conftest.py
-    let tmp2 = TempDir::new().unwrap();
+    let tmp2 = temp_dir();
     fs::write(
         tmp2.path().join("conftest.py"),
         r#"def pytest_terminal_summary(terminalreporter):
@@ -2939,7 +2952,7 @@ fn automatic_fallback_for_conftest_hooks_pytest_plugins_custom_collector_and_run
     assert!(s2.contains("CUSTOM_HOOK_SUMMARY_OK"), "STDOUT:\n{s2}");
 
     // 3. Custom file collector (`pytest_collect_file`) in a directory with ZERO `test_*.py` files!
-    let tmp3 = TempDir::new().unwrap();
+    let tmp3 = temp_dir();
     fs::write(
         tmp3.path().join("conftest.py"),
         r#"import pytest
@@ -2976,7 +2989,7 @@ def pytest_collect_file(parent, file_path):
 
     // 4. Runtime safety net: `pytest_configure` dynamically registers a plugin class via
     //    `config.pluginmanager.register(...)` implementing an unsupported hook!
-    let tmp4 = TempDir::new().unwrap();
+    let tmp4 = temp_dir();
     fs::write(
         tmp4.path().join("conftest.py"),
         r#"class DynamicPlugin:
@@ -3020,7 +3033,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     };
 
     // 1. Built-in `required_plugins = ["pytest-mock"]` stays NATIVE (zero false fallback!)
-    let tmp_builtin = TempDir::new().unwrap();
+    let tmp_builtin = temp_dir();
     fs::write(
         tmp_builtin.path().join("pyproject.toml"),
         "[tool.pytest.ini_options]\nrequired_plugins = [\"pytest-mock\"]\n",
@@ -3047,7 +3060,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     assert!(!eb.contains("falling back to pytest"), "STDERR:\n{eb}");
 
     // 2. Unsupported CLI flag `--doctest-modules` delegates cleanly to pytest and runs doctests!
-    let tmp_doc = TempDir::new().unwrap();
+    let tmp_doc = temp_dir();
     fs::write(
         tmp_doc.path().join("math_doc.py"),
         r#"def add(a, b):
@@ -3074,7 +3087,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     assert!(sdoc.contains("1 passed"), "STDOUT:\n{sdoc}");
 
     // 2b. Explicit `-p <plugin>` and `PYTEST_PLUGINS` delegate cleanly to pytest
-    let tmp_p = TempDir::new().unwrap();
+    let tmp_p = temp_dir();
     fs::write(
         tmp_p.path().join("explicit_plug.py"),
         "import pytest\n\n@pytest.fixture\ndef p_val():\n    return 'FROM_EXPLICIT_P'\n",
@@ -3117,7 +3130,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     assert!(sep.contains("1 passed"), "STDOUT:\n{sep}");
 
     // 2c. Config `DJANGO_SETTINGS_MODULE` triggers fallback, and `-p no:django` suppresses it!
-    let tmp_dj = TempDir::new().unwrap();
+    let tmp_dj = temp_dir();
     fs::write(
         tmp_dj.path().join("pytest.ini"),
         "[pytest]\nDJANGO_SETTINGS_MODULE = myproj.settings\n",
@@ -3152,7 +3165,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     );
 
     // 2d. `required_plugins = ["pytest-django>=4.5"]` triggers fallback!
-    let tmp_req = TempDir::new().unwrap();
+    let tmp_req = temp_dir();
     fs::write(
         tmp_req.path().join("pyproject.toml"),
         "[tool.pytest.ini_options]\nrequired_plugins = [\"pytest-django>=4.5\"]\n",
@@ -3177,7 +3190,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     // 3. Tier-2 dormant library plugin (`faker` synthetic dist-info on PYTHONPATH):
     //    - Dormant when unused -> runs NATIVELY in kyto!
     //    - Active when a test requests `faker` fixture -> falls back to pytest!
-    let tmp_dormant = TempDir::new().unwrap();
+    let tmp_dormant = temp_dir();
     let fake_site = tmp_dormant.path().join("site");
     let unused_suite = tmp_dormant.path().join("unused");
     let used_suite = tmp_dormant.path().join("used");
@@ -3239,7 +3252,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     assert!(s_used.contains("1 passed"), "STDOUT:\n{s_used}");
 
     // 4. `--fallback=always` forwards failures & preserves exit code 1
-    let tmp_always = TempDir::new().unwrap();
+    let tmp_always = temp_dir();
     fs::write(
         tmp_always.path().join("test_fail.py"),
         "def test_boom():\n    assert 1 == 2\n",
@@ -3280,7 +3293,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
 
     // 6. Explicit `--python` pointing to an isolated venv WITHOUT pytest gives a clear error
     //    (does NOT silently jump to another Python's pytest).
-    let tmp_nopytest = TempDir::new().unwrap();
+    let tmp_nopytest = temp_dir();
     let fake_venv = tmp_nopytest.path().join("venv_no_pytest");
     let mk_venv = Command::new(&py_exe)
         .args(["-m", "venv", "--without-pip"])
@@ -3320,7 +3333,7 @@ fn real_world_fastapi_langchain_regression_fixes() {
     // 1. Bug 1: `compile(..., dont_inherit=True)` — test modules without
     //    `from __future__ import annotations` must evaluate local annotations
     //    eagerly (matching CPython/pytest), while modules WITH it postpone them.
-    let tmp_ann = TempDir::new().unwrap();
+    let tmp_ann = temp_dir();
     fs::write(
         tmp_ann.path().join("test_eager_annotations.py"),
         r#"
@@ -3375,7 +3388,7 @@ def test_future_annotations_stays_string():
     // 2 & 5. Bug 2 & Bug 5: pytest 9 native `[tool.pytest]` table with
     //    `minversion`, array `addopts` containing `--durations=2`, `strict_xfail = true`,
     //    and string `timeout = "20"` runs natively (no false fallback) and enforces them.
-    let tmp_p9 = TempDir::new().unwrap();
+    let tmp_p9 = temp_dir();
     fs::write(
         tmp_p9.path().join("pyproject.toml"),
         r#"[tool.pytest]
@@ -3429,7 +3442,7 @@ def test_strict_xpass():
     // 3. Bug 3: module-level `pytest.importorskip(...)` skips cleanly during `--collect-only`
     //    and execution (exit 0, no `ERROR collecting`), while bare module-level `pytest.skip()`
     //    without `allow_module_level=True` errors like pytest.
-    let tmp_skip = TempDir::new().unwrap();
+    let tmp_skip = temp_dir();
     fs::write(
         tmp_skip.path().join("test_importorskip.py"),
         r#"import pytest
@@ -3482,7 +3495,7 @@ def test_never_collected():
         "expected 1 passed, 1 skipped:\nSTDOUT:\n{stdout_run}"
     );
 
-    let tmp_bad_skip = TempDir::new().unwrap();
+    let tmp_bad_skip = temp_dir();
     fs::write(
         tmp_bad_skip.path().join("test_bad_skip.py"),
         "import pytest\npytest.skip('missing allow_module_level')\n\ndef test_never():\n    pass\n",
@@ -3501,8 +3514,8 @@ def test_never_collected():
 
     // 4. Bug 4: relative `--python` resolves against invocation CWD even when `-c`
     //    moves `rootdir` to another directory.
-    let tmp_rel = TempDir::new().unwrap();
-    let other_cfg_dir = TempDir::new().unwrap();
+    let tmp_rel = temp_dir();
+    let other_cfg_dir = temp_dir();
     let empty_cfg = other_cfg_dir.path().join("empty.ini");
     fs::write(&empty_cfg, "[pytest]\n").unwrap();
     fs::write(
@@ -3548,7 +3561,7 @@ def test_never_collected():
 fn conftest_package_does_not_shadow_top_level_app_and_platformdirs_is_dormant() {
     // 1. Package `tests/__init__.py` + `tests/conftest.py` with `tests/loads/` must NOT insert
     //    `tests/` onto `sys.path` and shadow top-level `loads/`.
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     fs::write(tmp.path().join("pytest.ini"), "[pytest]\n").unwrap();
     fs::create_dir_all(tmp.path().join("loads")).unwrap();
     fs::write(tmp.path().join("loads/__init__.py"), "").unwrap();
@@ -3603,7 +3616,7 @@ def test_imports_top_level_package(service_answer):
 
     // Non-package `tests_nopkg/conftest.py` (no `__init__.py`) still puts its dir on `sys.path`
     // because `pkg_root == parent_dir`.
-    let tmp_nopkg = TempDir::new().unwrap();
+    let tmp_nopkg = temp_dir();
     fs::create_dir_all(tmp_nopkg.path().join("tests_nopkg")).unwrap();
     fs::write(tmp_nopkg.path().join("tests_nopkg/helper.py"), "VALUE = 7\n").unwrap();
     fs::write(
@@ -3630,7 +3643,7 @@ def test_imports_top_level_package(service_answer):
 
     // 2. Installed `platformdirs` pytest11 entry point on PYTHONPATH must stay dormant in both
     //    Rust pre-discovery and Python worker runtime plugin scanning when unused.
-    let fake_site = TempDir::new().unwrap();
+    let fake_site = temp_dir();
     let dist_info = fake_site.path().join("platformdirs-4.4.0.dist-info");
     fs::create_dir_all(&dist_info).unwrap();
     fs::write(
@@ -3638,7 +3651,7 @@ def test_imports_top_level_package(service_answer):
         "[pytest11]\nplatformdirs = platformdirs.pytest_plugin\n",
     )
     .unwrap();
-    let tmp_pd = TempDir::new().unwrap();
+    let tmp_pd = temp_dir();
     fs::write(
         tmp_pd.path().join("test_pd_unused.py"),
         "def test_runs_natively():\n    assert 1 + 1 == 2\n",
@@ -3682,7 +3695,7 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
     assert!(!so.contains("kyto test session"), "doctor must not run tests:\n{so}");
 
     // 2. Installed third-party `pytest11` plugin: exit 1 with the plugin named, nothing run.
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let plugin_site = tmp.path().join("plugin_site");
     let project = tmp.path().join("project");
     let dist_info = plugin_site.join("acme_pytest_plugin-1.0.0.dist-info");
@@ -3764,7 +3777,7 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
 
 #[test]
 fn doctor_counts_selected_ids_keeps_seed_and_reports_missing_python() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = temp_dir();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
     fs::write(
