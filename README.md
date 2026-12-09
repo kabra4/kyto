@@ -137,7 +137,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Capability | Pytest Equivalent | Status |
 |---|---|---|
 | Fixtures, scopes, shadowing, dynamic scopes, parametrized grouping | `pytest` core | Built-in |
-| `conftest.py` lifecycle hooks (`addoption`, `configure`, `collection_modifyitems`, `makereport`, `assertrepr_compare`, `generate_tests`) | `pytest` / `pluggy` | Built-in |
+| `conftest.py` hooks (`addoption`, `configure`, `collection_modifyitems`, `ignore_collect`, `generate_tests`, `runtest_setup`/`call`/`teardown`, `runtest_logreport`, `makereport`, `assertrepr_compare`, `report_header`, `terminal_summary`), incl. `hookwrapper`/`wrapper` | `pytest` / `pluggy` | Built-in |
 | Built-in fixtures (`tmp_path`, `tmpdir`, `capsys`, `capfd`, `monkeypatch`, `caplog`, `recwarn`, `cache`, `request`) | `pytest` core | Built-in |
 | Parallel execution (`-n auto` / `-n N`) | `pytest-xdist` | Built-in |
 | Coverage & shard merging (`--cov`, `term`/`xml`/`json`/`lcov`/`html`, `--cov-fail-under`) | `pytest-cov` | Built-in |
@@ -238,7 +238,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [x] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
-- [ ] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, hook wrappers, `pytest_collect_file`, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary`
+- [x] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, `pytest_runtest_logstart`/`logfinish`/`logreport`, hook wrappers, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary` (`pytest_collect_file` still falls back to pytest: kyto collects only Python test files)
 - [ ] **xdist scheduling parity** — `--dist loadscope|loadfile|loadgroup` and `@pytest.mark.xdist_group`
 - [ ] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes and `asyncio_mode = "auto" | "strict"`
 - [ ] **Doctests** — `--doctest-modules` and `--doctest-glob`

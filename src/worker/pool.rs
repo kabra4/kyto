@@ -15,7 +15,7 @@ use crate::protocol::{HostCommand, TestOutcome, TestResultRecord, WarningRecord,
 use super::config::WorkerRuntimeConfig;
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
 use super::process::{ReadEventResult, WorkerProcess};
-use super::results::{RunOutcome, make_crash_record, make_timeout_record};
+use super::results::{RunOutcome, make_crash_record, make_timeout_record, summary_results};
 use super::script::ensure_worker_script;
 use super::session::run_single_session;
 
@@ -53,7 +53,7 @@ pub fn run_test_modules<R, F, L, P>(
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
-    R: Fn() + Send + Sync,
+    R: Fn(&[String]) + Send + Sync,
     F: Fn(&TestResultRecord) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
@@ -91,7 +91,7 @@ where
     }
 
     if runnable.is_empty() {
-        on_ready();
+        on_ready(&[]);
         for rec in parse_error_records {
             on_result(&rec);
             initial_results.push(rec);
@@ -104,6 +104,7 @@ where
             runtime_deselected: 0,
             hit_maxfail: false,
             interrupted: interrupted.load(Ordering::SeqCst),
+            terminal_summary: String::new(),
         });
     }
 
@@ -152,7 +153,10 @@ where
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
     let initial_conftests_ref = &initial_conftests;
 
-    std::thread::scope(|scope| {
+    // The first worker runs `pytest_terminal_summary` once every worker is done: it returns
+    // its process from the thread instead of shutting down, so it can get the final results.
+    let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(num_workers);
         for widx in 0..num_workers {
             let queue = Arc::clone(&queue);
             let results_acc = Arc::clone(&results_acc);
@@ -173,7 +177,7 @@ where
                 format!("gw{widx}")
             };
 
-            scope.spawn(move || {
+            handles.push(scope.spawn(move || -> Option<WorkerProcess> {
                 let mut worker = match WorkerProcess::spawn(
                     cfg,
                     &worker_script,
@@ -191,7 +195,7 @@ where
                             }
                         }
                         stop_flag.store(true, Ordering::SeqCst);
-                        return;
+                        return None;
                     }
                 };
 
@@ -206,7 +210,7 @@ where
                 }
 
                 if !ready_emitted.swap(true, Ordering::SeqCst) {
-                    on_ready_ref();
+                    on_ready_ref(&worker.report_header);
                     let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
                     for rec in errs {
                         on_result_ref(&rec);
@@ -434,6 +438,10 @@ where
                 } else {
                     0
                 };
+                if widx == 0 && worker.has_terminal_summary && !interrupted.load(Ordering::SeqCst)
+                {
+                    return Some(worker);
+                }
                 let td_errors = worker.shutdown_gracefully_with_logs(
                     exitstatus,
                     &interrupted,
@@ -443,9 +451,30 @@ where
                     on_result_ref(&rec);
                     results_acc.lock().unwrap().push(rec);
                 }
-            });
+                None
+            }));
         }
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .next()
     });
+
+    let mut terminal_summary = String::new();
+    if let Some(mut worker) = summary_worker {
+        let input = summary_results(&results_acc.lock().unwrap());
+        let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
+            1
+        } else {
+            0
+        };
+        let out = worker.shutdown_with_summary(exitstatus, Some(input), &interrupted, &on_live_log);
+        for rec in out.errors {
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+        terminal_summary = out.terminal_summary;
+    }
 
     let was_interrupted = interrupted.load(Ordering::SeqCst);
     if !was_interrupted {
@@ -471,6 +500,7 @@ where
         runtime_deselected: deselected_acc.load(Ordering::Relaxed),
         hit_maxfail: stop_flag.load(Ordering::SeqCst),
         interrupted: was_interrupted,
+        terminal_summary,
     })
 }
 

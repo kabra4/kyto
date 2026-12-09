@@ -15,6 +15,15 @@ pub const SUPPORTED_PYTEST_HOOKS: &[&str] = &[
     "pytest_deselected",
     "pytest_runtest_makereport",
     "pytest_assertrepr_compare",
+    "pytest_runtest_setup",
+    "pytest_runtest_call",
+    "pytest_runtest_teardown",
+    "pytest_runtest_logstart",
+    "pytest_runtest_logfinish",
+    "pytest_runtest_logreport",
+    "pytest_report_header",
+    "pytest_terminal_summary",
+    "pytest_ignore_collect",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +99,8 @@ pub struct FileDiscovery {
     #[serde(default)]
     pub has_assertrepr_hook: bool,
     #[serde(default)]
+    pub has_ignore_collect_hook: bool,
+    #[serde(default)]
     pub pytest_plugins: Vec<String>,
     #[serde(default)]
     pub has_dynamic_pytest_plugins: bool,
@@ -155,6 +166,8 @@ pub struct DiscoverySummary {
     pub has_session_hooks: bool,
     pub has_makereport_hook: bool,
     pub has_assertrepr_hook: bool,
+    /// A conftest implements `pytest_ignore_collect`, so only the worker knows which files count.
+    pub has_ignore_collect_hook: bool,
     pub has_scoped_parametrized_fixture: bool,
     pub total_files_scanned: usize,
     pub cache_hits: usize,

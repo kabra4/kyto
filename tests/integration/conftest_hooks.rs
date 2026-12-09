@@ -391,3 +391,311 @@ def pytest_runtest_makereport(item, call):
     assert!(out2.status.success(), "stdout:\n{stdout2}");
     assert!(stdout2.contains("1 skipped"), "stdout:\n{stdout2}");
 }
+
+const RUNTEST_HOOKS_CONFTEST: &str = r#"import pytest
+
+LOG = []
+
+def pytest_runtest_logstart(nodeid, location):
+    LOG.append(f"logstart:{nodeid.split('::')[-1]}")
+
+def pytest_runtest_logfinish(nodeid, location):
+    LOG.append(f"logfinish:{nodeid.split('::')[-1]}")
+
+def pytest_runtest_setup(item):
+    LOG.append(f"setup:{item.name}")
+    if item.get_closest_marker("needs_flag"):
+        pytest.skip("flag missing")
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    LOG.append(f"call-in:{item.name}")
+    outcome = yield
+    LOG.append(f"call-out:{item.name}:{outcome.excinfo is None}")
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    LOG.append(f"teardown-in:{item.name}:{nextitem.name if nextitem else None}")
+    try:
+        return (yield)
+    finally:
+        LOG.append(f"teardown-out:{item.name}")
+
+def pytest_runtest_logreport(report):
+    LOG.append(f"logreport:{report.when}:{report.outcome}")
+
+@pytest.fixture
+def fx():
+    yield
+    LOG.append("fx-teardown")
+
+def pytest_unconfigure(config):
+    (config.rootpath / "runtest.txt").write_text("\n".join(LOG))
+"#;
+
+#[test]
+fn conftest_runtest_phase_hooks_run_in_pytest_order() {
+    let tmp = temp_dir();
+    fs::write(tmp.path().join("conftest.py"), RUNTEST_HOOKS_CONFTEST).unwrap();
+    fs::write(
+        tmp.path().join("pytest.ini"),
+        "[pytest]\nmarkers =\n    needs_flag: test needs a flag\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("test_phases.py"),
+        r#"import pytest
+
+def test_ok(fx):
+    pass
+
+def test_bad():
+    assert 1 == 2
+
+@pytest.mark.needs_flag
+def test_flag():
+    pass
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+    assert!(
+        stdout.contains("1 failed, 1 passed, 1 skipped"),
+        "STDOUT:\n{stdout}"
+    );
+
+    // Same order pytest 9 logs for this conftest.
+    let log = fs::read_to_string(tmp.path().join("runtest.txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let expected = [
+        "logstart:test_ok",
+        "setup:test_ok",
+        "logreport:setup:passed",
+        "call-in:test_ok",
+        "call-out:test_ok:True",
+        "logreport:call:passed",
+        "teardown-in:test_ok:test_bad",
+        "fx-teardown",
+        "teardown-out:test_ok",
+        "logreport:teardown:passed",
+        "logfinish:test_ok",
+        "logstart:test_bad",
+        "setup:test_bad",
+        "logreport:setup:passed",
+        "call-in:test_bad",
+        "call-out:test_bad:False",
+        "logreport:call:failed",
+        "teardown-in:test_bad:test_flag",
+        "teardown-out:test_bad",
+        "logreport:teardown:passed",
+        "logfinish:test_bad",
+        "logstart:test_flag",
+        "setup:test_flag",
+        "logreport:setup:skipped",
+        "teardown-in:test_flag:None",
+        "teardown-out:test_flag",
+        "logreport:teardown:passed",
+        "logfinish:test_flag",
+    ]
+    .join("\n");
+    assert_eq!(log, expected);
+}
+
+#[test]
+fn conftest_runtest_teardown_hook_error_is_a_teardown_error_and_fixtures_still_end() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+@pytest.fixture
+def fx():
+    yield
+    with open("fx_done.txt", "a") as f:
+        f.write("done\n")
+
+def pytest_runtest_teardown(item, nextitem):
+    if item.name == "test_one":
+        raise RuntimeError("hook boom")
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("test_td.py"),
+        "def test_one(fx):\n    pass\n\ndef test_two(fx):\n    pass\n",
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no"])
+        .arg(tmp.path())
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "STDOUT:\n{stdout}");
+    assert!(
+        stdout.contains("RuntimeError: hook boom"),
+        "STDOUT:\n{stdout}"
+    );
+    assert!(stdout.contains("1 error, 1 passed"), "STDOUT:\n{stdout}");
+    let done = fs::read_to_string(tmp.path().join("fx_done.txt")).unwrap();
+    assert_eq!(done.lines().count(), 2, "fixture teardowns: {done}");
+}
+
+const SUMMARY_CONFTEST: &str = r#"def pytest_report_header(config, start_path):
+    return ["custom header: hi", "second line"]
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    stats = terminalreporter.stats
+    terminalreporter.section("my summary")
+    terminalreporter.write_line(
+        f"passed={len(stats.get('passed', []))} failed={len(stats.get('failed', []))} "
+        f"skipped={len(stats.get('skipped', []))} exit={exitstatus}"
+    )
+    for rep in stats.get("failed", []):
+        terminalreporter.write_line(f"failed: {rep.nodeid} when={rep.when}")
+"#;
+
+#[test]
+fn conftest_report_header_and_terminal_summary_print_once_in_place() {
+    let tmp = temp_dir();
+    fs::write(tmp.path().join("conftest.py"), SUMMARY_CONFTEST).unwrap();
+    for i in 0..3 {
+        fs::write(
+            tmp.path().join(format!("test_s{i}.py")),
+            format!(
+                "import pytest\n\ndef test_ok():\n    pass\n\ndef test_skip():\n    pytest.skip('no')\n\ndef test_bad():\n    assert {i} == -1\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    for workers in ["1", "3"] {
+        let out = Command::new(kyto_bin())
+            .args(["--no-cache", "--color=no", "-n", workers])
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "-n {workers}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        );
+        assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+
+        // Header lines show once, right above `rootdir:` as in pytest.
+        assert_eq!(
+            stdout.matches("custom header: hi").count(),
+            1,
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("custom header: hi\nsecond line\nrootdir: "),
+            "-n {workers}\n{stdout}"
+        );
+
+        // Summary runs once with every worker's results, after failures, before the short summary.
+        assert_eq!(
+            stdout.matches("my summary").count(),
+            1,
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("passed=3 failed=3 skipped=3 exit=1"),
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("failed: test_s1.py::test_bad when=call"),
+            "-n {workers}\n{stdout}"
+        );
+        let summary_at = stdout.find("my summary").unwrap();
+        assert!(stdout.find("FAILURES").unwrap() < summary_at, "{stdout}");
+        assert!(
+            summary_at < stdout.find("short test summary info").unwrap(),
+            "{stdout}"
+        );
+    }
+
+    // `-q` hides the header (as pytest does) but keeps the summary.
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no", "-q"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("custom header"), "{stdout}");
+    assert!(
+        stdout.contains("passed=3 failed=3 skipped=3 exit=1"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn conftest_ignore_collect_skips_dirs_and_files_without_importing_them() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"def pytest_ignore_collect(collection_path, config):
+    if collection_path.name in ("legacy", "test_broken.py"):
+        return True
+    return None
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(tmp.path().join("legacy")).unwrap();
+    fs::create_dir_all(tmp.path().join("pkg")).unwrap();
+    fs::write(
+        tmp.path().join("legacy/test_old.py"),
+        "raise SystemExit('legacy must not be imported')\n\ndef test_old():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("pkg/test_broken.py"),
+        "import does_not_exist\n\ndef test_x():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("pkg/test_fine.py"),
+        "def test_fine():\n    pass\n",
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "STDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+    assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+    assert!(stdout.contains("1 passed"), "STDOUT:\n{stdout}");
+
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no", "--collect-only", "-q"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).replace('\\', "/");
+    assert!(out.status.success(), "STDOUT:\n{stdout}");
+    assert!(stdout.contains("pkg/test_fine.py::test_fine"), "{stdout}");
+    assert!(!stdout.contains("test_old"), "{stdout}");
+    assert!(!stdout.contains("test_broken"), "{stdout}");
+}

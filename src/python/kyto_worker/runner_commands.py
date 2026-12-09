@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kyto_worker.fixtures import _extract_fixture_def
 from kyto_worker.outcomes import _MODULE_LEVEL_SKIP_ERROR
+from kyto_worker.terminal import _TerminalReporter, build_stats
 from kyto_worker.tracebacks import _format_traceback
 
 if TYPE_CHECKING:
@@ -187,6 +188,7 @@ class _RunnerCommandsMixin:
             is_last = whole_session and (idx == total - 1)
 
             self.send({"event": "test_start", "nodeid": node.nodeid})
+            self._log_item_hook("pytest_runtest_logstart", node)
 
             attempts = 0
             while True:
@@ -202,6 +204,7 @@ class _RunnerCommandsMixin:
                     continue
                 res["reruns"] = attempts
                 break
+            self._log_item_hook("pytest_runtest_logfinish", node)
 
             for srec in sub_recs:
                 self.send(srec)
@@ -497,6 +500,27 @@ class _RunnerCommandsMixin:
                 )
             self._session_started = False
 
+        # `pytest_terminal_summary` runs after sessionfinish, before unconfigure (as in pytest).
+        # The host sends final results only to the one worker it picked to run it.
+        terminal_summary = ""
+        summary_results = (cmd or {}).get("summary_results")
+        if summary_results is not None and self.hook_manager.has_hooks("pytest_terminal_summary"):
+            reporter = _TerminalReporter(self.config_obj, build_stats(summary_results))
+            try:
+                self.hook_manager.call_hook(
+                    "pytest_terminal_summary",
+                    {
+                        "terminalreporter": reporter,
+                        "exitstatus": exitstatus,
+                        "config": self.config_obj,
+                    },
+                    lifo=True,
+                )
+            except BaseException as exc:
+                msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                errors.append(_hook_error_record("pytest_terminal_summary", msg, lr))
+            terminal_summary = reporter.getvalue()
+
         if self._configured and self.config_obj is not None:
             try:
                 self.hook_manager.call_hook(
@@ -550,7 +574,7 @@ class _RunnerCommandsMixin:
         if self._active_loop is not None and not self._active_loop.is_closed():
             self._active_loop.close()
         self.tmp_path_factory.cleanup()
-        self.send({"event": "session_done", "errors": errors})
+        self.send({"event": "session_done", "errors": errors, "terminal_summary": terminal_summary})
 
 
 def _fixture_info(fd: Any, baseid: str, builtin: bool, config: Any, rootdir: str) -> Dict[str, Any]:
@@ -583,4 +607,25 @@ def _fixture_info(fd: Any, baseid: str, builtin: bool, config: Any, rootdir: str
         "baseid": baseid,
         "builtin": builtin,
         "doc": inspect.getdoc(func) or "",
+    }
+
+
+def _hook_error_record(nodeid: str, msg: str, longrepr: str) -> Dict[str, Any]:
+    return {
+        "event": "test_result",
+        "nodeid": nodeid,
+        "outcome": "error",
+        "duration_ms": 0.0,
+        "setup_duration_ms": 0.0,
+        "teardown_duration_ms": 0.0,
+        "phase": "teardown",
+        "message": msg,
+        "longrepr": longrepr,
+        "stdout": "",
+        "stderr": "",
+        "reruns": 0,
+        "reason": None,
+        "is_subtest": False,
+        "subtest_context": None,
+        "subtest_passed_count": 0,
     }
