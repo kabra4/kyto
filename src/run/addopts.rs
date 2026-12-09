@@ -1,0 +1,649 @@
+//! Applies config `addopts` flags onto the parsed CLI, keeping CLI precedence.
+
+use std::path::PathBuf;
+
+use crate::cli::{CaptureMode, Cli, ColorWhen, FallbackMode, ImportMode, ShowCapture, TbStyle};
+
+fn cli_has_flag(raw_args: &[String], flag: &str) -> bool {
+    let prefix = format!("{flag}=");
+    for arg in raw_args {
+        if arg == "--" {
+            break;
+        }
+        if arg == flag || arg.starts_with(&prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_tb_style(s: &str) -> Option<TbStyle> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "short" => Some(TbStyle::Short),
+        "long" => Some(TbStyle::Long),
+        "line" => Some(TbStyle::Line),
+        "no" => Some(TbStyle::No),
+        _ => None,
+    }
+}
+
+fn parse_capture_mode(s: &str) -> Option<CaptureMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "sys" => Some(CaptureMode::Sys),
+        "no" => Some(CaptureMode::No),
+        _ => None,
+    }
+}
+
+fn parse_color_when(s: &str) -> Option<ColorWhen> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(ColorWhen::Auto),
+        "yes" => Some(ColorWhen::Yes),
+        "no" => Some(ColorWhen::No),
+        _ => None,
+    }
+}
+
+/// Apply recognized pytest `addopts` flags when the user didn't explicitly set them on the CLI.
+/// Returns any unrecognized custom option tokens from `addopts` (for `pytest_addoption`).
+pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
+    let cli_had_verbosity = cli.verbose > 0 || cli.quiet > 0;
+    let cli_had_maxfail = cli.exitfirst || cli.maxfail.is_some();
+    let cli_had_capture = cli.no_capture || cli.capture.is_some();
+    let cli_had_tb = cli_has_flag(&cli.raw_args, "--tb") || cli.tb != TbStyle::Short;
+    let cli_had_color = cli_has_flag(&cli.raw_args, "--color") || cli.color != ColorWhen::Auto;
+    let cli_had_reruns = cli_has_flag(&cli.raw_args, "--reruns") || cli.reruns != 0;
+    let cli_had_fallback = cli.fallback.is_some() || cli.no_fallback;
+
+    let mut custom_tokens = Vec::new();
+    let mut i = 0;
+    while i < addopts.len() {
+        let tok = addopts[i].as_str();
+        match tok {
+            "-q" | "--quiet" => {
+                if !cli_had_verbosity {
+                    cli.quiet = cli.quiet.saturating_add(1);
+                }
+            }
+            "-v" | "--verbose" => {
+                if !cli_had_verbosity {
+                    cli.verbose = cli.verbose.saturating_add(1);
+                }
+            }
+            "-x" | "--exitfirst" => {
+                if !cli_had_maxfail {
+                    cli.exitfirst = true;
+                }
+            }
+            "-s" => {
+                if !cli_had_capture {
+                    cli.no_capture = true;
+                }
+            }
+            "--capture" if i + 1 < addopts.len() => {
+                if !cli_had_capture {
+                    if let Some(mode) = parse_capture_mode(&addopts[i + 1]) {
+                        cli.capture = Some(mode);
+                        cli.no_capture = matches!(mode, CaptureMode::No);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--capture=") => {
+                if !cli_had_capture {
+                    if let Some(mode) = parse_capture_mode(&tok["--capture=".len()..]) {
+                        cli.capture = Some(mode);
+                        cli.no_capture = matches!(mode, CaptureMode::No);
+                    }
+                }
+            }
+            "--tb" if i + 1 < addopts.len() => {
+                if !cli_had_tb {
+                    if let Some(tb) = parse_tb_style(&addopts[i + 1]) {
+                        cli.tb = tb;
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--tb=") => {
+                if !cli_had_tb {
+                    if let Some(tb) = parse_tb_style(&tok["--tb=".len()..]) {
+                        cli.tb = tb;
+                    }
+                }
+            }
+            "--color" if i + 1 < addopts.len() => {
+                if !cli_had_color {
+                    if let Some(c) = parse_color_when(&addopts[i + 1]) {
+                        cli.color = c;
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--color=") => {
+                if !cli_had_color {
+                    if let Some(c) = parse_color_when(&tok["--color=".len()..]) {
+                        cli.color = c;
+                    }
+                }
+            }
+            "--durations" if i + 1 < addopts.len() => {
+                if cli.durations.is_none() {
+                    if let Ok(n) = addopts[i + 1].parse::<usize>() {
+                        cli.durations = Some(n);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--durations=") => {
+                if cli.durations.is_none() {
+                    if let Ok(n) = tok["--durations=".len()..].parse::<usize>() {
+                        cli.durations = Some(n);
+                    }
+                }
+            }
+            "--reruns" if i + 1 < addopts.len() => {
+                if !cli_had_reruns {
+                    if let Ok(n) = addopts[i + 1].parse::<usize>() {
+                        cli.reruns = n;
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--reruns=") => {
+                if !cli_had_reruns {
+                    if let Ok(n) = tok["--reruns=".len()..].parse::<usize>() {
+                        cli.reruns = n;
+                    }
+                }
+            }
+            "--junitxml" if i + 1 < addopts.len() => {
+                if cli.junitxml.is_none() {
+                    cli.junitxml = Some(PathBuf::from(&addopts[i + 1]));
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--junitxml=") => {
+                if cli.junitxml.is_none() {
+                    cli.junitxml = Some(PathBuf::from(&tok["--junitxml=".len()..]));
+                }
+            }
+            "--lf" | "--last-failed" => cli.last_failed = true,
+            "--ff" | "--failed-first" => cli.failed_first = true,
+            "--collect-only" | "--co" => cli.collect_only = true,
+            "--static-collect" => cli.static_collect = true,
+            "--no-cache" => cli.no_cache = true,
+            "--no-rewrite" => cli.no_rewrite = true,
+            "--cov-branch" => cli.cov_branch = true,
+            "--no-cov" => cli.no_cov = true,
+            "--randomly" => cli.randomly = true,
+            "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
+            "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
+            "--pdb" => cli.pdb = true,
+            "--trace" => cli.trace = true,
+            "--disable-warnings" | "--disable-pytest-warnings" => cli.disable_warnings = true,
+            "--no-fallback" => {
+                if !cli_had_fallback {
+                    cli.no_fallback = true;
+                }
+            }
+            "--fallback" if i + 1 < addopts.len() => {
+                if !cli_had_fallback {
+                    if let Some(m) = FallbackMode::parse_str(&addopts[i + 1]) {
+                        cli.fallback = Some(m);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--fallback=") => {
+                if !cli_had_fallback {
+                    if let Some(m) = FallbackMode::parse_str(&tok["--fallback=".len()..]) {
+                        cli.fallback = Some(m);
+                    }
+                }
+            }
+            "-p" if i + 1 < addopts.len() => {
+                cli.plugins.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-p") && tok.len() > 2 => {
+                cli.plugins.push(tok[2..].to_string());
+            }
+            "--pdbcls" if i + 1 < addopts.len() => {
+                if cli.pdbcls.is_none() {
+                    cli.pdbcls = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--pdbcls=") => {
+                if cli.pdbcls.is_none() {
+                    cli.pdbcls = Some(tok["--pdbcls=".len()..].to_string());
+                }
+            }
+            "-r" if i + 1 < addopts.len() => {
+                if cli.report_chars.is_none() {
+                    cli.report_chars = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("-r") && tok.len() > 2 => {
+                if cli.report_chars.is_none() {
+                    cli.report_chars = Some(tok[2..].to_string());
+                }
+            }
+            "-W" | "--pythonwarnings" if i + 1 < addopts.len() => {
+                cli.pythonwarnings.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-W") && tok.len() > 2 => {
+                cli.pythonwarnings.push(tok[2..].to_string());
+            }
+            _ if tok.starts_with("--pythonwarnings=") => {
+                cli.pythonwarnings
+                    .push(tok["--pythonwarnings=".len()..].to_string());
+            }
+            "--import-mode" if i + 1 < addopts.len() => {
+                if cli.import_mode.is_none() {
+                    if let Some(m) = ImportMode::parse_str(&addopts[i + 1]) {
+                        cli.import_mode = Some(m);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--import-mode=") => {
+                if cli.import_mode.is_none() {
+                    if let Some(m) = ImportMode::parse_str(&tok["--import-mode=".len()..]) {
+                        cli.import_mode = Some(m);
+                    }
+                }
+            }
+            "--show-capture" if i + 1 < addopts.len() => {
+                if cli.show_capture.is_none() {
+                    if let Some(sc) = ShowCapture::parse_str(&addopts[i + 1]) {
+                        cli.show_capture = Some(sc);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--show-capture=") => {
+                if cli.show_capture.is_none() {
+                    if let Some(sc) = ShowCapture::parse_str(&tok["--show-capture=".len()..]) {
+                        cli.show_capture = Some(sc);
+                    }
+                }
+            }
+            "--log-cli-level" if i + 1 < addopts.len() => {
+                if cli.log_cli_level.is_none() {
+                    cli.log_cli_level = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--log-cli-level=") => {
+                if cli.log_cli_level.is_none() {
+                    cli.log_cli_level = Some(tok["--log-cli-level=".len()..].to_string());
+                }
+            }
+            "--log-cli-format" if i + 1 < addopts.len() => {
+                if cli.log_cli_format.is_none() {
+                    cli.log_cli_format = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--log-cli-format=") => {
+                if cli.log_cli_format.is_none() {
+                    cli.log_cli_format = Some(tok["--log-cli-format=".len()..].to_string());
+                }
+            }
+            "--log-cli-date-format" if i + 1 < addopts.len() => {
+                if cli.log_cli_date_format.is_none() {
+                    cli.log_cli_date_format = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--log-cli-date-format=") => {
+                if cli.log_cli_date_format.is_none() {
+                    cli.log_cli_date_format =
+                        Some(tok["--log-cli-date-format=".len()..].to_string());
+                }
+            }
+            "--log-level" if i + 1 < addopts.len() => {
+                if cli.log_level.is_none() {
+                    cli.log_level = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--log-level=") => {
+                if cli.log_level.is_none() {
+                    cli.log_level = Some(tok["--log-level=".len()..].to_string());
+                }
+            }
+            "--log-format" if i + 1 < addopts.len() => {
+                if cli.log_format.is_none() {
+                    cli.log_format = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--log-format=") => {
+                if cli.log_format.is_none() {
+                    cli.log_format = Some(tok["--log-format=".len()..].to_string());
+                }
+            }
+            "--log-date-format" if i + 1 < addopts.len() => {
+                if cli.log_date_format.is_none() {
+                    cli.log_date_format = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--log-date-format=") => {
+                if cli.log_date_format.is_none() {
+                    cli.log_date_format = Some(tok["--log-date-format=".len()..].to_string());
+                }
+            }
+            "-m" if i + 1 < addopts.len() => {
+                if cli.mark.is_none() {
+                    cli.mark = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("-m") && tok.len() > 2 => {
+                if cli.mark.is_none() {
+                    cli.mark = Some(tok[2..].to_string());
+                }
+            }
+            "-k" if i + 1 < addopts.len() => {
+                if cli.keyword.is_none() {
+                    cli.keyword = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("-k") && tok.len() > 2 => {
+                if cli.keyword.is_none() {
+                    cli.keyword = Some(tok[2..].to_string());
+                }
+            }
+            "--timeout" if i + 1 < addopts.len() => {
+                if cli.timeout.is_none() {
+                    if let Ok(v) = addopts[i + 1].parse::<f64>() {
+                        cli.timeout = Some(v);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--timeout=") => {
+                if cli.timeout.is_none() {
+                    if let Ok(v) = tok["--timeout=".len()..].parse::<f64>() {
+                        cli.timeout = Some(v);
+                    }
+                }
+            }
+            "--cov" => {
+                if i + 1 < addopts.len() && !addopts[i + 1].starts_with('-') {
+                    cli.cov.push(addopts[i + 1].clone());
+                    i += 1;
+                } else {
+                    cli.cov.push(".".to_string());
+                }
+            }
+            _ if tok.starts_with("--cov=") => {
+                cli.cov.push(tok["--cov=".len()..].to_string());
+            }
+            "--cov-report" if i + 1 < addopts.len() => {
+                cli.cov_report.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-report=") => {
+                cli.cov_report
+                    .push(tok["--cov-report=".len()..].to_string());
+            }
+            "--cov-fail-under" if i + 1 < addopts.len() => {
+                if cli.cov_fail_under.is_none() {
+                    if let Ok(v) = addopts[i + 1].parse::<f64>() {
+                        cli.cov_fail_under = Some(v);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-fail-under=") => {
+                if cli.cov_fail_under.is_none() {
+                    if let Ok(v) = tok["--cov-fail-under=".len()..].parse::<f64>() {
+                        cli.cov_fail_under = Some(v);
+                    }
+                }
+            }
+            "--cov-config" if i + 1 < addopts.len() => {
+                if cli.cov_config.is_none() {
+                    cli.cov_config = Some(PathBuf::from(&addopts[i + 1]));
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-config=") => {
+                if cli.cov_config.is_none() {
+                    cli.cov_config = Some(PathBuf::from(&tok["--cov-config=".len()..]));
+                }
+            }
+            "--randomly-seed" if i + 1 < addopts.len() => {
+                if cli.randomly_seed.is_none() {
+                    cli.randomly_seed = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--randomly-seed=") => {
+                if cli.randomly_seed.is_none() {
+                    cli.randomly_seed = Some(tok["--randomly-seed=".len()..].to_string());
+                }
+            }
+            "--maxfail" if i + 1 < addopts.len() => {
+                if !cli_had_maxfail && cli.maxfail.is_none() {
+                    if let Ok(n) = addopts[i + 1].parse::<usize>() {
+                        cli.maxfail = Some(n);
+                    }
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--maxfail=") => {
+                if !cli_had_maxfail && cli.maxfail.is_none() {
+                    if let Ok(n) = tok["--maxfail=".len()..].parse::<usize>() {
+                        cli.maxfail = Some(n);
+                    }
+                }
+            }
+            "-n" | "--numprocesses" if i + 1 < addopts.len() => {
+                if cli.numprocesses.is_none() {
+                    cli.numprocesses = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("-n") && tok.len() > 2 => {
+                if cli.numprocesses.is_none() {
+                    cli.numprocesses = Some(tok[2..].to_string());
+                }
+            }
+            _ if tok.starts_with("--numprocesses=") => {
+                if cli.numprocesses.is_none() {
+                    cli.numprocesses = Some(tok["--numprocesses=".len()..].to_string());
+                }
+            }
+            _ if tok.starts_with('-')
+                && !tok.starts_with("--")
+                && tok.len() > 2
+                && tok[1..].chars().all(|c| matches!(c, 'v' | 'q' | 'x' | 's')) =>
+            {
+                for ch in tok[1..].chars() {
+                    match ch {
+                        'v' if !cli_had_verbosity => cli.verbose = cli.verbose.saturating_add(1),
+                        'q' if !cli_had_verbosity => cli.quiet = cli.quiet.saturating_add(1),
+                        'x' if !cli_had_maxfail => cli.exitfirst = true,
+                        's' if !cli_had_capture => cli.no_capture = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                // Preserve unknown tokens from `addopts` for `pytest_addoption`
+                if tok.starts_with('-') || !custom_tokens.is_empty() {
+                    custom_tokens.push(tok.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    custom_tokens
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_cli(args: &[&str]) -> Cli {
+        let argv: Vec<String> = std::iter::once("kyto")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        Cli::parse_from_with_extra_args(&argv).unwrap()
+    }
+
+    fn to_strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn apply_addopts_handles_durations_and_cli_precedence() {
+        // `--durations=5` form (including alongside unknown/strict flags like langchain-core)
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--snapshot-warn-unused",
+                "--strict-markers",
+                "--strict-config",
+                "--durations=5",
+            ]),
+        );
+        assert_eq!(cli.durations, Some(5));
+        assert_eq!(
+            custom,
+            vec!["--snapshot-warn-unused", "--strict-markers", "--strict-config"]
+        );
+
+        // Space-separated `--durations 10` form
+        let mut cli_space = parse_cli(&[]);
+        let custom_space = apply_addopts(&mut cli_space, &to_strings(&["--durations", "10"]));
+        assert_eq!(cli_space.durations, Some(10));
+        assert!(custom_space.is_empty());
+
+        // `--durations=0` (show all durations)
+        let mut cli_zero = parse_cli(&[]);
+        let custom_zero = apply_addopts(&mut cli_zero, &to_strings(&["--durations=0"]));
+        assert_eq!(cli_zero.durations, Some(0));
+        assert!(custom_zero.is_empty());
+
+        // CLI `--durations` takes precedence over both `--durations=N` and `--durations N` in addopts
+        // without leaking the addopts flag into `custom_tokens`
+        let mut cli_override = parse_cli(&["--durations=3"]);
+        let custom_override = apply_addopts(
+            &mut cli_override,
+            &to_strings(&["--durations=5", "--durations", "10"]),
+        );
+        assert_eq!(cli_override.durations, Some(3));
+        assert!(custom_override.is_empty());
+    }
+
+    #[test]
+    fn apply_addopts_supports_cli_parity_flags_and_preserves_cli_precedence() {
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "-vvx",
+                "--tb",
+                "line",
+                "--maxfail",
+                "4",
+                "--capture",
+                "no",
+                "--color=yes",
+                "--junitxml",
+                "out/junit.xml",
+                "--reruns=2",
+                "--lf",
+                "--ff",
+                "--numprocesses=4",
+                "--cov-config=.coveragerc.ci",
+                "--log-cli-format=%(message)s",
+                "--log-cli-date-format=%H:%M:%S",
+                "--log-format=%(levelname)s",
+                "--log-date-format=%Y-%m-%d",
+                "--no-cache",
+                "--no-rewrite",
+                "--co",
+                "--static-collect",
+            ]),
+        );
+        assert!(custom.is_empty());
+        assert_eq!(cli.verbose, 2);
+        assert!(cli.exitfirst);
+        assert_eq!(cli.maxfail, Some(4));
+        assert_eq!(cli.tb, TbStyle::Line);
+        assert!(!cli.effective_capture());
+        assert_eq!(cli.capture, Some(CaptureMode::No));
+        assert_eq!(cli.color, ColorWhen::Yes);
+        assert_eq!(cli.junitxml, Some(PathBuf::from("out/junit.xml")));
+        assert_eq!(cli.reruns, 2);
+        assert!(cli.last_failed);
+        assert!(cli.failed_first);
+        assert_eq!(cli.numprocesses.as_deref(), Some("4"));
+        assert_eq!(cli.cov_config, Some(PathBuf::from(".coveragerc.ci")));
+        assert_eq!(cli.log_cli_format.as_deref(), Some("%(message)s"));
+        assert_eq!(cli.log_cli_date_format.as_deref(), Some("%H:%M:%S"));
+        assert_eq!(cli.log_format.as_deref(), Some("%(levelname)s"));
+        assert_eq!(cli.log_date_format.as_deref(), Some("%Y-%m-%d"));
+        assert!(cli.no_cache);
+        assert!(cli.no_rewrite);
+        assert!(cli.collect_only);
+        assert!(cli.static_collect);
+
+        // Explicit CLI flags (even when matching defaults) override addopts and never leak
+        let mut cli_explicit = parse_cli(&[
+            "-q",
+            "--tb=short",
+            "--color=auto",
+            "--reruns=0",
+            "--capture=sys",
+            "--maxfail=2",
+            "-m",
+            "unit",
+            "--fallback=always",
+        ]);
+        let custom_explicit = apply_addopts(
+            &mut cli_explicit,
+            &to_strings(&[
+                "-v",
+                "--tb",
+                "long",
+                "--color",
+                "no",
+                "--reruns",
+                "5",
+                "-s",
+                "--capture=no",
+                "-x",
+                "--maxfail=9",
+                "-m",
+                "integration",
+                "--no-fallback",
+            ]),
+        );
+        assert!(custom_explicit.is_empty());
+        assert_eq!(cli_explicit.quiet, 1);
+        assert_eq!(cli_explicit.verbose, 0);
+        assert_eq!(cli_explicit.tb, TbStyle::Short);
+        assert_eq!(cli_explicit.color, ColorWhen::Auto);
+        assert_eq!(cli_explicit.reruns, 0);
+        assert!(cli_explicit.effective_capture());
+        assert!(!cli_explicit.exitfirst);
+        assert_eq!(cli_explicit.maxfail, Some(2));
+        assert_eq!(cli_explicit.mark.as_deref(), Some("unit"));
+        assert_eq!(cli_explicit.fallback, Some(FallbackMode::Always));
+        assert!(!cli_explicit.no_fallback);
+    }
+}
