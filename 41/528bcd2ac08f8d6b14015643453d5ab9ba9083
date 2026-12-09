@@ -1,0 +1,43 @@
+src/cli.rs
+  s_7725eb06d04ef0::t_9d795e30699ab0 1-214
+src/config.rs
+  s_7725eb06d04ef0::t_ce13f1c274fd5a 1-482
+src/protocol.rs
+  s_74284c7c17ff4c::t_066e9761aa7e6c 1-119
+src/python/worker.py
+  s_74284c7c17ff4c::t_97fbe89ba295b7 1-2769
+src/rewrite.rs
+  s_6aa2a6c89c605c::t_35a8a292575af2 1-375
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "41528bcd2ac08f8d6b14015643453d5ab9ba9083",
+  "prompts": {},
+  "sessions": {
+    "s_6aa2a6c89c605c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8c441adc-d226-472e-8d62-cfdfeee9f0dc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_74284c7c17ff4c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77599b30-536b-4303-a272-a37b7ee1a8dd",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7725eb06d04ef0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c6d8d92c-8c5e-4fa1-b960-cc96516a101d",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
