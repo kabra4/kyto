@@ -1,0 +1,37 @@
+src/cli.rs
+  s_28507e7a095a80::t_9776fd89fbba12 698-715
+  s_7082640526e0fb::t_d7b9cefd9c64c7 115-116,352-355,422-431,697
+src/doctor.rs
+  s_28507e7a095a80::t_d4d365876ef0bc 1-250
+  s_28507e7a095a80::t_76f7cda327c85c 251-277
+README.md
+  s_28507e7a095a80::t_2429842caf2436 117,226
+src/lib.rs
+  s_28507e7a095a80::t_450ecf7194a281 6,675-678,695,711-724,727,731,739,741,858,869,878,882-889,1431-1450
+tests/integration.rs
+  s_28507e7a095a80::t_5159a1984cd6e5 3549-3633
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9113dab35ee0cd9db56f4e7ba82053c4efd89fef",
+  "prompts": {},
+  "sessions": {
+    "s_28507e7a095a80": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "69fad355-fa9f-486a-ac15-e5c5b946d2ba",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7082640526e0fb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dc0355c0-4318-40de-8bda-3dcbb972fd63",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
