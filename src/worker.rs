@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -10,14 +11,31 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::{CacheStore, hash_bytes};
-use crate::config::AmerimConfig;
+use crate::config::{AmerimConfig, EnvRule};
 use crate::discover::SelectedModule;
 use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
-use crate::protocol::{ConftestPayload, HostCommand, TestOutcome, TestResultRecord, WorkerEvent};
+use crate::protocol::{
+    ConftestPayload, HostCommand, ModulePayload, TestOutcome, TestResultRecord, WorkerEvent,
+};
 use crate::rewrite::rewrite_assertions;
 
 const WORKER_SCRIPT: &str = include_str!("python/worker.py");
 const INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(75);
+static SHARD_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone)]
+pub struct WorkerInitError {
+    pub message: String,
+    pub usage_error: bool,
+}
+
+impl fmt::Display for WorkerInitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for WorkerInitError {}
 
 #[derive(Debug, Clone)]
 pub struct WorkerRuntimeConfig {
@@ -37,6 +55,20 @@ pub struct WorkerRuntimeConfig {
     pub reruns: usize,
     pub maxfail: Option<usize>,
     pub ipc_kind: IpcTransportKind,
+    pub conftests: Vec<PathBuf>,
+    pub extra_args: Vec<String>,
+    pub raw_args: Vec<String>,
+    pub ini_values: HashMap<String, serde_json::Value>,
+    pub config_file: Option<String>,
+    pub env_vars: Vec<EnvRule>,
+    pub randomly_seed: Option<u64>,
+    pub randomly_reorganize: bool,
+    pub randomly_reset_seed: bool,
+    pub cov_enabled: bool,
+    pub cov_source_roots: Vec<String>,
+    pub cov_omit: Vec<String>,
+    pub cov_shard_dir: Option<PathBuf>,
+    pub use_session_mode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +87,21 @@ pub struct DynamicCollectionResult {
     pub nodeids: Vec<String>,
     pub deselected: usize,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionCollectionResult {
+    pub nodeids: Vec<String>,
+    pub deselected: usize,
+    pub errors: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedCustomOptions {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub consumed_args: Vec<String>,
+    pub remaining_targets: Vec<String>,
 }
 
 /// Resolve the Python interpreter to use for test worker processes (macOS, Linux, Windows).
@@ -167,33 +214,57 @@ fn ensure_worker_script() -> Result<PathBuf> {
         fs::write(&tmp, WORKER_SCRIPT)
             .with_context(|| format!("failed to write embedded worker to {}", tmp.display()))?;
         if fs::rename(&tmp, &path).is_err() {
-            // On Windows, rename fails if another process just created `path`.
             let _ = fs::remove_file(&tmp);
         }
     }
     Ok(path)
 }
 
-#[derive(Debug, Clone)]
-struct PreparedModuleJob {
-    rel_path: String,
-    abs_path: String,
-    rewritten_source: Option<String>,
-    conftests: Vec<ConftestPayload>,
-    allowed_base_nodeids: Vec<String>,
-    node_selectors: Vec<String>,
+fn prepare_conftest_payloads(
+    conftests: &[PathBuf],
+    rewrite_enabled: bool,
+    cache: &CacheStore,
+) -> Vec<ConftestPayload> {
+    if !rewrite_enabled {
+        return conftests
+            .iter()
+            .map(|p| ConftestPayload {
+                abs_path: p.to_string_lossy().to_string(),
+                rewritten_source: None,
+            })
+            .collect();
+    }
+    conftests
+        .par_iter()
+        .map(|path| {
+            let rw = fs::read(path).ok().map(|bytes| {
+                let hash = hash_bytes(&bytes);
+                if let Some(cached) = cache.get_rewritten(&hash) {
+                    return cached;
+                }
+                let src = String::from_utf8_lossy(&bytes);
+                let out = rewrite_assertions(&src);
+                cache.put_rewritten(&hash, &out);
+                out
+            });
+            ConftestPayload {
+                abs_path: path.to_string_lossy().to_string(),
+                rewritten_source: rw,
+            }
+        })
+        .collect()
 }
 
 /// Prepare rewritten Python sources for all selected modules and ancestor conftests in parallel.
-fn prepare_module_jobs(
+fn prepare_module_payloads(
     modules: &[SelectedModule],
     rewrite_enabled: bool,
     cache: &CacheStore,
-) -> Vec<PreparedModuleJob> {
+) -> Vec<ModulePayload> {
     if !rewrite_enabled {
         return modules
             .iter()
-            .map(|m| PreparedModuleJob {
+            .map(|m| ModulePayload {
                 rel_path: m.rel_path.clone(),
                 abs_path: m.abs_path.to_string_lossy().to_string(),
                 rewritten_source: None,
@@ -238,7 +309,7 @@ fn prepare_module_jobs(
 
     modules
         .iter()
-        .map(|m| PreparedModuleJob {
+        .map(|m| ModulePayload {
             rel_path: m.rel_path.clone(),
             abs_path: m.abs_path.to_string_lossy().to_string(),
             rewritten_source: rewritten_map.get(&m.abs_path).cloned().flatten(),
@@ -254,6 +325,18 @@ fn prepare_module_jobs(
             node_selectors: m.node_selectors.clone(),
         })
         .collect()
+}
+
+fn next_shard_path(shard_dir: Option<&Path>, worker_id: &str) -> Option<String> {
+    let dir = shard_dir?;
+    let seq = SHARD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(
+        "shard_{}_{}_{}.json",
+        worker_id,
+        std::process::id(),
+        seq
+    ));
+    Some(path.to_string_lossy().to_string())
 }
 
 enum ReadEventResult {
@@ -273,33 +356,33 @@ struct WorkerProcess {
 }
 
 impl WorkerProcess {
-    fn spawn(
-        cfg: &WorkerRuntimeConfig,
+    fn spawn_raw(
+        python_exe: &Path,
+        rootdir: &Path,
+        capture: bool,
+        ipc_kind: IpcTransportKind,
         worker_script: &Path,
         interrupted: &AtomicBool,
     ) -> Result<Self> {
-        let (mut listener, auth_token) = IpcListener::bind(cfg.ipc_kind)?;
+        let (mut listener, auth_token) = IpcListener::bind(ipc_kind)?;
         let endpoint = listener.endpoint().to_string();
 
-        let mut cmd = Command::new(&cfg.python_exe);
+        let mut cmd = Command::new(python_exe);
         cmd.arg("-u")
             .arg(worker_script)
             .arg(&endpoint)
             .env("AMERIM_IPC_TOKEN", &auth_token)
-            .current_dir(&cfg.rootdir)
+            .current_dir(rootdir)
             .stdin(Stdio::null());
 
-        if cfg.capture {
+        if capture {
             cmd.stdout(Stdio::null()).stderr(Stdio::piped());
         } else {
             cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
         }
 
         let mut child = cmd.spawn().with_context(|| {
-            format!(
-                "failed to spawn Python worker using {}",
-                cfg.python_exe.display()
-            )
+            format!("failed to spawn Python worker using {}", python_exe.display())
         })?;
 
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -378,6 +461,31 @@ impl WorkerProcess {
             }
         }
 
+        Ok(worker)
+    }
+
+    fn spawn(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        worker_id: &str,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
+        let mut worker = Self::spawn_raw(
+            &cfg.python_exe,
+            &cfg.rootdir,
+            cfg.capture,
+            cfg.ipc_kind,
+            worker_script,
+            interrupted,
+        )?;
+
+        let cov_shard_path = if cfg.cov_enabled {
+            next_shard_path(cfg.cov_shard_dir.as_deref(), worker_id)
+        } else {
+            None
+        };
+
         worker.send_cmd(&HostCommand::Init {
             rootdir: cfg.rootdir.to_string_lossy().to_string(),
             pythonpath: cfg.pythonpath.clone(),
@@ -388,9 +496,43 @@ impl WorkerProcess {
             m_expr: cfg.m_expr.clone(),
             lastfailed_only: cfg.lastfailed_only.clone(),
             failed_first: cfg.failed_first.clone(),
+            conftests: initial_conftests.to_vec(),
+            extra_args: cfg.extra_args.clone(),
+            raw_args: cfg.raw_args.clone(),
+            ini_values: cfg.ini_values.clone(),
+            config_file: cfg.config_file.clone(),
+            env_vars: cfg.env_vars.clone(),
+            randomly_seed: cfg.randomly_seed,
+            randomly_reorganize: cfg.randomly_reorganize,
+            randomly_reset_seed: cfg.randomly_reset_seed,
+            cov_enabled: cfg.cov_enabled,
+            cov_source_roots: cfg.cov_source_roots.clone(),
+            cov_omit: cfg.cov_omit.clone(),
+            cov_shard_path,
+            worker_id: worker_id.to_string(),
         })?;
 
-        Ok(worker)
+        match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
+            ReadEventResult::Event(WorkerEvent::InitOk) => Ok(worker),
+            ReadEventResult::Event(WorkerEvent::InitError {
+                message,
+                usage_error,
+            }) => {
+                worker.kill_and_wait();
+                Err(anyhow::Error::new(WorkerInitError {
+                    message,
+                    usage_error,
+                }))
+            }
+            ReadEventResult::Interrupted => {
+                worker.kill_and_wait();
+                bail!("interrupted during worker init");
+            }
+            _ => {
+                worker.kill_and_wait();
+                bail!("Python worker exited unexpectedly during init");
+            }
+        }
     }
 
     fn send_cmd(&mut self, cmd: &HostCommand) -> Result<()> {
@@ -445,7 +587,6 @@ impl WorkerProcess {
                         )?;
                         return Ok(ReadEventResult::Event(ev));
                     }
-                    // Partial line received right at timeout boundary; continue reading rest.
                 }
                 Err(e)
                     if e.kind() == std::io::ErrorKind::WouldBlock
@@ -477,13 +618,20 @@ impl WorkerProcess {
         }
     }
 
-    fn shutdown_gracefully(&mut self, interrupted: &AtomicBool) -> Vec<TestResultRecord> {
+    fn shutdown_gracefully(
+        &mut self,
+        exitstatus: i32,
+        interrupted: &AtomicBool,
+    ) -> Vec<TestResultRecord> {
         if interrupted.load(Ordering::SeqCst) {
             self.kill_and_wait();
             return Vec::new();
         }
         let mut teardown_errors = Vec::new();
-        if self.send_cmd(&HostCommand::TeardownSession).is_ok() {
+        if self
+            .send_cmd(&HostCommand::TeardownSession { exitstatus })
+            .is_ok()
+        {
             if let Ok(ReadEventResult::Event(WorkerEvent::SessionDone { errors })) =
                 self.read_event(Some(Duration::from_secs(15)), interrupted)
             {
@@ -513,6 +661,70 @@ impl Drop for WorkerProcess {
     }
 }
 
+/// Parse & disambiguate unknown CLI options against `conftest.py`'s `pytest_addoption(parser)`.
+pub fn parse_custom_options(
+    python_exe: &Path,
+    config: &AmerimConfig,
+    conftest_paths: &[PathBuf],
+    tokens: &[String],
+    interrupted: &AtomicBool,
+) -> Result<ParsedCustomOptions> {
+    let worker_script = ensure_worker_script()?;
+    let mut worker = WorkerProcess::spawn_raw(
+        python_exe,
+        &config.rootdir,
+        true,
+        IpcTransportKind::default_for_platform(),
+        &worker_script,
+        interrupted,
+    )?;
+
+    let conftests: Vec<ConftestPayload> = conftest_paths
+        .iter()
+        .map(|p| ConftestPayload {
+            abs_path: p.to_string_lossy().to_string(),
+            rewritten_source: None,
+        })
+        .collect();
+
+    worker.send_cmd(&HostCommand::ParseOptions {
+        rootdir: config.rootdir.to_string_lossy().to_string(),
+        pythonpath: config.pythonpath.clone(),
+        conftests,
+        tokens: tokens.to_vec(),
+        ini_values: config.ini_values.clone(),
+        config_file: config
+            .config_source
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+        env_vars: config.env.clone(),
+    })?;
+
+    let result = match worker.read_event(Some(Duration::from_secs(20)), interrupted)? {
+        ReadEventResult::Event(WorkerEvent::OptionsParsed {
+            ok,
+            error,
+            consumed_args,
+            remaining_targets,
+        }) => ParsedCustomOptions {
+            ok,
+            error,
+            consumed_args,
+            remaining_targets,
+        },
+        _ => ParsedCustomOptions {
+            ok: false,
+            error: Some("worker exited unexpectedly while parsing custom options".into()),
+            consumed_args: Vec::new(),
+            remaining_targets: Vec::new(),
+        },
+    };
+
+    let _ = worker.send_cmd(&HostCommand::Shutdown);
+    let _ = worker.child.wait();
+    Ok(result)
+}
+
 /// Run dynamic runtime collection for modules that have non-literal `@parametrize` or hooks.
 pub fn collect_dynamic_modules(
     cfg: &WorkerRuntimeConfig,
@@ -524,8 +736,9 @@ pub fn collect_dynamic_modules(
         return Ok(HashMap::new());
     }
     let worker_script = ensure_worker_script()?;
-    let jobs = prepare_module_jobs(modules, false, cache);
-    let mut worker = WorkerProcess::spawn(cfg, &worker_script, interrupted)?;
+    let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
+    let jobs = prepare_module_payloads(modules, false, cache);
+    let mut worker = WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", interrupted)?;
     let mut out = HashMap::new();
 
     for job in jobs {
@@ -577,8 +790,89 @@ pub fn collect_dynamic_modules(
         }
     }
 
-    let _ = worker.shutdown_gracefully(interrupted);
+    let _ = worker.shutdown_gracefully(0, interrupted);
     Ok(out)
+}
+
+/// Collect all modules in a single session so `pytest_collection_modifyitems` and `--randomly`
+/// operate globally across all test modules during `--collect-only`.
+pub fn collect_session_modules(
+    cfg: &WorkerRuntimeConfig,
+    modules: &[SelectedModule],
+    cache: &CacheStore,
+    interrupted: &Arc<AtomicBool>,
+) -> Result<SessionCollectionResult> {
+    if modules.is_empty() {
+        return Ok(SessionCollectionResult {
+            nodeids: Vec::new(),
+            deselected: 0,
+            errors: Vec::new(),
+        });
+    }
+    let worker_script = ensure_worker_script()?;
+    let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
+    let payloads = prepare_module_payloads(modules, false, cache);
+    let mut worker =
+        WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", interrupted)?;
+
+    worker.send_cmd(&HostCommand::CollectSession { modules: payloads })?;
+
+    let res = match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {
+        ReadEventResult::Event(WorkerEvent::SessionCollected {
+            nodeids,
+            deselected,
+            errors,
+        }) => SessionCollectionResult {
+            nodeids,
+            deselected,
+            errors,
+        },
+        ReadEventResult::Interrupted => {
+            worker.kill_and_wait();
+            return Ok(SessionCollectionResult {
+                nodeids: Vec::new(),
+                deselected: 0,
+                errors: Vec::new(),
+            });
+        }
+        _ => SessionCollectionResult {
+            nodeids: Vec::new(),
+            deselected: 0,
+            errors: vec![(
+                "session".into(),
+                "worker exited unexpectedly during session collection".into(),
+            )],
+        },
+    };
+
+    let exit_code = if !res.errors.is_empty() {
+        2
+    } else if res.nodeids.is_empty() {
+        5
+    } else {
+        0
+    };
+    let _ = worker.shutdown_gracefully(exit_code, interrupted);
+    Ok(res)
+}
+
+/// Deterministic Fisher-Yates shuffle (SplitMix64) for shuffling module queues under `-n` + `--randomly`.
+fn deterministic_shuffle<T>(items: &mut [T], seed: u64) {
+    if items.len() <= 1 {
+        return;
+    }
+    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next_u64 = || -> u64 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    for i in (1..items.len()).rev() {
+        let j = (next_u64() as usize) % (i + 1);
+        items.swap(i, j);
+    }
 }
 
 /// Execute all selected modules across a pool of warm Python worker processes,
@@ -612,6 +906,9 @@ where
                 stderr: String::new(),
                 reruns: 0,
                 reason: None,
+                is_subtest: false,
+                subtest_context: None,
+                subtest_passed_count: 0,
             };
             on_result(&rec);
             initial_results.push(rec);
@@ -631,8 +928,29 @@ where
         });
     }
 
-    let jobs = prepare_module_jobs(&runnable, cfg.rewrite, cache);
+    let initial_conftests = prepare_conftest_payloads(&cfg.conftests, cfg.rewrite, cache);
+    let mut jobs = prepare_module_payloads(&runnable, cfg.rewrite, cache);
     let num_workers = cfg.workers.min(jobs.len()).max(1);
+
+    // Whole-session sequential execution when single worker + session/collection hooks or --randomly
+    if num_workers == 1 && cfg.use_session_mode {
+        return run_single_session(
+            cfg,
+            &worker_script,
+            &initial_conftests,
+            jobs,
+            initial_results,
+            interrupted,
+            on_result,
+        );
+    }
+
+    // In parallel mode with `--randomly`, deterministically shuffle module dispatch order too.
+    if let Some(seed) = cfg.randomly_seed {
+        if cfg.randomly_reorganize {
+            deterministic_shuffle(&mut jobs, seed);
+        }
+    }
 
     let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
     let results_acc = Arc::new(Mutex::new(initial_results));
@@ -642,9 +960,10 @@ where
     let runtime_info: Arc<Mutex<Option<(String, Option<String>)>>> = Arc::new(Mutex::new(None));
     let on_result_ref = &on_result;
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let initial_conftests_ref = &initial_conftests;
 
     std::thread::scope(|scope| {
-        for _ in 0..num_workers {
+        for widx in 0..num_workers {
             let queue = Arc::clone(&queue);
             let results_acc = Arc::clone(&results_acc);
             let deselected_acc = Arc::clone(&deselected_acc);
@@ -654,9 +973,20 @@ where
             let runtime_info = Arc::clone(&runtime_info);
             let first_err = Arc::clone(&first_err);
             let worker_script = worker_script.clone();
+            let worker_id = if num_workers == 1 {
+                "master".to_string()
+            } else {
+                format!("gw{widx}")
+            };
 
             scope.spawn(move || {
-                let mut worker = match WorkerProcess::spawn(cfg, &worker_script, &interrupted) {
+                let mut worker = match WorkerProcess::spawn(
+                    cfg,
+                    &worker_script,
+                    initial_conftests_ref,
+                    &worker_id,
+                    &interrupted,
+                ) {
                     Ok(w) => w,
                     Err(e) => {
                         if !interrupted.load(Ordering::SeqCst) {
@@ -723,7 +1053,13 @@ where
                                 break;
                             }
                             retries_for_crash += 1;
-                            match WorkerProcess::spawn(cfg, &worker_script, &interrupted) {
+                            match WorkerProcess::spawn(
+                                cfg,
+                                &worker_script,
+                                initial_conftests_ref,
+                                &worker_id,
+                                &interrupted,
+                            ) {
                                 Ok(w) => worker = w,
                                 Err(_) => break,
                             }
@@ -747,14 +1083,16 @@ where
                                     active_test = Some((nodeid, Instant::now()));
                                 }
                                 Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
-                                    active_test = None;
-                                    completed_nodeids.push(rec.nodeid.clone());
-                                    if rec.outcome.is_failure() {
-                                        let new_f =
-                                            failures_count.fetch_add(1, Ordering::SeqCst) + 1;
-                                        if let Some(mf) = cfg.maxfail {
-                                            if new_f >= mf {
-                                                stop_flag.store(true, Ordering::SeqCst);
+                                    if !rec.is_subtest {
+                                        active_test = None;
+                                        completed_nodeids.push(rec.nodeid.clone());
+                                        if rec.outcome.is_failure() {
+                                            let new_f =
+                                                failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                            if let Some(mf) = cfg.maxfail {
+                                                if new_f >= mf {
+                                                    stop_flag.store(true, Ordering::SeqCst);
+                                                }
                                             }
                                         }
                                     }
@@ -778,26 +1116,7 @@ where
                                         .map(|(id, _)| id)
                                         .unwrap_or_else(|| job.rel_path.clone());
                                     let limit_secs = cfg.timeout.unwrap_or(0.0);
-                                    let rec = TestResultRecord {
-                                        nodeid: timed_out_id.clone(),
-                                        outcome: TestOutcome::Failed,
-                                        duration_ms: limit_secs * 1000.0,
-                                        setup_duration_ms: 0.0,
-                                        teardown_duration_ms: 0.0,
-                                        phase: "call".into(),
-                                        message: format!(
-                                            "TimeoutError: test exceeded {:.2}s timeout",
-                                            limit_secs
-                                        ),
-                                        longrepr: format!(
-                                            "Failed: Timeout (> {:.2}s) while running {}",
-                                            limit_secs, timed_out_id
-                                        ),
-                                        stdout: String::new(),
-                                        stderr: String::new(),
-                                        reruns: 0,
-                                        reason: None,
-                                    };
+                                    let rec = make_timeout_record(&timed_out_id, limit_secs);
                                     completed_nodeids.push(timed_out_id);
                                     let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
                                     if let Some(mf) = cfg.maxfail {
@@ -814,7 +1133,13 @@ where
                                     {
                                         break 'module_loop;
                                     }
-                                    match WorkerProcess::spawn(cfg, &worker_script, &interrupted) {
+                                    match WorkerProcess::spawn(
+                                        cfg,
+                                        &worker_script,
+                                        initial_conftests_ref,
+                                        &worker_id,
+                                        &interrupted,
+                                    ) {
                                         Ok(w) => worker = w,
                                         Err(_) => break 'module_loop,
                                     }
@@ -829,24 +1154,7 @@ where
                                         .take()
                                         .map(|(id, _)| id)
                                         .unwrap_or_else(|| job.rel_path.clone());
-                                    let rec = TestResultRecord {
-                                        nodeid: crashed_id.clone(),
-                                        outcome: TestOutcome::Error,
-                                        duration_ms: 0.0,
-                                        setup_duration_ms: 0.0,
-                                        teardown_duration_ms: 0.0,
-                                        phase: "call".into(),
-                                        message: "WorkerCrashed: Python worker exited unexpectedly"
-                                            .into(),
-                                        longrepr: format!(
-                                            "Worker process exited unexpectedly while running {}",
-                                            crashed_id
-                                        ),
-                                        stdout: String::new(),
-                                        stderr: String::new(),
-                                        reruns: 0,
-                                        reason: None,
-                                    };
+                                    let rec = make_crash_record(&crashed_id);
                                     completed_nodeids.push(crashed_id);
                                     let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
                                     if let Some(mf) = cfg.maxfail {
@@ -865,7 +1173,13 @@ where
                                         break 'module_loop;
                                     }
                                     retries_for_crash += 1;
-                                    match WorkerProcess::spawn(cfg, &worker_script, &interrupted) {
+                                    match WorkerProcess::spawn(
+                                        cfg,
+                                        &worker_script,
+                                        initial_conftests_ref,
+                                        &worker_id,
+                                        &interrupted,
+                                    ) {
                                         Ok(w) => worker = w,
                                         Err(_) => break 'module_loop,
                                     }
@@ -877,7 +1191,12 @@ where
                     }
                 }
 
-                let td_errors = worker.shutdown_gracefully(&interrupted);
+                let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
+                    1
+                } else {
+                    0
+                };
+                let td_errors = worker.shutdown_gracefully(exitstatus, &interrupted);
                 for rec in td_errors {
                     on_result_ref(&rec);
                     results_acc.lock().unwrap().push(rec);
@@ -911,6 +1230,252 @@ where
     })
 }
 
+fn run_single_session<F>(
+    cfg: &WorkerRuntimeConfig,
+    worker_script: &Path,
+    initial_conftests: &[ConftestPayload],
+    jobs: Vec<ModulePayload>,
+    mut results: Vec<TestResultRecord>,
+    interrupted: Arc<AtomicBool>,
+    on_result: F,
+) -> Result<RunOutcome>
+where
+    F: Fn(&TestResultRecord),
+{
+    let mut worker = WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", &interrupted)?;
+    let python_version = worker.python_version.clone();
+    let pytest_version = worker.pytest_version.clone();
+    let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
+
+    let mut completed_nodeids: Vec<String> = Vec::new();
+    let mut failures_count = results
+        .iter()
+        .filter(|r| !r.is_subtest && r.outcome.is_failure())
+        .count();
+    let mut deselected_total = 0usize;
+    let mut hit_maxfail = false;
+    let mut retries_for_crash = 0usize;
+
+    'session_loop: loop {
+        if hit_maxfail || interrupted.load(Ordering::SeqCst) {
+            break;
+        }
+        let maxfail_remaining = cfg.maxfail.map(|mf| mf.saturating_sub(failures_count));
+        if maxfail_remaining == Some(0) {
+            hit_maxfail = true;
+            break;
+        }
+
+        if worker
+            .send_cmd(&HostCommand::RunSession {
+                modules: jobs.clone(),
+                skip_nodeids: completed_nodeids.clone(),
+                reruns: cfg.reruns,
+                maxfail_remaining,
+            })
+            .is_err()
+        {
+            worker.kill_and_wait();
+            if interrupted.load(Ordering::SeqCst) || retries_for_crash >= 3 {
+                break;
+            }
+            retries_for_crash += 1;
+            match WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", &interrupted)
+            {
+                Ok(w) => worker = w,
+                Err(_) => break,
+            }
+            continue;
+        }
+
+        let mut active_test: Option<(String, Instant)> = None;
+
+        loop {
+            let read_timeout = match (&active_test, timeout_dur) {
+                (Some((_, started)), Some(limit)) => {
+                    let elapsed = started.elapsed();
+                    Some(limit.saturating_sub(elapsed).max(Duration::from_millis(1)))
+                }
+                (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
+                (_, None) => None,
+            };
+
+            match worker.read_event(read_timeout, &interrupted) {
+                Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
+                    active_test = Some((nodeid, Instant::now()));
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
+                    if !rec.is_subtest {
+                        active_test = None;
+                        completed_nodeids.push(rec.nodeid.clone());
+                        if rec.outcome.is_failure() {
+                            failures_count += 1;
+                            if let Some(mf) = cfg.maxfail {
+                                if failures_count >= mf {
+                                    hit_maxfail = true;
+                                }
+                            }
+                        }
+                    }
+                    on_result(&rec);
+                    results.push(rec);
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::SessionRunDone { deselected })) => {
+                    deselected_total = deselected;
+                    break 'session_loop;
+                }
+                Ok(ReadEventResult::Interrupted) => {
+                    worker.kill_and_wait();
+                    break 'session_loop;
+                }
+                Ok(ReadEventResult::Timeout) => {
+                    let timed_out_id = active_test
+                        .take()
+                        .map(|(id, _)| id)
+                        .unwrap_or_else(|| "session".to_string());
+                    let limit_secs = cfg.timeout.unwrap_or(0.0);
+                    let rec = make_timeout_record(&timed_out_id, limit_secs);
+                    completed_nodeids.push(timed_out_id);
+                    failures_count += 1;
+                    if let Some(mf) = cfg.maxfail {
+                        if failures_count >= mf {
+                            hit_maxfail = true;
+                        }
+                    }
+                    on_result(&rec);
+                    results.push(rec);
+
+                    worker.kill_and_wait();
+                    if hit_maxfail || interrupted.load(Ordering::SeqCst) {
+                        break 'session_loop;
+                    }
+                    match WorkerProcess::spawn(
+                        cfg,
+                        worker_script,
+                        initial_conftests,
+                        "master",
+                        &interrupted,
+                    ) {
+                        Ok(w) => worker = w,
+                        Err(_) => break 'session_loop,
+                    }
+                    continue 'session_loop;
+                }
+                Ok(ReadEventResult::Eof) | Err(_) => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        worker.kill_and_wait();
+                        break 'session_loop;
+                    }
+                    let crashed_id = active_test
+                        .take()
+                        .map(|(id, _)| id)
+                        .unwrap_or_else(|| "session".to_string());
+                    let rec = make_crash_record(&crashed_id);
+                    completed_nodeids.push(crashed_id);
+                    failures_count += 1;
+                    if let Some(mf) = cfg.maxfail {
+                        if failures_count >= mf {
+                            hit_maxfail = true;
+                        }
+                    }
+                    on_result(&rec);
+                    results.push(rec);
+
+                    worker.kill_and_wait();
+                    if retries_for_crash >= 3 || hit_maxfail || interrupted.load(Ordering::SeqCst) {
+                        break 'session_loop;
+                    }
+                    retries_for_crash += 1;
+                    match WorkerProcess::spawn(
+                        cfg,
+                        worker_script,
+                        initial_conftests,
+                        "master",
+                        &interrupted,
+                    ) {
+                        Ok(w) => worker = w,
+                        Err(_) => break 'session_loop,
+                    }
+                    continue 'session_loop;
+                }
+                Ok(ReadEventResult::Event(_)) => {}
+            }
+        }
+    }
+
+    let was_interrupted = interrupted.load(Ordering::SeqCst);
+    let exitstatus = if was_interrupted {
+        2
+    } else if results.iter().filter(|r| !r.is_subtest).count() == 0 {
+        5
+    } else if failures_count > 0 {
+        1
+    } else {
+        0
+    };
+
+    let td_errors = worker.shutdown_gracefully(exitstatus, &interrupted);
+    for rec in td_errors {
+        on_result(&rec);
+        results.push(rec);
+    }
+
+    Ok(RunOutcome {
+        python_version,
+        pytest_version,
+        results,
+        runtime_deselected: deselected_total,
+        hit_maxfail,
+        interrupted: was_interrupted,
+    })
+}
+
+fn make_timeout_record(nodeid: &str, limit_secs: f64) -> TestResultRecord {
+    TestResultRecord {
+        nodeid: nodeid.to_string(),
+        outcome: TestOutcome::Failed,
+        duration_ms: limit_secs * 1000.0,
+        setup_duration_ms: 0.0,
+        teardown_duration_ms: 0.0,
+        phase: "call".into(),
+        message: format!("TimeoutError: test exceeded {:.2}s timeout", limit_secs),
+        longrepr: format!(
+            "Failed: Timeout (> {:.2}s) while running {}",
+            limit_secs, nodeid
+        ),
+        stdout: String::new(),
+        stderr: String::new(),
+        reruns: 0,
+        reason: None,
+        is_subtest: false,
+        subtest_context: None,
+        subtest_passed_count: 0,
+    }
+}
+
+fn make_crash_record(nodeid: &str) -> TestResultRecord {
+    TestResultRecord {
+        nodeid: nodeid.to_string(),
+        outcome: TestOutcome::Error,
+        duration_ms: 0.0,
+        setup_duration_ms: 0.0,
+        teardown_duration_ms: 0.0,
+        phase: "call".into(),
+        message: "WorkerCrashed: Python worker exited unexpectedly".into(),
+        longrepr: format!(
+            "Worker process exited unexpectedly while running {}",
+            nodeid
+        ),
+        stdout: String::new(),
+        stderr: String::new(),
+        reruns: 0,
+        reason: None,
+        is_subtest: false,
+        subtest_context: None,
+        subtest_passed_count: 0,
+    }
+}
+
 fn detect_python_version_fallback(python: &Path) -> String {
     Command::new(python)
         .arg("--version")
@@ -921,11 +1486,17 @@ fn detect_python_version_fallback(python: &Path) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_worker_runtime_config(
     cli: &crate::cli::Cli,
     config: &AmerimConfig,
+    conftests: Vec<PathBuf>,
     lastfailed_only: Option<Vec<String>>,
     failed_first: Option<Vec<String>>,
+    randomly_seed: Option<u64>,
+    cov_source_roots: Vec<String>,
+    cov_shard_dir: Option<PathBuf>,
+    use_session_mode: bool,
 ) -> Result<WorkerRuntimeConfig> {
     let python_exe = resolve_python_executable(cli.python.as_deref(), &config.rootdir)?;
     Ok(WorkerRuntimeConfig {
@@ -945,5 +1516,22 @@ pub fn build_worker_runtime_config(
         reruns: cli.reruns,
         maxfail: cli.effective_maxfail(),
         ipc_kind: IpcTransportKind::default_for_platform(),
+        conftests,
+        extra_args: cli.extra_args.clone(),
+        raw_args: cli.raw_args.clone(),
+        ini_values: config.ini_values.clone(),
+        config_file: config
+            .config_source
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+        env_vars: config.env.clone(),
+        randomly_seed,
+        randomly_reorganize: !cli.randomly_dont_reorganize,
+        randomly_reset_seed: !cli.randomly_dont_reset_seed,
+        cov_enabled: cov_shard_dir.is_some(),
+        cov_source_roots,
+        cov_omit: config.coverage.omit.clone(),
+        cov_shard_dir,
+        use_session_mode,
     })
 }

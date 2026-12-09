@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use crate::config::EnvRule;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConftestPayload {
@@ -7,8 +10,29 @@ pub struct ConftestPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModulePayload {
+    pub rel_path: String,
+    pub abs_path: String,
+    pub rewritten_source: Option<String>,
+    pub conftests: Vec<ConftestPayload>,
+    pub allowed_base_nodeids: Vec<String>,
+    pub node_selectors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum HostCommand {
+    /// Lightweight pre-discovery command used ONLY when unknown CLI flags were passed and
+    /// `conftest.py` defines `pytest_addoption`. Parses & disambiguates custom flags vs targets.
+    ParseOptions {
+        rootdir: String,
+        pythonpath: Vec<String>,
+        conftests: Vec<ConftestPayload>,
+        tokens: Vec<String>,
+        ini_values: HashMap<String, serde_json::Value>,
+        config_file: Option<String>,
+        env_vars: Vec<EnvRule>,
+    },
     Init {
         rootdir: String,
         pythonpath: Vec<String>,
@@ -19,6 +43,34 @@ pub enum HostCommand {
         m_expr: Option<String>,
         lastfailed_only: Option<Vec<String>>,
         failed_first: Option<Vec<String>>,
+        #[serde(default)]
+        conftests: Vec<ConftestPayload>,
+        #[serde(default)]
+        extra_args: Vec<String>,
+        #[serde(default)]
+        raw_args: Vec<String>,
+        #[serde(default)]
+        ini_values: HashMap<String, serde_json::Value>,
+        #[serde(default)]
+        config_file: Option<String>,
+        #[serde(default)]
+        env_vars: Vec<EnvRule>,
+        #[serde(default)]
+        randomly_seed: Option<u64>,
+        #[serde(default)]
+        randomly_reorganize: bool,
+        #[serde(default)]
+        randomly_reset_seed: bool,
+        #[serde(default)]
+        cov_enabled: bool,
+        #[serde(default)]
+        cov_source_roots: Vec<String>,
+        #[serde(default)]
+        cov_omit: Vec<String>,
+        #[serde(default)]
+        cov_shard_path: Option<String>,
+        #[serde(default)]
+        worker_id: String,
     },
     CollectModule {
         rel_path: String,
@@ -27,6 +79,11 @@ pub enum HostCommand {
         conftests: Vec<ConftestPayload>,
         allowed_base_nodeids: Vec<String>,
         node_selectors: Vec<String>,
+    },
+    /// Collect all modules in one session so `pytest_collection_modifyitems` and `--randomly`
+    /// operate across the entire test suite.
+    CollectSession {
+        modules: Vec<ModulePayload>,
     },
     RunModule {
         rel_path: String,
@@ -39,7 +96,18 @@ pub enum HostCommand {
         reruns: usize,
         maxfail_remaining: Option<usize>,
     },
-    TeardownSession,
+    /// Collect and execute all modules in one session so cross-module `pytest_collection_modifyitems`
+    /// and `--randomly` ordering apply globally across the session.
+    RunSession {
+        modules: Vec<ModulePayload>,
+        skip_nodeids: Vec<String>,
+        reruns: usize,
+        maxfail_remaining: Option<usize>,
+    },
+    TeardownSession {
+        #[serde(default)]
+        exitstatus: i32,
+    },
     Shutdown,
 }
 
@@ -83,6 +151,15 @@ pub struct TestResultRecord {
     pub reruns: usize,
     #[serde(default)]
     pub reason: Option<String>,
+    /// True if this record represents a single subtest (`pytest-subtests` / `unittest.TestCase.subTest`).
+    #[serde(default)]
+    pub is_subtest: bool,
+    /// Optional subtest context label, e.g. `[even] (i=1)`.
+    #[serde(default)]
+    pub subtest_context: Option<String>,
+    /// Count of passing subtests inside this parent test (aggregated into summary).
+    #[serde(default)]
+    pub subtest_passed_count: usize,
 }
 
 fn default_phase() -> String {
@@ -98,11 +175,32 @@ pub enum WorkerEvent {
         #[serde(default)]
         auth_token: Option<String>,
     },
+    OptionsParsed {
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        consumed_args: Vec<String>,
+        #[serde(default)]
+        remaining_targets: Vec<String>,
+    },
+    InitOk,
+    InitError {
+        message: String,
+        #[serde(default)]
+        usage_error: bool,
+    },
     Collected {
         rel_path: String,
         nodeids: Vec<String>,
         deselected: usize,
         error: Option<String>,
+    },
+    SessionCollected {
+        nodeids: Vec<String>,
+        deselected: usize,
+        #[serde(default)]
+        errors: Vec<(String, String)>,
     },
     TestStart {
         nodeid: String,
@@ -112,6 +210,9 @@ pub enum WorkerEvent {
         rel_path: String,
         deselected: usize,
         error: Option<String>,
+    },
+    SessionRunDone {
+        deselected: usize,
     },
     SessionDone {
         errors: Vec<TestResultRecord>,

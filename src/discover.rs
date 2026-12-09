@@ -69,6 +69,16 @@ pub struct FileDiscovery {
     pub imports: Vec<String>,
     pub has_dynamic_pytestmark: bool,
     pub has_generate_tests_hook: bool,
+    #[serde(default)]
+    pub has_addoption_hook: bool,
+    #[serde(default)]
+    pub has_configure_hook: bool,
+    #[serde(default)]
+    pub has_collection_modifyitems_hook: bool,
+    #[serde(default)]
+    pub has_session_hooks: bool,
+    #[serde(default)]
+    pub has_makereport_hook: bool,
     pub parse_error: Option<String>,
 }
 
@@ -88,6 +98,12 @@ pub struct SelectedModule {
 #[derive(Debug, Clone)]
 pub struct DiscoverySummary {
     pub modules: Vec<SelectedModule>,
+    pub all_conftests: Vec<PathBuf>,
+    pub has_addoption_hook: bool,
+    pub has_configure_hook: bool,
+    pub has_collection_modifyitems_hook: bool,
+    pub has_session_hooks: bool,
+    pub has_makereport_hook: bool,
     pub total_files_scanned: usize,
     pub cache_hits: usize,
     pub static_selected_count: usize,
@@ -204,9 +220,13 @@ pub fn discover_tests(
     let lastfailed_set: Option<BTreeSet<String>> =
         lastfailed_only.map(|lf| lf.iter().cloned().collect());
 
-    // Collect and parse all unique ancestor conftest.py files so we know about
-    // parametrized fixtures and `pytest_generate_tests` hooks during static discovery!
+    // Collect and parse all unique ancestor conftest.py files (plus rootdir/conftest.py)
+    // so we know about parametrized fixtures and hooks during static discovery!
     let mut all_conftest_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let root_conftest = config.rootdir.join("conftest.py");
+    if root_conftest.is_file() {
+        all_conftest_paths.insert(canonicalize_lossy(&root_conftest));
+    }
     let mut conftests_by_file: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for abs_path in &candidate_files {
         let cfs = find_ancestor_conftests(&config.rootdir, abs_path);
@@ -217,16 +237,16 @@ pub fn discover_tests(
     }
 
     let mut conftest_discoveries: HashMap<PathBuf, FileDiscovery> = HashMap::new();
-    for cf_path in all_conftest_paths {
-        let rel = make_rel_path(&config.rootdir, &cf_path);
-        let stat = file_stat_key(&cf_path);
+    for cf_path in &all_conftest_paths {
+        let rel = make_rel_path(&config.rootdir, cf_path);
+        let stat = file_stat_key(cf_path);
         if let Some((ms, mn, sz)) = stat {
             if let Some(hit) = cache.lookup_by_stat(&rel, ms, mn, sz) {
-                conftest_discoveries.insert(cf_path, hit.discovery.clone());
+                conftest_discoveries.insert(cf_path.clone(), hit.discovery.clone());
                 continue;
             }
         }
-        let bytes = fs::read(&cf_path).unwrap_or_default();
+        let bytes = fs::read(cf_path).unwrap_or_default();
         let hash = hash_bytes(&bytes);
         let source = String::from_utf8_lossy(&bytes);
         let disc = parse_file_discovery(&rel, &hash, &source, &class_globs, &func_globs);
@@ -242,7 +262,24 @@ pub fn discover_tests(
                 },
             );
         }
-        conftest_discoveries.insert(cf_path, disc);
+        conftest_discoveries.insert(cf_path.clone(), disc);
+    }
+
+    // Order all discovered conftests from shallowest (rootdir) to deepest directory.
+    let mut ordered_conftests: Vec<PathBuf> = all_conftest_paths.into_iter().collect();
+    ordered_conftests.sort_by_key(|p| (p.components().count(), p.clone()));
+
+    let mut any_addoption_hook = false;
+    let mut any_configure_hook = false;
+    let mut any_collection_modifyitems_hook = false;
+    let mut any_session_hooks = false;
+    let mut any_makereport_hook = false;
+    for cfd in conftest_discoveries.values() {
+        any_addoption_hook |= cfd.has_addoption_hook;
+        any_configure_hook |= cfd.has_configure_hook;
+        any_collection_modifyitems_hook |= cfd.has_collection_modifyitems_hook;
+        any_session_hooks |= cfd.has_session_hooks;
+        any_makereport_hook |= cfd.has_makereport_hook;
     }
 
     let mut modules = Vec::new();
@@ -272,10 +309,14 @@ pub fn discover_tests(
         let mut parametrized_fx_names: BTreeSet<String> = BTreeSet::new();
         let mut has_autouse_param_fx = false;
         let mut has_conftest_generate_hook = false;
+        let mut has_conftest_modifyitems_hook = any_collection_modifyitems_hook;
         for cf_p in &conftests {
             if let Some(cfd) = conftest_discoveries.get(cf_p) {
                 if cfd.has_generate_tests_hook {
                     has_conftest_generate_hook = true;
+                }
+                if cfd.has_collection_modifyitems_hook {
+                    has_conftest_modifyitems_hook = true;
                 }
                 for fx in &cfd.fixtures {
                     if fx.has_params {
@@ -305,8 +346,10 @@ pub fn discover_tests(
         };
 
         let mut selected_items = Vec::new();
-        let mut needs_runtime =
-            disc.has_generate_tests_hook || has_conftest_generate_hook || has_autouse_param_fx;
+        let mut needs_runtime = disc.has_generate_tests_hook
+            || has_conftest_generate_hook
+            || has_autouse_param_fx
+            || has_conftest_modifyitems_hook;
 
         for item in disc.tests {
             let uses_param_fx = item
@@ -341,24 +384,34 @@ pub fn discover_tests(
 
             // 3. Static -m filter (only drop if we're 100% sure runtime marks can't flip the result!)
             if let Some(me) = m_expr {
-                let can_have_runtime_marks =
-                    disc.has_dynamic_pytestmark || item.has_dynamic_marks || uses_param_fx;
+                let can_have_runtime_marks = disc.has_dynamic_pytestmark
+                    || item.has_dynamic_marks
+                    || uses_param_fx
+                    || has_conftest_modifyitems_hook;
                 if !can_have_runtime_marks && !me.eval_markers(&item.markers) {
                     static_deselected_count += expanded_count;
                     continue;
                 }
             }
 
-            // 4. Static -k filter (only drop if no parametrize/param-fixture OR all param IDs are known statically)
+            // 4. Static -k filter (only drop if no parametrize/param-fixture/modifyitems OR all param IDs are known statically)
             if let Some(ke) = k_expr {
                 let markers_lower: Vec<String> =
                     item.markers.iter().map(|m| m.to_ascii_lowercase()).collect();
-                if !item.has_parametrize && !uses_param_fx && !has_autouse_param_fx {
+                if !has_conftest_modifyitems_hook
+                    && !item.has_parametrize
+                    && !uses_param_fx
+                    && !has_autouse_param_fx
+                {
                     if !ke.eval_keywords(&item.base_nodeid.to_ascii_lowercase(), &markers_lower) {
                         static_deselected_count += 1;
                         continue;
                     }
-                } else if !item.has_dynamic_parametrize && !uses_param_fx && !has_autouse_param_fx {
+                } else if !has_conftest_modifyitems_hook
+                    && !item.has_dynamic_parametrize
+                    && !uses_param_fx
+                    && !has_autouse_param_fx
+                {
                     if let Some(ref ids) = item.static_param_ids {
                         let any_matches = ids.iter().any(|pid| {
                             let full = format!("{}[{}]", item.base_nodeid, pid).to_ascii_lowercase();
@@ -396,6 +449,12 @@ pub fn discover_tests(
 
     Ok(DiscoverySummary {
         modules,
+        all_conftests: ordered_conftests,
+        has_addoption_hook: any_addoption_hook,
+        has_configure_hook: any_configure_hook,
+        has_collection_modifyitems_hook: any_collection_modifyitems_hook,
+        has_session_hooks: any_session_hooks,
+        has_makereport_hook: any_makereport_hook,
         total_files_scanned,
         cache_hits,
         static_selected_count,
@@ -487,6 +546,84 @@ pub fn find_ancestor_conftests(rootdir: &Path, file_path: &Path) -> Vec<PathBuf>
     conftests
 }
 
+/// Quickly locate initial `conftest.py` files (rootdir, testpaths, candidate targets, and ancestors)
+/// and report whether any of them statically define `pytest_addoption`.
+pub fn find_initial_conftests_for_addoption(
+    config: &AmerimConfig,
+    candidate_targets: &[PathBuf],
+) -> (Vec<PathBuf>, bool) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    let root_cf = config.rootdir.join("conftest.py");
+    if root_cf.is_file() {
+        paths.insert(canonicalize_lossy(&root_cf));
+    }
+
+    let mut dirs_to_check: Vec<PathBuf> = Vec::new();
+    for tp in &config.testpaths {
+        dirs_to_check.push(config.rootdir.join(tp));
+    }
+    for t in candidate_targets {
+        let abs = absolutize(&cwd, t);
+        if abs.exists() {
+            dirs_to_check.push(canonicalize_lossy(&abs));
+        }
+    }
+    if dirs_to_check.is_empty() {
+        dirs_to_check.push(config.rootdir.clone());
+    }
+
+    for p in dirs_to_check {
+        let start_dir = if p.is_file() {
+            p.parent().unwrap_or(&config.rootdir).to_path_buf()
+        } else {
+            p.clone()
+        };
+        for cf in find_ancestor_conftests(&config.rootdir, &start_dir.join("__placeholder__.py")) {
+            paths.insert(cf);
+        }
+        // Also check 1-level child conftest.py inside rootdir/testpaths if running from root
+        if start_dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(&start_dir) {
+                for ent in entries.flatten() {
+                    let ep = ent.path();
+                    if ep.is_dir() {
+                        let sub_cf = ep.join("conftest.py");
+                        if sub_cf.is_file() {
+                            paths.insert(canonicalize_lossy(&sub_cf));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ordered: Vec<PathBuf> = paths.into_iter().collect();
+    ordered.sort_by_key(|p| (p.components().count(), p.clone()));
+
+    let Ok(cg) = config.build_class_globset() else {
+        return (ordered, false);
+    };
+    let Ok(fg) = config.build_function_globset() else {
+        return (ordered, false);
+    };
+
+    let mut any_addoption = false;
+    for cf in &ordered {
+        if let Ok(bytes) = fs::read(cf) {
+            let src = String::from_utf8_lossy(&bytes);
+            let rel = make_rel_path(&config.rootdir, cf);
+            let disc = parse_file_discovery(&rel, "", &src, &cg, &fg);
+            if disc.has_addoption_hook {
+                any_addoption = true;
+            }
+        }
+    }
+
+    (ordered, any_addoption)
+}
+
 pub fn make_rel_path(rootdir: &Path, abs: &Path) -> String {
     let rel = abs.strip_prefix(rootdir).unwrap_or(abs);
     rel.to_string_lossy().replace('\\', "/")
@@ -511,6 +648,11 @@ pub fn parse_file_discovery(
                 imports: Vec::new(),
                 has_dynamic_pytestmark: false,
                 has_generate_tests_hook: false,
+                has_addoption_hook: false,
+                has_configure_hook: false,
+                has_collection_modifyitems_hook: false,
+                has_session_hooks: false,
+                has_makereport_hook: false,
                 parse_error: Some(format!("SyntaxError: {e}")),
             };
         }
@@ -525,6 +667,11 @@ pub fn parse_file_discovery(
     let mut module_marks: Vec<String> = Vec::new();
     let mut has_dynamic_pytestmark = false;
     let mut has_generate_tests_hook = false;
+    let mut has_addoption_hook = false;
+    let mut has_configure_hook = false;
+    let mut has_collection_modifyitems_hook = false;
+    let mut has_session_hooks = false;
+    let mut has_makereport_hook = false;
 
     // First pass: gather module-level pytestmark, imports, fixtures, hooks.
     for stmt in &module.body {
@@ -553,8 +700,14 @@ pub fn parse_file_discovery(
                 }
             }
             Stmt::FunctionDef(f) => {
-                if f.name.as_str() == "pytest_generate_tests" {
-                    has_generate_tests_hook = true;
+                match f.name.as_str() {
+                    "pytest_generate_tests" => has_generate_tests_hook = true,
+                    "pytest_addoption" => has_addoption_hook = true,
+                    "pytest_configure" | "pytest_unconfigure" => has_configure_hook = true,
+                    "pytest_collection_modifyitems" => has_collection_modifyitems_hook = true,
+                    "pytest_sessionstart" | "pytest_sessionfinish" => has_session_hooks = true,
+                    "pytest_runtest_makereport" => has_makereport_hook = true,
+                    _ => {}
                 }
                 if let Some(fx) = extract_fixture_def(f, &line_index) {
                     fixtures.push(fx);
@@ -678,6 +831,11 @@ pub fn parse_file_discovery(
         imports,
         has_dynamic_pytestmark,
         has_generate_tests_hook,
+        has_addoption_hook,
+        has_configure_hook,
+        has_collection_modifyitems_hook,
+        has_session_hooks,
+        has_makereport_hook,
         parse_error: None,
     }
 }

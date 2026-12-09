@@ -45,6 +45,7 @@ impl TerminalReporter {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn print_header(
         &self,
         rootdir: &Path,
@@ -55,6 +56,7 @@ impl TerminalReporter {
         files_scanned: usize,
         cache_hits: usize,
         discovery_dur: Duration,
+        randomly_seed: Option<u64>,
     ) {
         if self.quiet > 0 {
             return;
@@ -69,6 +71,9 @@ impl TerminalReporter {
         if let Some(cfg) = config_source {
             let rel = cfg.strip_prefix(rootdir).unwrap_or(cfg);
             println!("configfile: {}", rel.display());
+        }
+        if let Some(seed) = randomly_seed {
+            println!("Using --randomly-seed={seed}");
         }
         println!(
             "python: {} | workers: {} | assert-rewrite: {} | scanned {} file(s) in {:.1}ms (cache {}/{})",
@@ -85,6 +90,23 @@ impl TerminalReporter {
 
     pub fn on_test_result(&self, rec: &TestResultRecord) {
         let mut st = self.state.lock().unwrap();
+
+        if rec.is_subtest {
+            if self.verbose > 0 {
+                st.any_emitted = true;
+                let badge = self.format_subtest_word(rec.outcome);
+                let ctx = rec.subtest_context.as_deref().unwrap_or("");
+                let dur = format!("{:.2}ms", rec.duration_ms);
+                if self.use_color {
+                    println!("{} {}{} {}", rec.nodeid, badge, ctx, dur.dimmed());
+                } else {
+                    println!("{} {}{} {}", rec.nodeid, badge, ctx, dur);
+                }
+                let _ = io::stdout().flush();
+            }
+            return;
+        }
+
         st.any_emitted = true;
 
         if self.verbose > 0 {
@@ -176,7 +198,12 @@ impl TerminalReporter {
     }
 
     fn print_single_failure(&self, rec: &TestResultRecord) {
-        let hdr = center_banner(&rec.nodeid, '_', 80);
+        let title = if let Some(ref ctx) = rec.subtest_context {
+            format!("{} {}", rec.nodeid, ctx)
+        } else {
+            rec.nodeid.clone()
+        };
+        let hdr = center_banner(&title, '_', 80);
         if self.use_color {
             println!("{}", hdr.red().bold());
         } else {
@@ -228,6 +255,9 @@ impl TerminalReporter {
     pub fn print_durations(&self, results: &[TestResultRecord], limit: usize) {
         let mut entries: Vec<(&str, f64, &str)> = Vec::new();
         for r in results {
+            if r.is_subtest {
+                continue;
+            }
             let total = r.setup_duration_ms + r.duration_ms + r.teardown_duration_ms;
             entries.push((&r.nodeid, total, "total"));
         }
@@ -267,10 +297,17 @@ impl TerminalReporter {
             println!("{b}");
         }
         for r in noteworthy {
-            let tag = match r.outcome {
-                TestOutcome::Failed => "FAILED",
-                TestOutcome::Error => "ERROR",
-                _ => "",
+            let tag = if r.is_subtest {
+                format!(
+                    "SUBFAILED{}",
+                    r.subtest_context.as_deref().unwrap_or("")
+                )
+            } else {
+                match r.outcome {
+                    TestOutcome::Failed => "FAILED".to_string(),
+                    TestOutcome::Error => "ERROR".to_string(),
+                    _ => String::new(),
+                }
             };
             let first_line = r.message.lines().next().unwrap_or("");
             if self.use_color {
@@ -296,8 +333,18 @@ impl TerminalReporter {
         let mut xfailed = 0usize;
         let mut xpassed = 0usize;
         let mut reruns = 0usize;
+        let mut subtests_passed = 0usize;
+        let mut subtests_failed = 0usize;
 
         for r in results {
+            if r.is_subtest {
+                match r.outcome {
+                    TestOutcome::Passed => subtests_passed += 1,
+                    TestOutcome::Failed | TestOutcome::Error => subtests_failed += 1,
+                    _ => {}
+                }
+                continue;
+            }
             reruns += r.reruns;
             match r.outcome {
                 TestOutcome::Passed => passed += 1,
@@ -337,6 +384,18 @@ impl TerminalReporter {
         }
         if xpassed > 0 {
             parts.push(format!("{xpassed} xpassed"));
+        }
+        if subtests_failed > 0 {
+            parts.push(format!(
+                "{subtests_failed} subtest{} failed",
+                if subtests_failed == 1 { "" } else { "s" }
+            ));
+        }
+        if subtests_passed > 0 {
+            parts.push(format!(
+                "{subtests_passed} subtest{} passed",
+                if subtests_passed == 1 { "" } else { "s" }
+            ));
         }
         if deselected > 0 {
             parts.push(format!("{deselected} deselected"));
@@ -427,6 +486,46 @@ impl TerminalReporter {
         }
     }
 
+    fn format_subtest_word(&self, outcome: TestOutcome) -> String {
+        match outcome {
+            TestOutcome::Passed => {
+                if self.use_color {
+                    format!("{}", "SUBPASSED".green())
+                } else {
+                    "SUBPASSED".into()
+                }
+            }
+            TestOutcome::Failed | TestOutcome::Error => {
+                if self.use_color {
+                    format!("{}", "SUBFAILED".red().bold())
+                } else {
+                    "SUBFAILED".into()
+                }
+            }
+            TestOutcome::Skipped => {
+                if self.use_color {
+                    format!("{}", "SUBSKIPPED".yellow())
+                } else {
+                    "SUBSKIPPED".into()
+                }
+            }
+            TestOutcome::Xfailed => {
+                if self.use_color {
+                    format!("{}", "SUBXFAIL".yellow())
+                } else {
+                    "SUBXFAIL".into()
+                }
+            }
+            TestOutcome::Xpassed => {
+                if self.use_color {
+                    format!("{}", "SUBXPASS".yellow().bold())
+                } else {
+                    "SUBXPASS".into()
+                }
+            }
+        }
+    }
+
     fn format_outcome_word(&self, outcome: TestOutcome) -> String {
         match outcome {
             TestOutcome::Passed => {
@@ -498,21 +597,23 @@ pub fn write_junit_xml(path: &Path, results: &[TestResultRecord], elapsed: Durat
         }
     }
 
-    let total = results.len();
-    let failures = results
+    let parent_results: Vec<&TestResultRecord> =
+        results.iter().filter(|r| !r.is_subtest).collect();
+    let total = parent_results.len();
+    let failures = parent_results
         .iter()
         .filter(|r| r.outcome == TestOutcome::Failed)
         .count();
-    let errors = results
+    let errors = parent_results
         .iter()
         .filter(|r| r.outcome == TestOutcome::Error)
         .count();
-    let skipped = results
+    let skipped = parent_results
         .iter()
         .filter(|r| matches!(r.outcome, TestOutcome::Skipped | TestOutcome::Xfailed))
         .count();
 
-    let mut xml = String::with_capacity(results.len() * 256);
+    let mut xml = String::with_capacity(parent_results.len() * 256);
     xml.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     xml.push_str("<testsuites>\n");
     xml.push_str(&format!(
@@ -520,7 +621,7 @@ pub fn write_junit_xml(path: &Path, results: &[TestResultRecord], elapsed: Durat
         elapsed.as_secs_f64()
     ));
 
-    for rec in results {
+    for rec in parent_results {
         let (classname, name) = split_junit_names(&rec.nodeid);
         let time_s = (rec.setup_duration_ms + rec.duration_ms + rec.teardown_duration_ms) / 1000.0;
         xml.push_str(&format!(

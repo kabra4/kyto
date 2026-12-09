@@ -50,23 +50,31 @@ amerim --show-rewrite tests/test_example.py
 
 # JUnit XML & slowest durations
 amerim --junitxml report.xml --durations 10 tests/
+
+# Built-in parallel coverage with shard merging & reports
+amerim -n auto --cov=mypkg --cov-report=term-missing --cov-report=xml --cov-fail-under=80 tests/
+
+# Built-in pytest-randomly test shuffling & deterministic reseeding
+amerim --randomly tests/
+amerim --randomly-seed=last tests/
 ```
 
 ## Architecture
 
 | Module | Role |
 |---|---|
-| `src/cli.rs` | Pytest-compatible CLI flags and nodeid target parsing |
-| `src/config.rs` | Config discovery & parsing (`pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `amerim.toml`) |
-| `src/discover.rs` | Parallel static AST test/fixture/mark/parametrize discovery using Ruff's Python parser + Rayon |
+| `src/cli.rs` | Pytest-compatible CLI flags, nodeid target parsing, and custom `pytest_addoption` flag passthrough |
+| `src/config.rs` | Config discovery & parsing (`pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `amerim.toml`, `.coveragerc`, `pytest-env`) |
+| `src/discover.rs` | Parallel static AST test/fixture/mark/parametrize/hook discovery using Ruff's Python parser + Rayon |
+| `src/coverage.rs` | Parallel Ruff AST executable-statement analysis, multi-worker shard merging, and `term`/`xml`/`json`/`lcov`/`html` reports |
 | `src/expr.rs` | Pytest `-k` and `-m` boolean expression parser & evaluator |
 | `src/rewrite.rs` | Rust source-to-source Python `assert` rewriter (exact line preservation) |
-| `src/cache.rs` | `.amerim_cache/` management (`blake3` discovery/rewrite cache + `lastfailed.json`) |
+| `src/cache.rs` | `.amerim_cache/` management (`blake3` discovery/rewrite cache, `lastfailed.json`, `randomly_seed.txt`) |
 | `src/protocol.rs` | Typed JSON-lines IPC protocol between Rust coordinator and Python workers |
 | `src/ipc.rs` | Cross-platform IPC transport (Unix domain sockets + authenticated loopback TCP for Windows) |
-| `src/worker.rs` | Warm worker pool, IPC server, work-stealing scheduler, timeout watchdog & graceful `SIGINT` shutdown |
-| `src/reporter.rs` | Streaming colored terminal reporter and JUnit XML generator |
-| `src/python/worker.py` | Embedded Python execution engine (fixtures, scopes, parametrize, marks, async, unittest, assertion diffs, fallback `pytest` shim) |
+| `src/worker.rs` | Warm worker pool, IPC server, session & work-stealing schedulers, timeout watchdog & graceful `SIGINT` shutdown |
+| `src/reporter.rs` | Streaming colored terminal reporter (including subtests) and JUnit XML generator |
+| `src/python/worker.py` | Embedded Python execution engine (fixtures, scopes, core `conftest.py` hooks, `mocker`, `subtests`, `pytest-env`, `pytest-randomly`, PEP 669 coverage tracer, parametrize, marks, async, unittest, assertion diffs, fallback `pytest` shim) |
 
 ## Testing & Benchmarks
 
@@ -107,10 +115,10 @@ Both runners executed against the exact same Python 3.14.10 interpreter (collect
   - [x] Package prebuilt PyPI wheels via `maturin` (macOS, Linux `manylinux`/`musl`, Windows) for `pip install amerim` / `uv add --dev amerim`
   - [x] Windows IPC transport (authenticated loopback TCP) alongside Unix domain sockets
   - [x] Graceful `Ctrl+C` (`SIGINT`) handling with clean worker shutdown, zero orphaned workers, partial summary output, and exit code `2`
-- [ ] **Core `conftest.py` hooks & built-in plugins**
-  - [ ] Support `pytest_addoption`, `pytest_configure`/`pytest_unconfigure`, `pytest_collection_modifyitems`, `pytest_sessionstart`/`pytest_sessionfinish`, and `pytest_runtest_makereport`
-  - [ ] Coverage integration (`--cov`, `--cov-report`) with shard merging across `-n` parallel workers
-  - [ ] Built-in `mocker` fixture (`pytest-mock` compatibility), `pytest-env`, `pytest-randomly`, and `pytest-subtests`
+- [x] **Core `conftest.py` hooks & built-in plugins**
+  - [x] Support `pytest_addoption`, `pytest_configure`/`pytest_unconfigure`, `pytest_collection_modifyitems`, `pytest_sessionstart`/`pytest_sessionfinish`, and `pytest_runtest_makereport`
+  - [x] Coverage integration (`--cov`, `--cov-report`) with shard merging across `-n` parallel workers
+  - [x] Built-in `mocker` fixture (`pytest-mock` compatibility), `pytest-env`, `pytest-randomly`, and `pytest-subtests`
 - [ ] **Pytest semantic parity**
   - [ ] Fixture shadowing (`def db(db):` wrapping parent `conftest.py` fixtures)
   - [ ] Scoped parametrized fixture grouping to avoid redundant setup/teardown cycles

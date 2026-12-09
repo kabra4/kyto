@@ -1,8 +1,34 @@
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// A single `pytest-env` rule parsed from `pyproject.toml`, `pytest.ini`, `tox.ini`, or `setup.cfg`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EnvRule {
+    pub key: String,
+    pub value: String,
+    /// When true (`D:` prefix or `skip_if_set = true`), do not overwrite if already in `os.environ`.
+    pub skip_if_set: bool,
+    /// When true (default unless `R:` prefix or `transform = false`), interpolate `{VAR}` placeholders.
+    pub transform: bool,
+    /// When true (`unset = true`), remove the variable from `os.environ`.
+    pub unset: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CoverageFileConfig {
+    pub source: Vec<String>,
+    pub omit: Vec<String>,
+    pub include: Vec<String>,
+    pub branch: bool,
+    pub fail_under: Option<f64>,
+    pub show_missing: bool,
+    pub skip_covered: bool,
+    pub exclude_lines: Vec<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct AmerimConfig {
@@ -18,6 +44,11 @@ pub struct AmerimConfig {
     pub xfail_strict: bool,
     pub timeout: Option<f64>,
     pub addopts: Vec<String>,
+    pub env: Vec<EnvRule>,
+    pub randomly: bool,
+    pub randomly_seed: Option<String>,
+    pub ini_values: HashMap<String, serde_json::Value>,
+    pub coverage: CoverageFileConfig,
 }
 
 impl Default for AmerimConfig {
@@ -55,6 +86,11 @@ impl Default for AmerimConfig {
             xfail_strict: false,
             timeout: None,
             addopts: Vec::new(),
+            env: Vec::new(),
+            randomly: false,
+            randomly_seed: None,
+            ini_values: HashMap::new(),
+            coverage: CoverageFileConfig::default(),
         }
     }
 }
@@ -83,26 +119,20 @@ impl AmerimConfig {
                 ..Default::default()
             };
             cfg.apply_file(&abs)?;
+            cfg.load_coveragerc_fallback(None)?;
             return Ok(cfg);
         }
 
         // Determine starting directory to search upward for config & rootdir.
+        // Match pytest's `determine_setup`: use the common ancestor of existing target paths,
+        // and fall back to that directory (not cwd) when no config file is found.
         let search_start = if let Some(r) = explicit_root {
             absolutize(&cwd, r)
-        } else if let Some(first) = target_paths.first() {
-            let p = absolutize(&cwd, first);
-            if p.is_file() {
-                p.parent().unwrap_or(&cwd).to_path_buf()
-            } else if p.exists() {
-                p
-            } else {
-                cwd.clone()
-            }
         } else {
-            cwd.clone()
+            common_target_dir(&cwd, target_paths).unwrap_or_else(|| cwd.clone())
         };
 
-        let (found_root, found_cfg) = find_root_and_config(&search_start, &cwd);
+        let (found_root, found_cfg) = find_root_and_config(&search_start, &search_start);
         let rootdir = explicit_root
             .map(|p| canonicalize_lossy(&absolutize(&cwd, p)))
             .unwrap_or_else(|| canonicalize_lossy(&found_root));
@@ -116,8 +146,44 @@ impl AmerimConfig {
         if let Some(ref cfg_path) = found_cfg {
             cfg.apply_file(cfg_path)?;
         }
+        cfg.load_coveragerc_fallback(None)?;
 
         Ok(cfg)
+    }
+
+    /// Load coverage settings from an explicit `--cov-config` path or rootdir `.coveragerc` / `pyproject.toml`.
+    pub fn load_coveragerc_fallback(&mut self, explicit_cov_config: Option<&Path>) -> Result<()> {
+        if let Some(path) = explicit_cov_config {
+            let abs = absolutize(&self.rootdir, path);
+            let content = fs::read_to_string(&abs)
+                .with_context(|| format!("failed to read coverage config {}", abs.display()))?;
+            let fname = abs.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname.ends_with(".toml") {
+                let doc: toml::Value = toml::from_str(&content)
+                    .with_context(|| format!("failed to parse TOML {}", abs.display()))?;
+                self.apply_toml_coverage(&doc);
+            } else {
+                self.apply_ini_coverage(&content);
+            }
+            return Ok(());
+        }
+
+        let coveragerc = self.rootdir.join(".coveragerc");
+        if coveragerc.is_file() {
+            if let Ok(content) = fs::read_to_string(&coveragerc) {
+                self.apply_ini_coverage(&content);
+            }
+        } else if self.config_source.is_none() {
+            let pyproject = self.rootdir.join("pyproject.toml");
+            if pyproject.is_file() {
+                if let Ok(content) = fs::read_to_string(&pyproject) {
+                    if let Ok(doc) = toml::from_str::<toml::Value>(&content) {
+                        self.apply_toml_coverage(&doc);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn apply_file(&mut self, path: &Path) -> Result<()> {
@@ -147,15 +213,30 @@ impl AmerimConfig {
         }
         if let Some(tbl) = doc
             .get("tool")
+            .and_then(|t| t.get("pytest_env"))
+            .and_then(|o| o.as_table())
+        {
+            self.apply_toml_pytest_env_table(tbl);
+        }
+        if let Some(tbl) = doc
+            .get("tool")
             .and_then(|t| t.get("amerim"))
             .and_then(|o| o.as_table())
         {
             self.apply_toml_table(tbl);
         }
+        self.apply_toml_coverage(&doc);
         Ok(())
     }
 
     fn apply_toml_table(&mut self, tbl: &toml::map::Map<String, toml::Value>) {
+        // Store all raw values for `config.getini(...)` / `parser.addini(...)`
+        for (k, v) in tbl {
+            if let Ok(jv) = serde_json::to_value(v) {
+                self.ini_values.insert(k.clone(), jv);
+            }
+        }
+
         if let Some(v) = toml_string_list(tbl.get("testpaths")) {
             self.testpaths = v;
         }
@@ -180,6 +261,16 @@ impl AmerimConfig {
         if let Some(b) = tbl.get("xfail_strict").and_then(|v| v.as_bool()) {
             self.xfail_strict = b;
         }
+        if let Some(b) = tbl.get("randomly").and_then(|v| v.as_bool()) {
+            self.randomly = b;
+        }
+        if let Some(v) = tbl.get("randomly_seed") {
+            if let Some(s) = v.as_str() {
+                self.randomly_seed = Some(s.to_string());
+            } else if let Some(n) = v.as_integer() {
+                self.randomly_seed = Some(n.to_string());
+            }
+        }
         if let Some(t) = tbl
             .get("timeout")
             .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
@@ -196,68 +287,228 @@ impl AmerimConfig {
                     .collect();
             }
         }
+        if let Some(v) = tbl.get("env") {
+            if let Some(arr) = v.as_array() {
+                for item in arr {
+                    if let Some(line) = item.as_str() {
+                        if let Some(rule) = parse_env_line(line) {
+                            self.env.push(rule);
+                        }
+                    }
+                }
+            } else if let Some(s) = v.as_str() {
+                for line in s.lines() {
+                    if let Some(rule) = parse_env_line(line) {
+                        self.env.push(rule);
+                    }
+                }
+            } else if let Some(sub) = v.as_table() {
+                self.apply_toml_pytest_env_table(sub);
+            }
+        }
+    }
+
+    fn apply_toml_pytest_env_table(&mut self, tbl: &toml::map::Map<String, toml::Value>) {
+        for (raw_key, val) in tbl {
+            let (key, prefix_skip, prefix_transform) = strip_env_prefixes(raw_key);
+            if key.is_empty() {
+                continue;
+            }
+            match val {
+                toml::Value::Table(sub) => {
+                    let unset = sub.get("unset").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let skip_if_set = sub
+                        .get("skip_if_set")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(prefix_skip);
+                    let transform = sub
+                        .get("transform")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(prefix_transform);
+                    let value = sub
+                        .get("value")
+                        .map(toml_scalar_to_string)
+                        .unwrap_or_default();
+                    self.env.push(EnvRule {
+                        key,
+                        value,
+                        skip_if_set,
+                        transform,
+                        unset,
+                    });
+                }
+                other => {
+                    self.env.push(EnvRule {
+                        key,
+                        value: toml_scalar_to_string(other),
+                        skip_if_set: prefix_skip,
+                        transform: prefix_transform,
+                        unset: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn apply_toml_coverage(&mut self, doc: &toml::Value) {
+        let Some(cov) = doc.get("tool").and_then(|t| t.get("coverage")) else {
+            return;
+        };
+        if let Some(run) = cov.get("run").and_then(|r| r.as_table()) {
+            if let Some(v) = toml_string_list(run.get("source")) {
+                self.coverage.source = v;
+            }
+            if let Some(v) = toml_string_list(run.get("omit")) {
+                self.coverage.omit = v;
+            }
+            if let Some(v) = toml_string_list(run.get("include")) {
+                self.coverage.include = v;
+            }
+            if let Some(b) = run.get("branch").and_then(|v| v.as_bool()) {
+                self.coverage.branch = b;
+            }
+        }
+        if let Some(rep) = cov.get("report").and_then(|r| r.as_table()) {
+            if let Some(f) = rep
+                .get("fail_under")
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+            {
+                self.coverage.fail_under = Some(f);
+            }
+            if let Some(b) = rep.get("show_missing").and_then(|v| v.as_bool()) {
+                self.coverage.show_missing = b;
+            }
+            if let Some(b) = rep.get("skip_covered").and_then(|v| v.as_bool()) {
+                self.coverage.skip_covered = b;
+            }
+            if let Some(v) = toml_string_list(rep.get("exclude_lines"))
+                .or_else(|| toml_string_list(rep.get("exclude_also")))
+            {
+                self.coverage.exclude_lines.extend(v);
+            }
+        }
     }
 
     fn apply_ini(&mut self, content: &str) {
         let sections = parse_simple_ini(content);
-        let section = sections
+        if let Some(map) = sections
             .get("pytest")
             .or_else(|| sections.get("tool:pytest"))
-            .or_else(|| sections.get("amerim"));
-        let Some(map) = section else {
-            return;
-        };
+            .or_else(|| sections.get("amerim"))
+        {
+            for (k, v) in map {
+                self.ini_values
+                    .insert(k.clone(), serde_json::Value::String(v.clone()));
+            }
 
-        if let Some(v) = map.get("testpaths") {
-            let items = split_ws_or_lines(v);
-            if !items.is_empty() {
-                self.testpaths = items;
+            if let Some(v) = map.get("testpaths") {
+                let items = split_ws_or_lines(v);
+                if !items.is_empty() {
+                    self.testpaths = items;
+                }
+            }
+            if let Some(v) = map.get("python_files") {
+                let items = split_ws_or_lines(v);
+                if !items.is_empty() {
+                    self.python_files = items;
+                }
+            }
+            if let Some(v) = map.get("python_classes") {
+                let items = split_ws_or_lines(v);
+                if !items.is_empty() {
+                    self.python_classes = items;
+                }
+            }
+            if let Some(v) = map.get("python_functions") {
+                let items = split_ws_or_lines(v);
+                if !items.is_empty() {
+                    self.python_functions = items;
+                }
+            }
+            if let Some(v) = map.get("norecursedirs") {
+                let items = split_ws_or_lines(v);
+                if !items.is_empty() {
+                    self.norecursedirs = items;
+                }
+            }
+            if let Some(v) = map.get("pythonpath") {
+                self.pythonpath = split_ws_or_lines(v);
+            }
+            if let Some(v) = map.get("markers") {
+                self.markers = v
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+            if let Some(v) = map.get("xfail_strict") {
+                self.xfail_strict =
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+            }
+            if let Some(v) = map.get("timeout") {
+                if let Ok(t) = v.trim().parse::<f64>() {
+                    self.timeout = Some(t);
+                }
+            }
+            if let Some(v) = map.get("addopts") {
+                self.addopts = split_shell_words(v);
+            }
+            if let Some(v) = map.get("env") {
+                for line in v.lines() {
+                    if let Some(rule) = parse_env_line(line) {
+                        self.env.push(rule);
+                    }
+                }
             }
         }
-        if let Some(v) = map.get("python_files") {
-            let items = split_ws_or_lines(v);
-            if !items.is_empty() {
-                self.python_files = items;
+        self.apply_ini_coverage_sections(&sections);
+    }
+
+    fn apply_ini_coverage(&mut self, content: &str) {
+        let sections = parse_simple_ini(content);
+        self.apply_ini_coverage_sections(&sections);
+    }
+
+    fn apply_ini_coverage_sections(&mut self, sections: &HashMap<String, HashMap<String, String>>) {
+        if let Some(run) = sections.get("run").or_else(|| sections.get("coverage:run")) {
+            if let Some(v) = run.get("source") {
+                self.coverage.source = split_csv_or_lines(v);
+            }
+            if let Some(v) = run.get("omit") {
+                self.coverage.omit = split_csv_or_lines(v);
+            }
+            if let Some(v) = run.get("include") {
+                self.coverage.include = split_csv_or_lines(v);
+            }
+            if let Some(v) = run.get("branch") {
+                self.coverage.branch =
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
             }
         }
-        if let Some(v) = map.get("python_classes") {
-            let items = split_ws_or_lines(v);
-            if !items.is_empty() {
-                self.python_classes = items;
+        if let Some(rep) = sections
+            .get("report")
+            .or_else(|| sections.get("coverage:report"))
+        {
+            if let Some(v) = rep.get("fail_under") {
+                if let Ok(f) = v.trim().parse::<f64>() {
+                    self.coverage.fail_under = Some(f);
+                }
             }
-        }
-        if let Some(v) = map.get("python_functions") {
-            let items = split_ws_or_lines(v);
-            if !items.is_empty() {
-                self.python_functions = items;
+            if let Some(v) = rep.get("show_missing") {
+                self.coverage.show_missing =
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
             }
-        }
-        if let Some(v) = map.get("norecursedirs") {
-            let items = split_ws_or_lines(v);
-            if !items.is_empty() {
-                self.norecursedirs = items;
+            if let Some(v) = rep.get("skip_covered") {
+                self.coverage.skip_covered =
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
             }
-        }
-        if let Some(v) = map.get("pythonpath") {
-            self.pythonpath = split_ws_or_lines(v);
-        }
-        if let Some(v) = map.get("markers") {
-            self.markers = v
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-        }
-        if let Some(v) = map.get("xfail_strict") {
-            self.xfail_strict = matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
-        }
-        if let Some(v) = map.get("timeout") {
-            if let Ok(t) = v.trim().parse::<f64>() {
-                self.timeout = Some(t);
+            if let Some(v) = rep.get("exclude_lines").or_else(|| rep.get("exclude_also")) {
+                self.coverage.exclude_lines.extend(
+                    v.lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty()),
+                );
             }
-        }
-        if let Some(v) = map.get("addopts") {
-            self.addopts = split_shell_words(v);
         }
     }
 
@@ -278,12 +529,86 @@ impl AmerimConfig {
     }
 }
 
+fn strip_env_prefixes(raw: &str) -> (String, bool, bool) {
+    let mut s = raw.trim();
+    let mut skip_if_set = false;
+    let mut transform = true;
+    loop {
+        if let Some(rest) = s.strip_prefix("D:").or_else(|| s.strip_prefix("d:")) {
+            skip_if_set = true;
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("R:").or_else(|| s.strip_prefix("r:")) {
+            transform = false;
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    (s.trim().to_string(), skip_if_set, transform)
+}
+
+pub fn parse_env_line(line: &str) -> Option<EnvRule> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let (lhs, rhs) = trimmed.split_once('=')?;
+    let (key, skip_if_set, transform) = strip_env_prefixes(lhs);
+    if key.is_empty() {
+        return None;
+    }
+    Some(EnvRule {
+        key,
+        value: rhs.trim().to_string(),
+        skip_if_set,
+        transform,
+        unset: false,
+    })
+}
+
+fn toml_scalar_to_string(v: &toml::Value) -> String {
+    match v {
+        toml::Value::String(s) => s.clone(),
+        toml::Value::Integer(n) => n.to_string(),
+        toml::Value::Float(f) => f.to_string(),
+        toml::Value::Boolean(b) => b.to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn build_globset(patterns: &[String]) -> Result<GlobSet> {
     let mut b = GlobSetBuilder::new();
     for pat in patterns {
         b.add(Glob::new(pat).with_context(|| format!("invalid glob pattern: {pat}"))?);
     }
     Ok(b.build()?)
+}
+
+fn common_target_dir(cwd: &Path, target_paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for raw in target_paths {
+        let p = absolutize(cwd, raw);
+        if p.is_file() {
+            if let Some(parent) = p.parent() {
+                dirs.push(canonicalize_lossy(parent));
+            }
+        } else if p.exists() {
+            dirs.push(canonicalize_lossy(&p));
+        }
+    }
+    let first = dirs.first()?.clone();
+    if dirs.len() == 1 {
+        return Some(first);
+    }
+    let mut common = first;
+    for d in &dirs[1..] {
+        while !d.starts_with(&common) {
+            if !common.pop() {
+                return Some(cwd.to_path_buf());
+            }
+        }
+    }
+    Some(common)
 }
 
 fn find_root_and_config(start: &Path, fallback: &Path) -> (PathBuf, Option<PathBuf>) {
@@ -304,7 +629,10 @@ fn find_root_and_config(start: &Path, fallback: &Path) -> (PathBuf, Option<PathB
         let pyproject = dir.join("pyproject.toml");
         if pyproject.is_file() {
             if let Ok(text) = fs::read_to_string(&pyproject) {
-                if text.contains("[tool.pytest.ini_options]") || text.contains("[tool.amerim]") {
+                if text.contains("[tool.pytest.ini_options]")
+                    || text.contains("[tool.amerim]")
+                    || text.contains("[tool.pytest_env]")
+                {
                     return (dir.to_path_buf(), Some(pyproject));
                 }
             }
@@ -321,7 +649,8 @@ fn find_root_and_config(start: &Path, fallback: &Path) -> (PathBuf, Option<PathB
             }
         }
 
-        if git_root.is_none() && (dir.join(".git").exists() || dir.join("pyproject.toml").is_file()) {
+        if git_root.is_none() && (dir.join(".git").exists() || dir.join("pyproject.toml").is_file())
+        {
             git_root = Some(dir.to_path_buf());
         }
 
@@ -348,6 +677,14 @@ fn toml_string_list(val: Option<&toml::Value>) -> Option<Vec<String>> {
 
 fn split_ws_or_lines(s: &str) -> Vec<String> {
     s.split_whitespace().map(|w| w.to_string()).collect()
+}
+
+fn split_csv_or_lines(s: &str) -> Vec<String> {
+    s.lines()
+        .flat_map(|line| line.split(','))
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 pub fn split_shell_words(input: &str) -> Vec<String> {
@@ -401,7 +738,9 @@ fn parse_simple_ini(content: &str) -> HashMap<String, HashMap<String, String>> {
         if (raw_line.starts_with(' ') || raw_line.starts_with('\t')) && current_key.is_some() {
             if let (Some(sec), Some(k)) = (sections.get_mut(&current_section), &current_key) {
                 if let Some(val) = sec.get_mut(k) {
-                    val.push('\n');
+                    if !val.is_empty() {
+                        val.push('\n');
+                    }
                     val.push_str(trimmed);
                 }
             }
@@ -438,7 +777,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_pyproject_pytest_options() {
+    fn parses_pyproject_pytest_options_and_env_and_coverage() {
         let mut cfg = AmerimConfig::default();
         cfg.apply_toml(
             r#"
@@ -447,9 +786,28 @@ testpaths = ["tests", "integration"]
 python_files = ["check_*.py"]
 xfail_strict = true
 addopts = "-q --tb=line"
+custom_ini_key = "hello_world"
 markers = [
     "slow: marks tests as slow",
 ]
+env = [
+    "APP_MODE=test",
+    "D:DEFAULT_HOST=localhost",
+    "R:RAW_TMPL={HOME}",
+]
+
+[tool.pytest_env]
+DB_URL = { value = "sqlite:///:memory:", skip_if_set = true }
+REMOVE_ME = { unset = true }
+
+[tool.coverage.run]
+source = ["mypkg"]
+omit = ["*/migrations/*"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 85.5
+show_missing = true
 "#,
             Path::new("pyproject.toml"),
         )
@@ -460,10 +818,37 @@ markers = [
         assert!(cfg.xfail_strict);
         assert_eq!(cfg.addopts, vec!["-q", "--tb=line"]);
         assert_eq!(cfg.markers.len(), 1);
+        assert_eq!(
+            cfg.ini_values
+                .get("custom_ini_key")
+                .and_then(|v| v.as_str()),
+            Some("hello_world")
+        );
+
+        assert_eq!(cfg.env.len(), 5);
+        assert_eq!(cfg.env[0].key, "APP_MODE");
+        assert_eq!(cfg.env[0].value, "test");
+        assert!(!cfg.env[0].skip_if_set);
+        assert!(cfg.env[0].transform);
+
+        assert_eq!(cfg.env[1].key, "DEFAULT_HOST");
+        assert!(cfg.env[1].skip_if_set);
+
+        assert_eq!(cfg.env[2].key, "RAW_TMPL");
+        assert!(!cfg.env[2].transform);
+
+        assert!(cfg.env.iter().any(|r| r.key == "DB_URL" && r.skip_if_set));
+        assert!(cfg.env.iter().any(|r| r.key == "REMOVE_ME" && r.unset));
+
+        assert_eq!(cfg.coverage.source, vec!["mypkg"]);
+        assert_eq!(cfg.coverage.omit, vec!["*/migrations/*"]);
+        assert!(cfg.coverage.branch);
+        assert_eq!(cfg.coverage.fail_under, Some(85.5));
+        assert!(cfg.coverage.show_missing);
     }
 
     #[test]
-    fn parses_pytest_ini() {
+    fn parses_pytest_ini_with_env() {
         let mut cfg = AmerimConfig::default();
         cfg.apply_ini(
             r#"
@@ -473,10 +858,19 @@ python_functions = test_* spec_*
 markers =
     slow: slow test
     db: database test
+env =
+    FOO=bar
+    D:R:BAZ={UNTOUCHED}
 "#,
         );
         assert_eq!(cfg.testpaths, vec!["unit_tests"]);
         assert_eq!(cfg.python_functions, vec!["test_*", "spec_*"]);
         assert_eq!(cfg.markers.len(), 2);
+        assert_eq!(cfg.env.len(), 2);
+        assert_eq!(cfg.env[0].key, "FOO");
+        assert_eq!(cfg.env[0].value, "bar");
+        assert_eq!(cfg.env[1].key, "BAZ");
+        assert!(cfg.env[1].skip_if_set);
+        assert!(!cfg.env[1].transform);
     }
 }

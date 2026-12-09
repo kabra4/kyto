@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 use crate::discover::FileDiscovery;
 
 const CACHE_DIR_NAME: &str = ".amerim_cache";
-const DISCOVERY_SCHEMA_VERSION: u32 = 2;
+const DISCOVERY_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedFileEntry {
@@ -156,6 +156,22 @@ impl CacheStore {
 
     pub fn cache_dir(&self) -> &Path {
         &self.root
+    }
+
+    pub fn load_randomly_seed(&self) -> Option<u64> {
+        let path = self.root.join("randomly_seed.txt");
+        let text = fs::read_to_string(path).ok()?;
+        text.trim().parse::<u64>().ok()
+    }
+
+    pub fn save_randomly_seed(&self, seed: u64) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.root)?;
+        let path = self.root.join("randomly_seed.txt");
+        fs::write(path, seed.to_string())?;
+        Ok(())
     }
 }
 

@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod cli;
 pub mod config;
+pub mod coverage;
 pub mod discover;
 pub mod expr;
 pub mod ipc;
@@ -10,23 +11,27 @@ pub mod rewrite;
 pub mod worker;
 
 use anyhow::Result;
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::{CacheStore, hash_bytes};
 use crate::cli::{Cli, TargetSpec};
 use crate::config::AmerimConfig;
-use crate::discover::discover_tests;
+use crate::coverage::CoverageSession;
+use crate::discover::{discover_tests, find_initial_conftests_for_addoption};
 use crate::expr::FilterExpr;
 use crate::protocol::TestOutcome;
 use crate::reporter::{TerminalReporter, write_junit_xml};
 use crate::rewrite::rewrite_assertions;
 use crate::worker::{
-    build_worker_runtime_config, collect_dynamic_modules, run_test_modules,
+    WorkerInitError, build_worker_runtime_config, collect_dynamic_modules, collect_session_modules,
+    parse_custom_options, run_test_modules,
 };
 
 pub mod exit_code {
@@ -38,6 +43,7 @@ pub mod exit_code {
 }
 
 static INTERRUPT_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static COV_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// Install a process-wide `Ctrl+C` (`SIGINT`) handler once.
 /// First interrupt requests graceful worker shutdown + partial summary (exit code 2);
@@ -61,7 +67,9 @@ pub fn install_interrupt_handler() -> Arc<AtomicBool> {
 }
 
 /// Apply recognized pytest `addopts` flags when the user didn't explicitly set them on the CLI.
-fn apply_addopts(cli: &mut Cli, addopts: &[String]) {
+/// Returns any unrecognized custom option tokens from `addopts` (for `pytest_addoption`).
+fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
+    let mut custom_tokens = Vec::new();
     let mut i = 0;
     while i < addopts.len() {
         let tok = addopts[i].as_str();
@@ -74,6 +82,73 @@ fn apply_addopts(cli: &mut Cli, addopts: &[String]) {
             "--tb=long" => cli.tb = crate::cli::TbStyle::Long,
             "--tb=line" => cli.tb = crate::cli::TbStyle::Line,
             "--tb=no" => cli.tb = crate::cli::TbStyle::No,
+            "--cov-branch" => cli.cov_branch = true,
+            "--no-cov" => cli.no_cov = true,
+            "--randomly" => cli.randomly = true,
+            "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
+            "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
+            "-m" if i + 1 < addopts.len() && cli.mark.is_none() => {
+                cli.mark = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-m") && tok.len() > 2 && cli.mark.is_none() => {
+                cli.mark = Some(tok[2..].to_string());
+            }
+            "-k" if i + 1 < addopts.len() && cli.keyword.is_none() => {
+                cli.keyword = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-k") && tok.len() > 2 && cli.keyword.is_none() => {
+                cli.keyword = Some(tok[2..].to_string());
+            }
+            "--timeout" if i + 1 < addopts.len() && cli.timeout.is_none() => {
+                if let Ok(v) = addopts[i + 1].parse::<f64>() {
+                    cli.timeout = Some(v);
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--timeout=") && cli.timeout.is_none() => {
+                if let Ok(v) = tok["--timeout=".len()..].parse::<f64>() {
+                    cli.timeout = Some(v);
+                }
+            }
+            "--cov" => {
+                if i + 1 < addopts.len() && !addopts[i + 1].starts_with('-') {
+                    cli.cov.push(addopts[i + 1].clone());
+                    i += 1;
+                } else {
+                    cli.cov.push(".".to_string());
+                }
+            }
+            _ if tok.starts_with("--cov=") => {
+                cli.cov.push(tok["--cov=".len()..].to_string());
+            }
+            "--cov-report" if i + 1 < addopts.len() => {
+                cli.cov_report.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-report=") => {
+                cli.cov_report
+                    .push(tok["--cov-report=".len()..].to_string());
+            }
+            "--cov-fail-under" if i + 1 < addopts.len() && cli.cov_fail_under.is_none() => {
+                if let Ok(v) = addopts[i + 1].parse::<f64>() {
+                    cli.cov_fail_under = Some(v);
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-fail-under=") && cli.cov_fail_under.is_none() => {
+                if let Ok(v) = tok["--cov-fail-under=".len()..].parse::<f64>() {
+                    cli.cov_fail_under = Some(v);
+                }
+            }
+            "--randomly-seed" if i + 1 < addopts.len() && cli.randomly_seed.is_none() => {
+                cli.randomly_seed = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--randomly-seed=") && cli.randomly_seed.is_none() => {
+                cli.randomly_seed = Some(tok["--randomly-seed=".len()..].to_string());
+            }
             _ if tok.starts_with("--maxfail=") && cli.maxfail.is_none() => {
                 if let Ok(n) = tok["--maxfail=".len()..].parse::<usize>() {
                     cli.maxfail = Some(n);
@@ -87,30 +162,132 @@ fn apply_addopts(cli: &mut Cli, addopts: &[String]) {
                     cli.numprocesses = Some(tok[2..].to_string());
                 }
             }
-            _ => {}
+            _ => {
+                // Preserve unknown tokens from `addopts` for `pytest_addoption`
+                if tok.starts_with('-') || !custom_tokens.is_empty() {
+                    custom_tokens.push(tok.to_string());
+                }
+            }
         }
         i += 1;
     }
+    custom_tokens
+}
+
+fn generate_random_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let rs = RandomState::new();
+    let mut h = rs.build_hasher();
+    h.write_u64(nanos);
+    h.write_u32(std::process::id());
+    // Use 32-bit unsigned range matching `pytest-randomly`
+    h.finish() & 0xFFFF_FFFF
+}
+
+fn resolve_randomly_seed(cli: &Cli, config: &AmerimConfig, cache: &CacheStore) -> Option<u64> {
+    let enabled = cli.randomly_enabled() || config.randomly || config.randomly_seed.is_some();
+    if !enabled {
+        return None;
+    }
+    let spec = cli
+        .randomly_seed
+        .as_deref()
+        .or(config.randomly_seed.as_deref())
+        .unwrap_or("default");
+
+    let seed = match spec.trim() {
+        "" | "default" => generate_random_seed(),
+        "last" => cache.load_randomly_seed().unwrap_or_else(generate_random_seed),
+        other => {
+            if let Ok(n) = other.parse::<u64>() {
+                n
+            } else if let Ok(n) = other.parse::<i64>() {
+                n as u64
+            } else {
+                // Deterministic string seed hash
+                let hash = blake3::hash(other.as_bytes());
+                let bytes = hash.as_bytes();
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64
+            }
+        }
+    };
+    let _ = cache.save_randomly_seed(seed);
+    Some(seed)
 }
 
 pub fn run(mut cli: Cli) -> Result<i32> {
     let total_start = Instant::now();
     let interrupted = install_interrupt_handler();
 
-    let target_paths: Vec<PathBuf> = cli
+    let initial_target_paths: Vec<PathBuf> = cli
         .targets
         .iter()
         .map(|s| TargetSpec::parse(s).path)
         .collect();
 
-    let config = AmerimConfig::load(
+    let mut config = AmerimConfig::load(
         cli.rootdir.as_deref(),
         cli.config_file.as_deref(),
-        &target_paths,
+        &initial_target_paths,
     )?;
 
-    if !config.addopts.is_empty() {
-        apply_addopts(&mut cli, &config.addopts);
+    if let Some(ref cov_cfg) = cli.cov_config {
+        config.load_coveragerc_fallback(Some(cov_cfg))?;
+    }
+
+    let addopts_custom = if !config.addopts.is_empty() {
+        apply_addopts(&mut cli, &config.addopts)
+    } else {
+        Vec::new()
+    };
+
+    // Resolve custom CLI options (`pytest_addoption`) when unknown flags were supplied on CLI or addopts.
+    if !cli.pending_custom_tokens.is_empty() || !addopts_custom.is_empty() {
+        let (initial_cfs, has_addoption) =
+            find_initial_conftests_for_addoption(&config, &initial_target_paths);
+
+        if !cli.pending_custom_tokens.is_empty() {
+            if !has_addoption {
+                let bad: Vec<&str> = cli
+                    .extra_args
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect();
+                eprintln!("amerim: error: unrecognized arguments: {}", bad.join(" "));
+                return Ok(exit_code::USAGE_ERROR);
+            }
+            let py = worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?;
+            let mut combined_tokens = addopts_custom.clone();
+            combined_tokens.extend(cli.pending_custom_tokens.iter().cloned());
+            let parsed = parse_custom_options(
+                &py,
+                &config,
+                &initial_cfs,
+                &combined_tokens,
+                &interrupted,
+            )?;
+            if !parsed.ok {
+                eprintln!(
+                    "amerim: error: {}",
+                    parsed
+                        .error
+                        .unwrap_or_else(|| "invalid custom option".to_string())
+                );
+                return Ok(exit_code::USAGE_ERROR);
+            }
+            // Replace heuristic target list with exact argparse-disambiguated targets + any `--` forced targets!
+            let mut resolved_targets = parsed.remaining_targets;
+            resolved_targets.append(&mut cli.forced_targets);
+            cli.targets = resolved_targets;
+            cli.extra_args = parsed.consumed_args;
+            cli.pending_custom_tokens.clear();
+        } else if has_addoption {
+            // Only addopts had custom flags; forward them to pytest_addoption.
+            cli.extra_args = addopts_custom;
+        }
     }
 
     // Parse -k and -m expressions early so syntax errors return exit code 4 (UsageError).
@@ -148,14 +325,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     );
     let mut cache = CacheStore::open(&config.rootdir, !cli.no_cache, cfg_fp);
 
+    let randomly_seed = resolve_randomly_seed(&cli, &config, &cache);
+
     let prev_lastfailed = if cli.last_failed || cli.failed_first {
         cache.load_lastfailed()
     } else {
         Vec::new()
     };
 
-    // If --lf is set and there were no previous failures, pytest runs all tests unless empty.
-    // Match pytest's default `--lfnf=all` behavior when cache is empty!
+    // If --lf is set and there were no previous failures, match pytest's default `--lfnf=all` behavior.
     let lf_filter: Option<&[String]> = if cli.last_failed && !prev_lastfailed.is_empty() {
         Some(&prev_lastfailed)
     } else {
@@ -202,6 +380,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             lf_filter,
             k_expr.as_ref(),
             m_expr.as_ref(),
+            randomly_seed,
             &interrupted,
         );
     }
@@ -212,9 +391,13 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             .iter()
             .filter_map(|id| id.split("::").next())
             .collect();
-        discovery
-            .modules
-            .sort_by_key(|m| if failed_files.contains(m.rel_path.as_str()) { 0 } else { 1 });
+        discovery.modules.sort_by_key(|m| {
+            if failed_files.contains(m.rel_path.as_str()) {
+                0
+            } else {
+                1
+            }
+        });
     }
 
     if discovery.modules.is_empty() {
@@ -230,6 +413,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             discovery.total_files_scanned,
             discovery.cache_hits,
             discovery_dur,
+            randomly_seed,
         );
         reporter.print_final_summary(
             &[],
@@ -245,15 +429,49 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         });
     }
 
+    // Set up coverage session & shard directory if `--cov` is enabled
+    let cov_session: Option<CoverageSession> = if cli.coverage_enabled() {
+        let seq = COV_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let shard_dir = std::env::temp_dir().join(format!(
+            "amerim_cov_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        match CoverageSession::from_cli_and_config(&cli, &config, shard_dir) {
+            Ok(cs) => Some(cs),
+            Err(err) => {
+                eprintln!("amerim: error: {err}");
+                return Ok(exit_code::USAGE_ERROR);
+            }
+        }
+    } else {
+        None
+    };
+
+    let use_session_mode = cli.effective_workers() == 1
+        && (discovery.has_collection_modifyitems_hook
+            || discovery.has_session_hooks
+            || discovery.has_configure_hook
+            || discovery.has_makereport_hook
+            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
+
     let runtime_cfg = build_worker_runtime_config(
         &cli,
         &config,
+        discovery.all_conftests.clone(),
         lf_filter.map(|s| s.to_vec()),
         if cli.failed_first && !prev_lastfailed.is_empty() {
             Some(prev_lastfailed.clone())
         } else {
             None
         },
+        randomly_seed,
+        cov_session
+            .as_ref()
+            .map(|c| c.source_root_strings())
+            .unwrap_or_default(),
+        cov_session.as_ref().map(|c| c.shard_dir.clone()),
+        use_session_mode,
     )?;
 
     let effective_workers = runtime_cfg.workers.min(discovery.modules.len()).max(1);
@@ -267,9 +485,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         discovery.total_files_scanned,
         discovery.cache_hits,
         discovery_dur,
+        randomly_seed,
     );
 
-    let run_outcome = run_test_modules(
+    let run_outcome = match run_test_modules(
         &runtime_cfg,
         &discovery.modules,
         &cache,
@@ -277,7 +496,23 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         |rec| {
             reporter.on_test_result(rec);
         },
-    )?;
+    ) {
+        Ok(o) => o,
+        Err(err) => {
+            if let Some(cs) = &cov_session {
+                let _ = fs::remove_dir_all(&cs.shard_dir);
+            }
+            if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
+                eprintln!("amerim: error: {}", init_err.message);
+                return Ok(if init_err.usage_error {
+                    exit_code::USAGE_ERROR
+                } else {
+                    exit_code::INTERRUPTED_OR_ERROR
+                });
+            }
+            return Err(err);
+        }
+    };
 
     reporter.finish_progress_line();
     reporter.print_failures(&run_outcome.results);
@@ -287,6 +522,17 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
 
     reporter.print_short_summary(&run_outcome.results);
+
+    // Finalize coverage shards and emit coverage reports (unless interrupted)
+    let mut cov_threshold_ok = true;
+    if let Some(ref cs) = cov_session {
+        if !run_outcome.interrupted {
+            let (_, passed_cov) = cs.finalize_and_report(reporter.use_color, cli.quiet)?;
+            cov_threshold_ok = passed_cov;
+        } else {
+            let _ = fs::remove_dir_all(&cs.shard_dir);
+        }
+    }
 
     let total_deselected = discovery.static_deselected_count + run_outcome.runtime_deselected;
     let total_elapsed = total_start.elapsed();
@@ -298,11 +544,14 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         run_outcome.interrupted,
     );
 
-    // Update lastfailed cache for `--lf` / `--ff`
+    // Update lastfailed cache for `--lf` / `--ff` (parent test nodeids only)
     if !cli.no_cache {
         let updated_failed: Vec<String> = if lf_filter.is_some() {
             let mut set: BTreeSet<String> = prev_lastfailed.into_iter().collect();
             for r in &run_outcome.results {
+                if r.is_subtest {
+                    continue;
+                }
                 if r.outcome.is_failure() {
                     set.insert(r.nodeid.clone());
                 } else if r.outcome == TestOutcome::Passed {
@@ -314,7 +563,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             run_outcome
                 .results
                 .iter()
-                .filter(|r| r.outcome.is_failure())
+                .filter(|r| !r.is_subtest && r.outcome.is_failure())
                 .map(|r| r.nodeid.clone())
                 .collect()
         };
@@ -329,7 +578,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     if run_outcome.interrupted {
         return Ok(exit_code::INTERRUPTED_OR_ERROR);
     }
-    if run_outcome.results.is_empty() {
+    let non_subtest_count = run_outcome.results.iter().filter(|r| !r.is_subtest).count();
+    if non_subtest_count == 0 {
         return Ok(exit_code::NO_TESTS_COLLECTED);
     }
     let has_collect_err = run_outcome
@@ -340,7 +590,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     if has_collect_err && !run_outcome.results.iter().any(|r| r.phase != "collect") {
         Ok(exit_code::INTERRUPTED_OR_ERROR)
-    } else if has_failures {
+    } else if has_failures || !cov_threshold_ok {
         Ok(exit_code::TESTS_FAILED)
     } else {
         Ok(exit_code::OK)
@@ -358,8 +608,90 @@ fn run_collect_only(
     lf_filter: Option<&[String]>,
     k_expr: Option<&FilterExpr>,
     _m_expr: Option<&FilterExpr>,
+    randomly_seed: Option<u64>,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<i32> {
+    let needs_session_collect = !cli.static_collect
+        && (discovery.has_collection_modifyitems_hook
+            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
+
+    if needs_session_collect {
+        let mut errors: Vec<(String, String)> = Vec::new();
+        let mut runnable_mods = Vec::new();
+        for m in &discovery.modules {
+            if let Some(ref err) = m.parse_error {
+                errors.push((m.rel_path.clone(), err.clone()));
+            } else {
+                runnable_mods.push(m.clone());
+            }
+        }
+
+        let runtime_cfg = build_worker_runtime_config(
+            cli,
+            config,
+            discovery.all_conftests.clone(),
+            lf_filter.map(|s| s.to_vec()),
+            None,
+            randomly_seed,
+            Vec::new(),
+            None,
+            true,
+        )?;
+        let session_res = match collect_session_modules(
+            &runtime_cfg,
+            &runnable_mods,
+            cache,
+            interrupted,
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
+                    eprintln!("amerim: error: {}", init_err.message);
+                    return Ok(if init_err.usage_error {
+                        exit_code::USAGE_ERROR
+                    } else {
+                        exit_code::INTERRUPTED_OR_ERROR
+                    });
+                }
+                return Err(err);
+            }
+        };
+        if interrupted.load(Ordering::SeqCst) {
+            return Ok(exit_code::INTERRUPTED_OR_ERROR);
+        }
+        errors.extend(session_res.errors);
+        for nid in &session_res.nodeids {
+            println!("{nid}");
+        }
+        for (file, err) in &errors {
+            eprintln!("ERROR collecting {file}:\n{err}");
+        }
+        if cli.quiet == 0 {
+            let total_deselected = discovery.static_deselected_count + session_res.deselected;
+            if let Some(seed) = randomly_seed {
+                println!("\nUsing --randomly-seed={seed}");
+            }
+            println!(
+                "\n{} tests collected{} in {:.3}s (rust AST scan: {:.1}ms, session hooks applied)",
+                session_res.nodeids.len(),
+                if total_deselected > 0 {
+                    format!(" ({total_deselected} deselected)")
+                } else {
+                    String::new()
+                },
+                total_start.elapsed().as_secs_f64(),
+                discovery_dur.as_secs_f64() * 1000.0,
+            );
+        }
+        return if !errors.is_empty() {
+            Ok(exit_code::INTERRUPTED_OR_ERROR)
+        } else if session_res.nodeids.is_empty() {
+            Ok(exit_code::NO_TESTS_COLLECTED)
+        } else {
+            Ok(exit_code::OK)
+        };
+    }
+
     let dynamic_mods: Vec<_> = if cli.static_collect {
         Vec::new()
     } else {
@@ -372,9 +704,31 @@ fn run_collect_only(
     };
 
     let dynamic_results = if !dynamic_mods.is_empty() {
-        let runtime_cfg =
-            build_worker_runtime_config(cli, config, lf_filter.map(|s| s.to_vec()), None)?;
-        collect_dynamic_modules(&runtime_cfg, &dynamic_mods, cache, interrupted)?
+        let runtime_cfg = build_worker_runtime_config(
+            cli,
+            config,
+            discovery.all_conftests.clone(),
+            lf_filter.map(|s| s.to_vec()),
+            None,
+            randomly_seed,
+            Vec::new(),
+            None,
+            false,
+        )?;
+        match collect_dynamic_modules(&runtime_cfg, &dynamic_mods, cache, interrupted) {
+            Ok(r) => r,
+            Err(err) => {
+                if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
+                    eprintln!("amerim: error: {}", init_err.message);
+                    return Ok(if init_err.usage_error {
+                        exit_code::USAGE_ERROR
+                    } else {
+                        exit_code::INTERRUPTED_OR_ERROR
+                    });
+                }
+                return Err(err);
+            }
+        }
     } else {
         Default::default()
     };
