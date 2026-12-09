@@ -1,0 +1,18 @@
+.github/workflows/ci.yml
+  h_6181359c4b34ed 6-8,10-20,30-31,34-35,39-41,45
+.github/workflows/release.yml
+  h_6181359c4b34ed 28,35,47,53,65,71,80
+tests/integration.rs
+  h_6181359c4b34ed 509-511,791-793,2352-2356
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "37f0f9e09b30114e27f8d2d82166fbd0f5d8a7ca",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
