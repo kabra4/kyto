@@ -82,6 +82,32 @@ impl ShowCapture {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FallbackMode {
+    Auto,
+    Always,
+    Never,
+}
+
+impl FallbackMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FallbackMode::Auto => "auto",
+            FallbackMode::Always => "always",
+            FallbackMode::Never => "never",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "true" | "1" | "yes" | "on" => Some(FallbackMode::Auto),
+            "always" | "force" => Some(FallbackMode::Always),
+            "never" | "off" | "false" | "0" | "no" => Some(FallbackMode::Never),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Parser, Clone)]
 #[command(
     name = "kyto",
@@ -289,6 +315,18 @@ pub struct Cli {
     /// Print Rust-rewritten Python source for discovered test files and exit
     #[arg(long = "show-rewrite")]
     pub show_rewrite: bool,
+
+    /// Early-load or disable pytest plugins (e.g. -p myplugin, -p no:django)
+    #[arg(short = 'p', value_name = "NAME", action = clap::ArgAction::Append)]
+    pub plugins: Vec<String>,
+
+    /// Automatic pytest fallback mode: auto, always, or never
+    #[arg(long = "fallback", value_enum, env = "KYTO_FALLBACK")]
+    pub fallback: Option<FallbackMode>,
+
+    /// Disable automatic fallback to pytest (alias for --fallback=never)
+    #[arg(long = "no-fallback")]
+    pub no_fallback: bool,
 
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
@@ -561,6 +599,13 @@ impl Cli {
     pub fn randomly_enabled(&self) -> bool {
         self.randomly || self.randomly_seed.is_some()
     }
+
+    pub fn effective_fallback_mode(&self, config_mode: Option<FallbackMode>) -> FallbackMode {
+        if self.show_rewrite || self.no_fallback {
+            return FallbackMode::Never;
+        }
+        self.fallback.or(config_mode).unwrap_or(FallbackMode::Auto)
+    }
 }
 
 /// A parsed CLI target, splitting `path/to/test.py::Class::method[param]` into file path + optional selector.
@@ -677,5 +722,38 @@ mod tests {
         assert_eq!(cli.effective_workers(), 1);
         assert_eq!(cli.log_cli_level.as_deref(), Some("INFO"));
         assert!(cli.disable_warnings);
+    }
+
+    #[test]
+    fn parses_fallback_and_plugin_flags() {
+        let argv: Vec<String> = [
+            "kyto",
+            "-p",
+            "no:django",
+            "-pmy_plugin",
+            "--fallback=never",
+            "tests/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+        assert_eq!(cli.plugins, vec!["no:django", "my_plugin"]);
+        assert_eq!(cli.fallback, Some(FallbackMode::Never));
+        assert_eq!(
+            cli.effective_fallback_mode(Some(FallbackMode::Always)),
+            FallbackMode::Never
+        );
+
+        let argv2: Vec<String> = ["kyto", "--no-fallback", "tests/"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let cli2 = Cli::parse_from_with_extra_args(&argv2).unwrap();
+        assert!(cli2.no_fallback);
+        assert_eq!(
+            cli2.effective_fallback_mode(Some(FallbackMode::Always)),
+            FallbackMode::Never
+        );
     }
 }

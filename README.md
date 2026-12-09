@@ -29,6 +29,7 @@ No test rewrites. Works alongside installed `pytest` (7 / 8 / 9) or completely s
 - **Warm Python worker pool** — Ships an embedded zero-dependency Python runtime over Unix sockets (and authenticated loopback TCP on Windows) completely isolated from `stdin`/`stdout`/`stderr`, enabling native `-n auto` work-stealing, per-test `--timeout` watchdogs, graceful `Ctrl+C` (`SIGINT`), and `--reruns`.
 - **Deep pytest semantic parity** — Fixture shadowing (`def db(db):`), scoped parametrized fixture grouping, dynamic callable scopes, xunit module/class/function hooks, core `conftest.py` hooks, `--import-mode=importlib|prepend|append`, warnings control (`-W` / `filterwarnings`), `unittest.TestCase` & `IsolatedAsyncioTestCase`, and native `async def` tests/fixtures.
 - **Batteries included** — Built-in parallel coverage (`--cov` via PEP 669 + shard merging), `mocker`, `pytest-env`, `pytest-randomly`, `pytest-subtests`, JUnit XML, `--lf`/`--ff`, `-r` summary flags, `--log-cli-level`, `--show-capture`, and interactive `--pdb` / `--trace` / `breakpoint()` with TTY passthrough.
+- **Automatic pytest fallback** — Fast pure-Rust detection of unsupported third-party `pytest11` plugins (`pytest-django`, Hypothesis, custom `pluggy` plugins), `pytest_plugins`, unsupported `conftest.py` hooks, and unsupported flags/config, delegating cleanly to `pytest` with full TTY/exit-code passthrough (`--fallback=auto|always|never`, `--no-fallback`, `fallback_ignore_plugins`).
 
 ---
 
@@ -104,13 +105,15 @@ kyto --randomly tests/                         # Shuffle tests & reseed RNGs det
 kyto --randomly-seed=last tests/               # Replay the previous random order
 ```
 
-**Debugging, logs, warnings & import modes**
+**Debugging, logs, warnings, import modes & fallback**
 
 ```bash
 kyto --pdb --show-capture=log tests/           # Interactive pdb with TTY passthrough & log capture
 kyto --import-mode=importlib -W error -ra      # Modern src/ imports, strict warnings, full summary
 kyto --log-cli-level=INFO tests/               # Stream live logs during execution
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
+kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
+kyto -p no:django tests/unit/                  # Disable a plugin to run pure unit tests natively in kyto
 ```
 
 ---
@@ -182,6 +185,7 @@ flowchart LR
 | `src/cli.rs` | Pytest-compatible CLI flags, nodeid parsing, and custom `pytest_addoption` passthrough |
 | `src/config.rs` | Config discovery & parsing (`pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `kyto.toml`, `.coveragerc`, `pytest-env`) |
 | `src/discover.rs` | Parallel static AST test, fixture, mark, parametrize, and hook discovery via Ruff + Rayon |
+| `src/fallback.rs` | Pure-Rust `pytest11` plugin scanner, 3-tier compatibility classifier, and clean `pytest` delegation |
 | `src/rewrite.rs` | Rust source-to-source Python `assert` rewriter with exact line preservation & lazy nested sub-expressions |
 | `src/expr.rs` | Pytest `-k` and `-m` boolean expression parser & evaluator |
 | `src/cache.rs` | `.kyto_cache/` management (`blake3` discovery/rewrite caches, `lastfailed.json`, `randomly_seed.txt`) |
@@ -217,7 +221,7 @@ python3 benches/compare_pytest.py
 
 The goal: switching from pytest never makes a suite fail, skip or pass differently.
 
-- [ ] **Automatic pytest fallback** *(in progress)* — detect unsupported plugins, flags and config (e.g. `pytest-django`, Hypothesis, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
+- [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. `pytest-django`, Hypothesis, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
 - [ ] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
 - [ ] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change

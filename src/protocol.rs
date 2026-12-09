@@ -97,6 +97,10 @@ pub enum HostCommand {
         log_format: Option<String>,
         #[serde(default)]
         log_date_format: Option<String>,
+        #[serde(default)]
+        fallback_auto: bool,
+        #[serde(default)]
+        suppressed_plugins: Vec<String>,
     },
     CollectModule {
         rel_path: String,
@@ -234,6 +238,9 @@ pub enum WorkerEvent {
         message: String,
         #[serde(default)]
         usage_error: bool,
+    },
+    FallbackRequired {
+        reason: String,
     },
     Collected {
         rel_path: String,

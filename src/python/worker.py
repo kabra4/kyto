@@ -774,6 +774,155 @@ class _KytoUsageError(Exception):
     pass
 
 
+class _KytoFallbackRequired(Exception):
+    pass
+
+
+_KYTO_BUILTIN_PLUGINS = frozenset({
+    "pytest",
+    "pytest-xdist", "xdist", "xdist-looponfail",
+    "pytest-cov", "cov",
+    "pytest-mock", "mock",
+    "pytest-timeout", "timeout",
+    "pytest-rerunfailures", "rerunfailures",
+    "pytest-randomly", "randomly",
+    "pytest-env", "env",
+    "pytest-subtests", "subtests", "subtests-plugin",
+    "cacheprovider", "capture", "logging", "junitxml", "warnings",
+    "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
+    "unittest", "skipping", "debugging", "assertion", "terminal",
+    "faulthandler", "nose", "runner", "python", "main", "helpconfig",
+    "reports", "recwarn",
+})
+
+_KYTO_DORMANT_PLUGINS = frozenset({
+    "anyio",
+    "asyncio", "pytest-asyncio",
+    "faker",
+    "hypothesis", "hypothesispytest",
+    "typeguard",
+    "jaxtyping",
+    "respx",
+    "responses",
+    "time-machine",
+    "freezegun", "pytest-freezegun",
+    "pytest-httpx",
+    "pytest-httpserver", "httpserver",
+    "syrupy",
+    "inline-snapshot",
+    "benchmark", "pytest-benchmark",
+    "playwright", "pytest-playwright",
+})
+
+
+def _norm_plugin_name(raw: str) -> str:
+    return raw.strip().lower().replace("_", "-").replace(".", "-")
+
+
+def _plugin_suppressed(ep_name: str, dist_name: str, suppressed: set) -> bool:
+    if not suppressed:
+        return False
+    for raw in (ep_name, dist_name):
+        n = _norm_plugin_name(raw)
+        if not n:
+            continue
+        if n in suppressed:
+            return True
+        if n.startswith("pytest-") and n[len("pytest-"):] in suppressed:
+            return True
+        if f"pytest-{n}" in suppressed:
+            return True
+    return False
+
+
+def _scan_exotic_pytest11_plugins(suppressed: set) -> Optional[str]:
+    """Fast <1ms os.scandir safety net over real sys.path for eager third-party pytest11 plugins."""
+    seen_dirs = set()
+    for sp in sys.path:
+        if not sp or not os.path.isdir(sp):
+            continue
+        try:
+            real_sp = os.path.realpath(sp)
+        except OSError:
+            real_sp = sp
+        if real_sp in seen_dirs:
+            continue
+        seen_dirs.add(real_sp)
+        try:
+            with os.scandir(sp) as it:
+                for ent in it:
+                    name = ent.name
+                    if name.endswith(".dist-info"):
+                        ep_file = os.path.join(ent.path, "entry_points.txt")
+                        dist = _norm_plugin_name(name[:-len(".dist-info")].split("-", 1)[0])
+                    elif name.endswith(".egg-info"):
+                        ep_file = os.path.join(ent.path, "entry_points.txt")
+                        dist = _norm_plugin_name(name[:-len(".egg-info")].split("-", 1)[0])
+                    elif name.endswith(".egg") and ent.is_dir():
+                        ep_file = os.path.join(ent.path, "EGG-INFO", "entry_points.txt")
+                        dist = _norm_plugin_name(name[:-len(".egg")].split("-", 1)[0])
+                    else:
+                        continue
+                    if not os.path.isfile(ep_file):
+                        continue
+                    try:
+                        with open(ep_file, "r", encoding="utf-8", errors="ignore") as fh:
+                            txt = fh.read()
+                    except OSError:
+                        continue
+                    if "pytest11" not in txt:
+                        continue
+                    in_sec = False
+                    for raw_line in txt.splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith(("#", ";")):
+                            continue
+                        if line.startswith("[") and line.endswith("]"):
+                            in_sec = line[1:-1].strip() == "pytest11"
+                            continue
+                        if not in_sec or "=" not in line:
+                            continue
+                        ep_name = line.split("=", 1)[0].strip()
+                        if not ep_name:
+                            continue
+                        ep_norm = _norm_plugin_name(ep_name)
+                        if _plugin_suppressed(ep_name, dist, suppressed):
+                            continue
+                        if ep_norm in _KYTO_BUILTIN_PLUGINS or dist in _KYTO_BUILTIN_PLUGINS:
+                            continue
+                        if ep_norm in _KYTO_DORMANT_PLUGINS or dist in _KYTO_DORMANT_PLUGINS:
+                            continue
+                        return f"unsupported pytest plugin installed: '{ep_name}' (from {dist})"
+        except OSError:
+            continue
+    return None
+
+
+def _check_mod_pytest_plugins(mod: types.ModuleType, label: str, suppressed: set) -> Optional[str]:
+    raw = getattr(mod, "pytest_plugins", None)
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(x) for x in raw if x]
+    else:
+        return f"{label} declares dynamic pytest_plugins"
+    unsupported = []
+    for item in items:
+        s = item.strip()
+        if not s:
+            continue
+        if _plugin_suppressed(s, s, suppressed):
+            continue
+        if _norm_plugin_name(s) in _KYTO_BUILTIN_PLUGINS:
+            continue
+        unsupported.append(s)
+    if unsupported:
+        return f"{label} declares pytest_plugins ({', '.join(unsupported)})"
+    return None
+
+
 class _StashKey:
     """Minimal pytest.StashKey-compatible unique key."""
     pass
@@ -2653,12 +2802,16 @@ class _PluginManager:
     def __init__(self, hook_manager: "_HookManager") -> None:
         self._hooks = hook_manager
         self._plugins: Dict[str, Any] = {}
+        self._added_hookspecs: bool = False
 
     def register(self, plugin: Any, name: Optional[str] = None) -> str:
         pname = name or getattr(plugin, "__name__", None) or f"plugin_{id(plugin)}"
         self._plugins[pname] = plugin
         self._hooks.register_plugin(plugin)
         return pname
+
+    def add_hookspecs(self, module_or_class: Any) -> None:
+        self._added_hookspecs = True
 
     def unregister(self, plugin: Any = None, name: Optional[str] = None) -> Any:
         if name and name in self._plugins:
@@ -2850,6 +3003,10 @@ class _HookManager:
 
     def has_hooks(self, hook_name: str) -> bool:
         return bool(self._entries.get(hook_name))
+
+    def find_unsupported_hooks(self) -> List[str]:
+        supported = set(self.SUPPORTED_HOOKS) | {"pytest_generate_tests"}
+        return sorted(h for h in self._entries.keys() if h not in supported)
 
     def _ordered_entries(
         self,
@@ -3960,6 +4117,8 @@ class _WorkerRunner:
         self.user_cache: Optional[_UserCache] = None
         self.parser = _Parser()
         self.hook_manager = _HookManager()
+        self._fallback_auto: bool = False
+        self._suppressed_plugins: set = set()
         self.config_obj: Optional[_KytoConfigObj] = None
         self.session: Optional[_Session] = None
         self._configured = False
@@ -4443,6 +4602,8 @@ class _WorkerRunner:
             self.xfail_strict = bool(cmd.get("xfail_strict", False))
             self.worker_id = str(cmd.get("worker_id") or "master")
             os.environ["KYTO_WORKER_ID"] = self.worker_id
+            self._fallback_auto = bool(cmd.get("fallback_auto", False))
+            self._suppressed_plugins = {_norm_plugin_name(p) for p in cmd.get("suppressed_plugins", [])}
 
             if cmd.get("k_expr"):
                 self.k_expr = _FilterExpr.parse(cmd["k_expr"])
@@ -4455,6 +4616,12 @@ class _WorkerRunner:
 
             # Configure sys.path respecting `--import-mode` and explicit `pythonpath`
             self._configure_sys_path(cmd.get("pythonpath", []))
+
+            # Runtime safety net for exotic sys.path layouts (Nix, Bazel, custom sitecustomize.py)
+            if self._fallback_auto and not os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+                exotic_reason = _scan_exotic_pytest11_plugins(self._suppressed_plugins)
+                if exotic_reason:
+                    raise _KytoFallbackRequired(exotic_reason)
 
             # 1. Apply built-in `pytest-env` rules BEFORE importing conftest.py or tests!
             if cmd.get("env_vars"):
@@ -4501,7 +4668,24 @@ class _WorkerRunner:
             #    pytest_addoption -> option parsing -> pytest_configure -> warnings -> pytest_sessionstart
             initial_conftests = cmd.get("conftests", [])
             if initial_conftests:
-                self._load_conftests(initial_conftests)
+                loaded_cfs = self._load_conftests(initial_conftests)
+                if self._fallback_auto:
+                    for cf_mod in loaded_cfs:
+                        cf_file = getattr(cf_mod, "__file__", None) or "conftest.py"
+                        try:
+                            rel_cf = os.path.relpath(cf_file, self.rootdir).replace("\\", "/")
+                        except Exception:
+                            rel_cf = cf_file
+                        pp_reason = _check_mod_pytest_plugins(
+                            cf_mod, rel_cf, self._suppressed_plugins
+                        )
+                        if pp_reason:
+                            raise _KytoFallbackRequired(pp_reason)
+                    bad_hooks = self.hook_manager.find_unsupported_hooks()
+                    if bad_hooks:
+                        raise _KytoFallbackRequired(
+                            f"conftest defines unsupported hook(s): {', '.join(bad_hooks)}"
+                        )
 
             if self.hook_manager.has_hooks("pytest_addoption"):
                 self.hook_manager.call_hook(
@@ -4524,6 +4708,18 @@ class _WorkerRunner:
             )
             self._configured = True
 
+            # Check if pytest_configure dynamically registered plugins with unsupported hooks or hookspecs
+            if self._fallback_auto:
+                if self.config_obj.pluginmanager._added_hookspecs:
+                    raise _KytoFallbackRequired(
+                        "pluginmanager.add_hookspecs() registered custom pluggy hookspecs"
+                    )
+                bad_hooks = self.hook_manager.find_unsupported_hooks()
+                if bad_hooks:
+                    raise _KytoFallbackRequired(
+                        f"registered plugin defines unsupported hook(s): {', '.join(bad_hooks)}"
+                    )
+
             # Configure warning filters after pytest_configure (matching pytest's warnings plugin)
             self._current_warning_nodeid = "config"
             self._configure_warning_filters()
@@ -4539,6 +4735,14 @@ class _WorkerRunner:
             self._session_started = True
 
             self.send({"event": "init_ok"})
+        except _KytoFallbackRequired as exc:
+            if self.cov_tracer is not None:
+                try:
+                    self.cov_tracer.stop()
+                except Exception:
+                    pass
+                self.cov_tracer = None
+            self.send({"event": "fallback_required", "reason": str(exc)})
         except self.usage_error_types as exc:
             self.send({"event": "init_error", "message": str(exc), "usage_error": True})
         except BaseException as exc:

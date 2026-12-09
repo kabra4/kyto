@@ -4,6 +4,7 @@ pub mod config;
 pub mod coverage;
 pub mod discover;
 pub mod expr;
+pub mod fallback;
 pub mod ipc;
 pub mod protocol;
 pub mod reporter;
@@ -21,17 +22,22 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::{CacheStore, hash_bytes};
-use crate::cli::{Cli, ImportMode, ShowCapture, TargetSpec};
+use crate::cli::{Cli, FallbackMode, ImportMode, ShowCapture, TargetSpec};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
 use crate::discover::{discover_tests, find_initial_conftests_for_addoption};
 use crate::expr::FilterExpr;
+use crate::fallback::{
+    FallbackReason, PluginContext, PluginScanResult, check_initial_conftests_fallback,
+    check_post_discovery_fallback, check_pre_discovery_fallback, delegate_to_pytest,
+    scan_installed_pytest_plugins,
+};
 use crate::protocol::TestOutcome;
 use crate::reporter::{ReportFlags, TerminalReporter, write_junit_xml};
 use crate::rewrite::rewrite_assertions;
 use crate::worker::{
-    WorkerInitError, build_worker_runtime_config, collect_dynamic_modules, collect_session_modules,
-    parse_custom_options, run_test_modules,
+    ResolvedPython, WorkerFallbackRequired, WorkerInitError, build_worker_runtime_config,
+    collect_dynamic_modules, collect_session_modules, parse_custom_options, run_test_modules,
 };
 
 pub mod exit_code {
@@ -102,6 +108,25 @@ fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--pdb" => cli.pdb = true,
             "--trace" => cli.trace = true,
             "--disable-warnings" | "--disable-pytest-warnings" => cli.disable_warnings = true,
+            "--no-fallback" => cli.no_fallback = true,
+            "--fallback" if i + 1 < addopts.len() && cli.fallback.is_none() => {
+                if let Some(m) = FallbackMode::parse_str(&addopts[i + 1]) {
+                    cli.fallback = Some(m);
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--fallback=") && cli.fallback.is_none() => {
+                if let Some(m) = FallbackMode::parse_str(&tok["--fallback=".len()..]) {
+                    cli.fallback = Some(m);
+                }
+            }
+            "-p" if i + 1 < addopts.len() => {
+                cli.plugins.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-p") && tok.len() > 2 => {
+                cli.plugins.push(tok[2..].to_string());
+            }
             "--pdbcls" if i + 1 < addopts.len() && cli.pdbcls.is_none() => {
                 cli.pdbcls = Some(addopts[i + 1].clone());
                 i += 1;
@@ -324,13 +349,98 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Vec::new()
     };
 
+    let pctx = PluginContext::from_cli_config_and_env(&cli, &config);
+    if pctx.is_disabled("warnings") {
+        cli.disable_warnings = true;
+    }
+    if pctx.is_disabled("cov") {
+        cli.no_cov = true;
+    }
+    if pctx.is_disabled("randomly") {
+        cli.randomly = false;
+        cli.randomly_seed = None;
+        config.randomly = false;
+        config.randomly_seed = None;
+    }
+
+    let fallback_mode = cli.effective_fallback_mode(config.fallback);
+    let resolved_py = match worker::resolve_python(cli.python.as_deref(), &config.rootdir) {
+        Ok(r) => Some(r),
+        Err(err) => {
+            if cli.python.is_some() {
+                return Err(err);
+            }
+            None
+        }
+    };
+
+    if fallback_mode == FallbackMode::Always {
+        let pytest_detected = resolved_py
+            .as_ref()
+            .map(|py| {
+                scan_installed_pytest_plugins(&py.path, &config.rootdir, &config.pythonpath, true)
+                    .pytest_detected
+            })
+            .unwrap_or(false);
+        return delegate_to_pytest(
+            &cli,
+            resolved_py.as_ref(),
+            pytest_detected,
+            &FallbackReason::new("fallback mode set to 'always'"),
+            &in_pdb,
+        );
+    }
+
+    let plugin_scan = if fallback_mode == FallbackMode::Auto {
+        resolved_py
+            .as_ref()
+            .map(|py| {
+                scan_installed_pytest_plugins(
+                    &py.path,
+                    &config.rootdir,
+                    &config.pythonpath,
+                    pctx.autoload_disabled,
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        PluginScanResult::default()
+    };
+
+    // Pre-discovery automatic pytest fallback (explicit `-p`, `PYTEST_PLUGINS`, `required_plugins`,
+    // third-party plugin INI/CLI flags, and eager/unknown `pytest11` entry points).
+    if fallback_mode == FallbackMode::Auto {
+        if let Some(reason) =
+            check_pre_discovery_fallback(&cli, &config, &addopts_custom, &pctx, &plugin_scan)
+        {
+            return delegate_to_pytest(
+                &cli,
+                resolved_py.as_ref(),
+                plugin_scan.pytest_detected,
+                &reason,
+                &in_pdb,
+            );
+        }
+    }
+
     // Resolve custom CLI options (`pytest_addoption`) when unknown flags were supplied on CLI or addopts.
     if !cli.pending_custom_tokens.is_empty() || !addopts_custom.is_empty() {
-        let (initial_cfs, has_addoption) =
-            find_initial_conftests_for_addoption(&config, &initial_target_paths);
+        let initial_scan = find_initial_conftests_for_addoption(&config, &initial_target_paths);
+
+        if fallback_mode == FallbackMode::Auto {
+            if let Some(reason) = check_initial_conftests_fallback(&initial_scan, &pctx) {
+                return delegate_to_pytest(
+                    &cli,
+                    resolved_py.as_ref(),
+                    plugin_scan.pytest_detected,
+                    &reason,
+                    &in_pdb,
+                );
+            }
+        }
 
         if !cli.pending_custom_tokens.is_empty() {
-            if !has_addoption {
+            if !initial_scan.has_addoption {
                 let bad: Vec<&str> = cli
                     .extra_args
                     .iter()
@@ -339,13 +449,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 eprintln!("kyto: error: unrecognized arguments: {}", bad.join(" "));
                 return Ok(exit_code::USAGE_ERROR);
             }
-            let py = worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?;
+            let py = match &resolved_py {
+                Some(r) => r.path.clone(),
+                None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
+            };
             let mut combined_tokens = addopts_custom.clone();
             combined_tokens.extend(cli.pending_custom_tokens.iter().cloned());
             let parsed = parse_custom_options(
                 &py,
                 &config,
-                &initial_cfs,
+                &initial_scan.conftests,
                 &combined_tokens,
                 &interrupted,
             )?;
@@ -364,9 +477,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             cli.targets = resolved_targets;
             cli.extra_args = parsed.consumed_args;
             cli.pending_custom_tokens.clear();
-        } else if has_addoption {
+        } else if initial_scan.has_addoption {
             // Only addopts had custom flags; forward them to pytest_addoption.
-            cli.extra_args = addopts_custom;
+            cli.extra_args = addopts_custom.clone();
         }
     }
 
@@ -448,11 +561,39 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         return Ok(exit_code::OK);
     }
 
+    // Post-discovery automatic pytest fallback (AST `pytest_plugins`, unsupported conftest hooks,
+    // unsupported built-in fixtures, and Tier-2 dormant plugins activated by discovered tests/config).
+    if fallback_mode == FallbackMode::Auto {
+        if let Some(reason) = check_post_discovery_fallback(
+            &cli,
+            &config,
+            &addopts_custom,
+            &discovery.fallback_signals,
+            &pctx,
+            &plugin_scan,
+        ) {
+            return delegate_to_pytest(
+                &cli,
+                resolved_py.as_ref(),
+                plugin_scan.pytest_detected,
+                &reason,
+                &in_pdb,
+            );
+        }
+    }
+
+    let fallback_auto = fallback_mode == FallbackMode::Auto;
+    let suppressed_plugins = pctx.suppressed_list();
+
     // --collect-only mode
     if cli.collect_only {
         return run_collect_only(
             &cli,
             &config,
+            resolved_py.as_ref(),
+            plugin_scan.pytest_detected,
+            fallback_auto,
+            &suppressed_plugins,
             &discovery,
             &cache,
             discovery_dur,
@@ -462,6 +603,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             m_expr.as_ref(),
             randomly_seed,
             &interrupted,
+            &in_pdb,
         );
     }
 
@@ -547,9 +689,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             || cli.interactive_debugger_enabled()
             || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
 
+    let python_exe = match &resolved_py {
+        Some(r) => r.path.clone(),
+        None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
+    };
+
     let runtime_cfg = build_worker_runtime_config(
         &cli,
         &config,
+        python_exe,
         discovery.all_conftests.clone(),
         lf_filter.map(|s| s.to_vec()),
         if cli.failed_first && !prev_lastfailed.is_empty() {
@@ -564,6 +712,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             .unwrap_or_default(),
         cov_session.as_ref().map(|c| c.shard_dir.clone()),
         use_session_mode,
+        fallback_auto,
+        suppressed_plugins.clone(),
     )?;
 
     let effective_workers = runtime_cfg.workers.min(discovery.modules.len()).max(1);
@@ -576,17 +726,6 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         cli.effective_show_capture(),
         report_flags,
     );
-    reporter.print_header(
-        &config.rootdir,
-        config.config_source.as_deref(),
-        &runtime_cfg.python_exe,
-        effective_workers,
-        runtime_cfg.rewrite,
-        discovery.total_files_scanned,
-        discovery.cache_hits,
-        discovery_dur,
-        randomly_seed,
-    );
 
     let run_outcome = match run_test_modules(
         &runtime_cfg,
@@ -594,6 +733,19 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         &cache,
         Arc::clone(&interrupted),
         Arc::clone(&in_pdb),
+        || {
+            reporter.print_header(
+                &config.rootdir,
+                config.config_source.as_deref(),
+                &runtime_cfg.python_exe,
+                effective_workers,
+                runtime_cfg.rewrite,
+                discovery.total_files_scanned,
+                discovery.cache_hits,
+                discovery_dur,
+                randomly_seed,
+            );
+        },
         |rec| {
             reporter.on_test_result(rec);
         },
@@ -608,6 +760,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Err(err) => {
             if let Some(cs) = &cov_session {
                 let _ = fs::remove_dir_all(&cs.shard_dir);
+            }
+            if let Some(fb) = err.downcast_ref::<WorkerFallbackRequired>() {
+                return delegate_to_pytest(
+                    &cli,
+                    resolved_py.as_ref(),
+                    plugin_scan.pytest_detected,
+                    &FallbackReason::new(fb.reason.clone()),
+                    &in_pdb,
+                );
             }
             if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
                 eprintln!("kyto: error: {}", init_err.message);
@@ -711,6 +872,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 fn run_collect_only(
     cli: &Cli,
     config: &KytoConfig,
+    resolved_py: Option<&ResolvedPython>,
+    pytest_detected: bool,
+    fallback_auto: bool,
+    suppressed_plugins: &[String],
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     discovery_dur: std::time::Duration,
@@ -720,6 +885,7 @@ fn run_collect_only(
     _m_expr: Option<&FilterExpr>,
     randomly_seed: Option<u64>,
     interrupted: &Arc<AtomicBool>,
+    in_pdb: &Arc<AtomicBool>,
 ) -> Result<i32> {
     let needs_session_collect = !cli.static_collect
         && (discovery.has_collection_modifyitems_hook
@@ -737,9 +903,14 @@ fn run_collect_only(
             }
         }
 
+        let python_exe = match resolved_py {
+            Some(r) => r.path.clone(),
+            None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
+        };
         let runtime_cfg = build_worker_runtime_config(
             cli,
             config,
+            python_exe,
             discovery.all_conftests.clone(),
             lf_filter.map(|s| s.to_vec()),
             None,
@@ -747,6 +918,8 @@ fn run_collect_only(
             Vec::new(),
             None,
             true,
+            fallback_auto,
+            suppressed_plugins.to_vec(),
         )?;
         let session_res = match collect_session_modules(
             &runtime_cfg,
@@ -756,6 +929,15 @@ fn run_collect_only(
         ) {
             Ok(r) => r,
             Err(err) => {
+                if let Some(fb) = err.downcast_ref::<WorkerFallbackRequired>() {
+                    return delegate_to_pytest(
+                        cli,
+                        resolved_py,
+                        pytest_detected,
+                        &FallbackReason::new(fb.reason.clone()),
+                        in_pdb,
+                    );
+                }
                 if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
                     eprintln!("kyto: error: {}", init_err.message);
                     return Ok(if init_err.usage_error {
@@ -815,9 +997,14 @@ fn run_collect_only(
     };
 
     let dynamic_results = if !dynamic_mods.is_empty() {
+        let python_exe = match resolved_py {
+            Some(r) => r.path.clone(),
+            None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
+        };
         let runtime_cfg = build_worker_runtime_config(
             cli,
             config,
+            python_exe,
             discovery.all_conftests.clone(),
             lf_filter.map(|s| s.to_vec()),
             None,
@@ -825,10 +1012,21 @@ fn run_collect_only(
             Vec::new(),
             None,
             false,
+            fallback_auto,
+            suppressed_plugins.to_vec(),
         )?;
         match collect_dynamic_modules(&runtime_cfg, &dynamic_mods, cache, interrupted) {
             Ok(r) => r,
             Err(err) => {
+                if let Some(fb) = err.downcast_ref::<WorkerFallbackRequired>() {
+                    return delegate_to_pytest(
+                        cli,
+                        resolved_py,
+                        pytest_detected,
+                        &FallbackReason::new(fb.reason.clone()),
+                        in_pdb,
+                    );
+                }
                 if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
                     eprintln!("kyto: error: {}", init_err.message);
                     return Ok(if init_err.usage_error {

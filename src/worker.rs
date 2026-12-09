@@ -39,6 +39,19 @@ impl fmt::Display for WorkerInitError {
 impl std::error::Error for WorkerInitError {}
 
 #[derive(Debug, Clone)]
+pub struct WorkerFallbackRequired {
+    pub reason: String,
+}
+
+impl fmt::Display for WorkerFallbackRequired {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.reason)
+    }
+}
+
+impl std::error::Error for WorkerFallbackRequired {}
+
+#[derive(Debug, Clone)]
 pub struct WorkerRuntimeConfig {
     pub python_exe: PathBuf,
     pub rootdir: PathBuf,
@@ -82,6 +95,8 @@ pub struct WorkerRuntimeConfig {
     pub log_level: Option<String>,
     pub log_format: Option<String>,
     pub log_date_format: Option<String>,
+    pub fallback_auto: bool,
+    pub suppressed_plugins: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,14 +133,46 @@ pub struct ParsedCustomOptions {
     pub remaining_targets: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PythonSource {
+    Explicit,
+    ActiveVenv,
+    LocalVenv,
+    SiblingVenv,
+    SystemPath,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedPython {
+    pub path: PathBuf,
+    pub source: PythonSource,
+}
+
+impl ResolvedPython {
+    pub fn is_explicit_or_venv(&self) -> bool {
+        !matches!(self.source, PythonSource::SystemPath)
+    }
+}
+
 /// Resolve the Python interpreter to use for test worker processes (macOS, Linux, Windows).
 pub fn resolve_python_executable(explicit: Option<&Path>, rootdir: &Path) -> Result<PathBuf> {
+    resolve_python(explicit, rootdir).map(|r| r.path)
+}
+
+/// Resolve the Python interpreter along with how it was discovered.
+pub fn resolve_python(explicit: Option<&Path>, rootdir: &Path) -> Result<ResolvedPython> {
     if let Some(p) = explicit {
         if p.exists() {
-            return Ok(p.to_path_buf());
+            return Ok(ResolvedPython {
+                path: p.to_path_buf(),
+                source: PythonSource::Explicit,
+            });
         }
         if let Some(found) = find_in_path(p) {
-            return Ok(found);
+            return Ok(ResolvedPython {
+                path: found,
+                source: PythonSource::Explicit,
+            });
         }
         bail!("specified Python interpreter not found: {}", p.display());
     }
@@ -141,7 +188,10 @@ pub fn resolve_python_executable(explicit: Option<&Path>, rootdir: &Path) -> Res
         for cand in venv_candidates {
             let p = PathBuf::from(&venv).join(cand);
             if p.is_file() {
-                return Ok(p);
+                return Ok(ResolvedPython {
+                    path: p,
+                    source: PythonSource::ActiveVenv,
+                });
             }
         }
     }
@@ -153,7 +203,10 @@ pub fn resolve_python_executable(explicit: Option<&Path>, rootdir: &Path) -> Res
             for cand in venv_candidates {
                 let p = dir.join(venv_name).join(cand);
                 if p.is_file() {
-                    return Ok(p);
+                    return Ok(ResolvedPython {
+                        path: p,
+                        source: PythonSource::LocalVenv,
+                    });
                 }
             }
         }
@@ -176,7 +229,10 @@ pub fn resolve_python_executable(explicit: Option<&Path>, rootdir: &Path) -> Res
                 for name in sibling_names {
                     let p = bin_dir.join(name);
                     if p.is_file() {
-                        return Ok(p);
+                        return Ok(ResolvedPython {
+                            path: p,
+                            source: PythonSource::SiblingVenv,
+                        });
                     }
                 }
             }
@@ -191,14 +247,17 @@ pub fn resolve_python_executable(explicit: Option<&Path>, rootdir: &Path) -> Res
     };
     for name in path_names {
         if let Some(found) = find_in_path(Path::new(name)) {
-            return Ok(found);
+            return Ok(ResolvedPython {
+                path: found,
+                source: PythonSource::SystemPath,
+            });
         }
     }
 
     bail!("could not locate a Python interpreter (pass --python <path>)")
 }
 
-fn find_in_path(cmd: &Path) -> Option<PathBuf> {
+pub fn find_in_path(cmd: &Path) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let cand = dir.join(cmd);
@@ -545,10 +604,16 @@ impl WorkerProcess {
             log_level: cfg.log_level.clone(),
             log_format: cfg.log_format.clone(),
             log_date_format: cfg.log_date_format.clone(),
+            fallback_auto: cfg.fallback_auto,
+            suppressed_plugins: cfg.suppressed_plugins.clone(),
         })?;
 
         match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
             ReadEventResult::Event(WorkerEvent::InitOk) => Ok(worker),
+            ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
+                worker.kill_and_wait();
+                Err(anyhow::Error::new(WorkerFallbackRequired { reason }))
+            }
             ReadEventResult::Event(WorkerEvent::InitError {
                 message,
                 usage_error,
@@ -918,17 +983,19 @@ fn deterministic_shuffle<T>(items: &mut [T], seed: u64) {
 /// Execute all selected modules across a pool of warm Python worker processes,
 /// streaming every test result to `on_result` as soon as it completes.
 #[allow(clippy::too_many_arguments)]
-pub fn run_test_modules<F, L, P>(
+pub fn run_test_modules<R, F, L, P>(
     cfg: &WorkerRuntimeConfig,
     modules: &[SelectedModule],
     cache: &CacheStore,
     interrupted: Arc<AtomicBool>,
     in_pdb: Arc<AtomicBool>,
+    on_ready: R,
     on_result: F,
     on_live_log: L,
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
+    R: Fn() + Send + Sync,
     F: Fn(&TestResultRecord) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
@@ -937,6 +1004,7 @@ where
 
     let mut initial_results: Vec<TestResultRecord> = Vec::new();
     let mut runnable: Vec<SelectedModule> = Vec::new();
+    let mut parse_error_records: Vec<TestResultRecord> = Vec::new();
     for m in modules {
         if let Some(ref err) = m.parse_error {
             let rec = TestResultRecord {
@@ -958,14 +1026,18 @@ where
                 subtest_context: None,
                 subtest_passed_count: 0,
             };
-            on_result(&rec);
-            initial_results.push(rec);
+            parse_error_records.push(rec);
         } else {
             runnable.push(m.clone());
         }
     }
 
     if runnable.is_empty() {
+        on_ready();
+        for rec in parse_error_records {
+            on_result(&rec);
+            initial_results.push(rec);
+        }
         return Ok(RunOutcome {
             python_version: detect_python_version_fallback(&cfg.python_exe),
             pytest_version: None,
@@ -989,9 +1061,10 @@ where
             &worker_script,
             &initial_conftests,
             jobs,
-            initial_results,
+            parse_error_records,
             interrupted,
             in_pdb,
+            on_ready,
             on_result,
             on_live_log,
             on_pdb_enter,
@@ -1007,11 +1080,14 @@ where
 
     let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
     let results_acc = Arc::new(Mutex::new(initial_results));
+    let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
+    let ready_emitted = Arc::new(AtomicBool::new(false));
     let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(Vec::new()));
     let deselected_acc = Arc::new(AtomicUsize::new(0));
     let failures_count = Arc::new(AtomicUsize::new(0));
     let stop_flag = Arc::new(AtomicBool::new(false));
     let runtime_info: Arc<Mutex<Option<(String, Option<String>)>>> = Arc::new(Mutex::new(None));
+    let on_ready_ref = &on_ready;
     let on_result_ref = &on_result;
     let on_live_log_ref = &on_live_log;
     let on_pdb_enter_ref = &on_pdb_enter;
@@ -1022,6 +1098,8 @@ where
         for widx in 0..num_workers {
             let queue = Arc::clone(&queue);
             let results_acc = Arc::clone(&results_acc);
+            let pending_parse_errors = Arc::clone(&pending_parse_errors);
+            let ready_emitted = Arc::clone(&ready_emitted);
             let warnings_acc = Arc::clone(&warnings_acc);
             let deselected_acc = Arc::clone(&deselected_acc);
             let failures_count = Arc::clone(&failures_count);
@@ -1066,6 +1144,15 @@ where
                             worker.python_version.clone(),
                             worker.pytest_version.clone(),
                         ));
+                    }
+                }
+
+                if !ready_emitted.swap(true, Ordering::SeqCst) {
+                    on_ready_ref();
+                    let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+                    for rec in errs {
+                        on_result_ref(&rec);
+                        results_acc.lock().unwrap().push(rec);
                     }
                 }
 
@@ -1326,25 +1413,33 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_single_session<F, L, P>(
+fn run_single_session<R, F, L, P>(
     cfg: &WorkerRuntimeConfig,
     worker_script: &Path,
     initial_conftests: &[ConftestPayload],
     jobs: Vec<ModulePayload>,
-    mut results: Vec<TestResultRecord>,
+    parse_error_records: Vec<TestResultRecord>,
     interrupted: Arc<AtomicBool>,
     in_pdb: Arc<AtomicBool>,
+    on_ready: R,
     on_result: F,
     on_live_log: L,
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
+    R: Fn(),
     F: Fn(&TestResultRecord),
     L: Fn(&str, &str, &str),
     P: Fn(),
 {
     let mut worker =
         WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", true, &interrupted)?;
+    on_ready();
+    let mut results: Vec<TestResultRecord> = Vec::with_capacity(parse_error_records.len());
+    for rec in parse_error_records {
+        on_result(&rec);
+        results.push(rec);
+    }
     let python_version = worker.python_version.clone();
     let pytest_version = worker.pytest_version.clone();
     let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
@@ -1633,6 +1728,7 @@ fn detect_python_version_fallback(python: &Path) -> String {
 pub fn build_worker_runtime_config(
     cli: &crate::cli::Cli,
     config: &KytoConfig,
+    python_exe: PathBuf,
     conftests: Vec<PathBuf>,
     lastfailed_only: Option<Vec<String>>,
     failed_first: Option<Vec<String>>,
@@ -1640,8 +1736,9 @@ pub fn build_worker_runtime_config(
     cov_source_roots: Vec<String>,
     cov_shard_dir: Option<PathBuf>,
     use_session_mode: bool,
+    fallback_auto: bool,
+    suppressed_plugins: Vec<String>,
 ) -> Result<WorkerRuntimeConfig> {
-    let python_exe = resolve_python_executable(cli.python.as_deref(), &config.rootdir)?;
     let import_mode = cli
         .import_mode
         .map(|m| m.as_str().to_string())
@@ -1714,5 +1811,7 @@ pub fn build_worker_runtime_config(
             .log_date_format
             .clone()
             .or_else(|| config.log_date_format.clone()),
+        fallback_auto,
+        suppressed_plugins,
     })
 }

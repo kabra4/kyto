@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cli::FallbackMode;
+
 /// A single `pytest-env` rule parsed from `pyproject.toml`, `pytest.ini`, `tox.ini`, or `setup.cfg`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnvRule {
@@ -56,6 +58,9 @@ pub struct KytoConfig {
     pub log_level: Option<String>,
     pub log_format: Option<String>,
     pub log_date_format: Option<String>,
+    pub required_plugins: Vec<String>,
+    pub fallback: Option<FallbackMode>,
+    pub fallback_ignore_plugins: Vec<String>,
     pub ini_values: HashMap<String, serde_json::Value>,
     pub coverage: CoverageFileConfig,
 }
@@ -107,6 +112,9 @@ impl Default for KytoConfig {
             log_level: None,
             log_format: None,
             log_date_format: None,
+            required_plugins: Vec::new(),
+            fallback: None,
+            fallback_ignore_plugins: Vec::new(),
             ini_values: HashMap::new(),
             coverage: CoverageFileConfig::default(),
         }
@@ -219,6 +227,14 @@ impl KytoConfig {
     fn apply_toml(&mut self, content: &str, path: &Path) -> Result<()> {
         let doc: toml::Value = toml::from_str(content)
             .with_context(|| format!("failed to parse TOML config {}", path.display()))?;
+
+        // Support top-level keys in standalone `kyto.toml` (as well as `[tool.kyto]`).
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname == "kyto.toml" {
+            if let Some(root_tbl) = doc.as_table() {
+                self.apply_toml_table(root_tbl);
+            }
+        }
 
         // First apply [tool.pytest.ini_options], then [tool.kyto] (if present) as override.
         if let Some(tbl) = doc
@@ -343,6 +359,25 @@ impl KytoConfig {
         }
         if let Some(s) = tbl.get("log_date_format").and_then(|v| v.as_str()) {
             self.log_date_format = Some(s.to_string());
+        }
+        if let Some(v) = toml_string_list(tbl.get("required_plugins")) {
+            self.required_plugins = v;
+        }
+        if let Some(v) = tbl.get("fallback") {
+            if let Some(s) = v.as_str() {
+                if let Some(m) = FallbackMode::parse_str(s) {
+                    self.fallback = Some(m);
+                }
+            } else if let Some(b) = v.as_bool() {
+                self.fallback = Some(if b {
+                    FallbackMode::Auto
+                } else {
+                    FallbackMode::Never
+                });
+            }
+        }
+        if let Some(v) = toml_string_list(tbl.get("fallback_ignore_plugins")) {
+            self.fallback_ignore_plugins = v;
         }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
@@ -558,6 +593,17 @@ impl KytoConfig {
                 if !v.is_empty() {
                     self.log_date_format = Some(v.clone());
                 }
+            }
+            if let Some(v) = map.get("required_plugins") {
+                self.required_plugins = split_ws_or_lines(v);
+            }
+            if let Some(v) = map.get("fallback") {
+                if let Some(m) = FallbackMode::parse_str(v) {
+                    self.fallback = Some(m);
+                }
+            }
+            if let Some(v) = map.get("fallback_ignore_plugins") {
+                self.fallback_ignore_plugins = split_ws_or_lines(v);
             }
             if let Some(v) = map.get("env") {
                 for line in v.lines() {
@@ -1030,5 +1076,44 @@ log_cli_level = WARNING
         );
         assert!(cfg_ini.log_cli);
         assert_eq!(cfg_ini.log_cli_level.as_deref(), Some("WARNING"));
+    }
+
+    #[test]
+    fn parses_fallback_and_required_plugins_config() {
+        let mut cfg = KytoConfig::default();
+        cfg.apply_toml(
+            r#"
+[tool.pytest.ini_options]
+required_plugins = ["pytest-django>=4.5", "pytest-mock"]
+
+[tool.kyto]
+fallback = "never"
+fallback_ignore_plugins = ["sugar", "pytest-metadata"]
+"#,
+            Path::new("pyproject.toml"),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.required_plugins,
+            vec!["pytest-django>=4.5", "pytest-mock"]
+        );
+        assert_eq!(cfg.fallback, Some(FallbackMode::Never));
+        assert_eq!(
+            cfg.fallback_ignore_plugins,
+            vec!["sugar", "pytest-metadata"]
+        );
+
+        let mut kyto_toml_cfg = KytoConfig::default();
+        kyto_toml_cfg
+            .apply_toml(
+                r#"
+fallback = false
+fallback_ignore_plugins = ["acme"]
+"#,
+                Path::new("kyto.toml"),
+            )
+            .unwrap();
+        assert_eq!(kyto_toml_cfg.fallback, Some(FallbackMode::Never));
+        assert_eq!(kyto_toml_cfg.fallback_ignore_plugins, vec!["acme"]);
     }
 }

@@ -15,12 +15,29 @@ use crate::cli::TargetSpec;
 use crate::config::{KytoConfig, absolutize, canonicalize_lossy};
 use crate::expr::FilterExpr;
 
+pub const SUPPORTED_PYTEST_HOOKS: &[&str] = &[
+    "pytest_addoption",
+    "pytest_configure",
+    "pytest_unconfigure",
+    "pytest_sessionstart",
+    "pytest_sessionfinish",
+    "pytest_generate_tests",
+    "pytest_collection_modifyitems",
+    "pytest_deselected",
+    "pytest_runtest_makereport",
+    "pytest_assertrepr_compare",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredFixture {
     pub name: String,
     pub scope: String,
     pub autouse: bool,
     pub has_params: bool,
+    #[serde(default)]
+    pub is_async: bool,
+    #[serde(default)]
+    pub argnames: Vec<String>,
     pub line: usize,
 }
 
@@ -36,6 +53,8 @@ pub struct DiscoveredTest {
     pub is_unittest: bool,
     #[serde(default)]
     pub argnames: Vec<String>,
+    #[serde(default)]
+    pub usefixtures: Vec<String>,
     pub markers: Vec<String>,
     pub has_parametrize: bool,
     pub has_dynamic_parametrize: bool,
@@ -81,7 +100,45 @@ pub struct FileDiscovery {
     pub has_makereport_hook: bool,
     #[serde(default)]
     pub has_assertrepr_hook: bool,
+    #[serde(default)]
+    pub pytest_plugins: Vec<String>,
+    #[serde(default)]
+    pub has_dynamic_pytest_plugins: bool,
+    #[serde(default)]
+    pub unsupported_hooks: Vec<String>,
+    #[serde(default)]
+    pub module_usefixtures: Vec<String>,
     pub parse_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveryFallbackSignals {
+    /// `(file_rel, static_plugin_names, has_dynamic_plugins)` from conftest.py files.
+    pub conftest_pytest_plugins: Vec<(String, Vec<String>, bool)>,
+    /// `(file_rel, static_plugin_names, has_dynamic_plugins)` from selected test modules.
+    pub module_pytest_plugins: Vec<(String, Vec<String>, bool)>,
+    /// `(file_rel, unsupported_hook_names)` from conftest.py files (and target-dir conftests).
+    pub unsupported_hooks: Vec<(String, Vec<String>)>,
+    /// All static markers seen on selected tests/modules.
+    pub markers: BTreeSet<String>,
+    /// All fixture names requested by selected tests (`argnames` + `usefixtures`) and fixtures.
+    pub requested_fixtures: BTreeSet<String>,
+    /// All fixture names locally defined in selected modules or discovered conftests.
+    pub defined_fixtures: BTreeSet<String>,
+    /// Top-level imported root module names across selected modules and conftests.
+    pub imports: BTreeSet<String>,
+    /// True if any selected test or discovered fixture is `async def`.
+    pub has_async: bool,
+    /// True if any selected module or test has dynamic marks or dynamic `pytestmark`.
+    pub has_dynamic_marks: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct InitialConftestScan {
+    pub conftests: Vec<PathBuf>,
+    pub has_addoption: bool,
+    pub pytest_plugins: Vec<(String, Vec<String>, bool)>,
+    pub unsupported_hooks: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +170,7 @@ pub struct DiscoverySummary {
     pub static_selected_count: usize,
     pub static_deselected_count: usize,
     pub parse_errors: Vec<(String, String)>,
+    pub fallback_signals: DiscoveryFallbackSignals,
 }
 
 pub fn discover_tests(
@@ -153,6 +211,9 @@ pub fn discover_tests(
 
     // Map canonical file path -> list of optional node_suffix selectors (empty means whole file).
     let mut file_selectors: BTreeMap<PathBuf, Vec<Option<String>>> = BTreeMap::new();
+    // Track extra `conftest.py` files inside target directories (so custom file collectors like
+    // `pytest_collect_file` are still detected even when a directory has 0 `test_*.py` files).
+    let mut extra_dir_conftests: BTreeSet<PathBuf> = BTreeSet::new();
 
     for spec in &target_specs {
         let abs = absolutize(&cwd, &spec.path);
@@ -166,8 +227,13 @@ pub fn discover_tests(
                 .or_default()
                 .push(spec.node_suffix.clone());
         } else if canon.is_dir() {
-            for found in walk_test_files(&canon, &file_globs, &norecurse_globs)? {
+            let (found_tests, found_conftests) =
+                walk_test_files_and_conftests(&canon, &file_globs, &norecurse_globs)?;
+            for found in found_tests {
                 file_selectors.entry(found).or_default().push(None);
+            }
+            for cf in found_conftests {
+                extra_dir_conftests.insert(cf);
             }
         }
     }
@@ -280,17 +346,98 @@ pub fn discover_tests(
     let mut any_makereport_hook = false;
     let mut any_assertrepr_hook = false;
     let mut any_scoped_param_fixture = false;
-    for cfd in conftest_discoveries.values() {
-        any_addoption_hook |= cfd.has_addoption_hook;
-        any_configure_hook |= cfd.has_configure_hook;
-        any_collection_modifyitems_hook |= cfd.has_collection_modifyitems_hook;
-        any_session_hooks |= cfd.has_session_hooks;
-        any_makereport_hook |= cfd.has_makereport_hook;
-        any_assertrepr_hook |= cfd.has_assertrepr_hook;
-        for fx in &cfd.fixtures {
-            if fx.has_params && fx.scope != "function" {
-                any_scoped_param_fixture = true;
+    let mut fallback_signals = DiscoveryFallbackSignals::default();
+
+    for cf_path in &ordered_conftests {
+        if let Some(cfd) = conftest_discoveries.get(cf_path) {
+            any_addoption_hook |= cfd.has_addoption_hook;
+            any_configure_hook |= cfd.has_configure_hook;
+            any_collection_modifyitems_hook |= cfd.has_collection_modifyitems_hook;
+            any_session_hooks |= cfd.has_session_hooks;
+            any_makereport_hook |= cfd.has_makereport_hook;
+            any_assertrepr_hook |= cfd.has_assertrepr_hook;
+            if !cfd.pytest_plugins.is_empty() || cfd.has_dynamic_pytest_plugins {
+                fallback_signals.conftest_pytest_plugins.push((
+                    cfd.file_rel.clone(),
+                    cfd.pytest_plugins.clone(),
+                    cfd.has_dynamic_pytest_plugins,
+                ));
             }
+            if !cfd.unsupported_hooks.is_empty() {
+                fallback_signals
+                    .unsupported_hooks
+                    .push((cfd.file_rel.clone(), cfd.unsupported_hooks.clone()));
+            }
+            for imp in &cfd.imports {
+                if let Some(root) = imp.split('.').next() {
+                    if !root.is_empty() {
+                        fallback_signals.imports.insert(root.to_string());
+                    }
+                }
+            }
+            for uf in &cfd.module_usefixtures {
+                fallback_signals.requested_fixtures.insert(uf.clone());
+            }
+            for fx in &cfd.fixtures {
+                fallback_signals.defined_fixtures.insert(fx.name.clone());
+                if fx.is_async {
+                    fallback_signals.has_async = true;
+                }
+                for a in &fx.argnames {
+                    fallback_signals.requested_fixtures.insert(a.clone());
+                }
+                if fx.has_params && fx.scope != "function" {
+                    any_scoped_param_fixture = true;
+                }
+            }
+        }
+    }
+
+    // Inspect any additional `conftest.py` inside target directories that had no matching `test_*.py`
+    // files (e.g., directories using `pytest_collect_file` for `.yaml`/`.feature` tests or `pytest_plugins`).
+    for extra_cf in &extra_dir_conftests {
+        if conftest_discoveries.contains_key(extra_cf) {
+            continue;
+        }
+        let rel = make_rel_path(&config.rootdir, extra_cf);
+        let stat = file_stat_key(extra_cf);
+        let cfd = if let Some((ms, mn, sz)) = stat {
+            if let Some(hit) = cache.lookup_by_stat(&rel, ms, mn, sz) {
+                hit.discovery.clone()
+            } else {
+                let bytes = fs::read(extra_cf).unwrap_or_default();
+                let hash = hash_bytes(&bytes);
+                let source = String::from_utf8_lossy(&bytes);
+                let d = parse_file_discovery(&rel, &hash, &source, &class_globs, &func_globs);
+                cache.insert(
+                    rel,
+                    CachedFileEntry {
+                        mtime_secs: ms,
+                        mtime_nanos: mn,
+                        size: sz,
+                        content_hash: d.content_hash.clone(),
+                        discovery: d.clone(),
+                    },
+                );
+                d
+            }
+        } else {
+            let bytes = fs::read(extra_cf).unwrap_or_default();
+            let hash = hash_bytes(&bytes);
+            let source = String::from_utf8_lossy(&bytes);
+            parse_file_discovery(&rel, &hash, &source, &class_globs, &func_globs)
+        };
+        if !cfd.pytest_plugins.is_empty() || cfd.has_dynamic_pytest_plugins {
+            fallback_signals.conftest_pytest_plugins.push((
+                cfd.file_rel.clone(),
+                cfd.pytest_plugins.clone(),
+                cfd.has_dynamic_pytest_plugins,
+            ));
+        }
+        if !cfd.unsupported_hooks.is_empty() {
+            fallback_signals
+                .unsupported_hooks
+                .push((cfd.file_rel.clone(), cfd.unsupported_hooks.clone()));
         }
     }
 
@@ -448,6 +595,57 @@ pub fn discover_tests(
         }
 
         if !selected_items.is_empty() || disc.has_generate_tests_hook {
+            if !disc.pytest_plugins.is_empty() || disc.has_dynamic_pytest_plugins {
+                fallback_signals.module_pytest_plugins.push((
+                    disc.file_rel.clone(),
+                    disc.pytest_plugins.clone(),
+                    disc.has_dynamic_pytest_plugins,
+                ));
+            }
+            if !disc.unsupported_hooks.is_empty() {
+                fallback_signals
+                    .unsupported_hooks
+                    .push((disc.file_rel.clone(), disc.unsupported_hooks.clone()));
+            }
+            if disc.has_dynamic_pytestmark {
+                fallback_signals.has_dynamic_marks = true;
+            }
+            for imp in &disc.imports {
+                if let Some(root) = imp.split('.').next() {
+                    if !root.is_empty() {
+                        fallback_signals.imports.insert(root.to_string());
+                    }
+                }
+            }
+            for uf in &disc.module_usefixtures {
+                fallback_signals.requested_fixtures.insert(uf.clone());
+            }
+            for fx in &disc.fixtures {
+                fallback_signals.defined_fixtures.insert(fx.name.clone());
+                if fx.is_async {
+                    fallback_signals.has_async = true;
+                }
+                for a in &fx.argnames {
+                    fallback_signals.requested_fixtures.insert(a.clone());
+                }
+            }
+            for item in &selected_items {
+                if item.is_async {
+                    fallback_signals.has_async = true;
+                }
+                if item.has_dynamic_marks {
+                    fallback_signals.has_dynamic_marks = true;
+                }
+                for mk in &item.markers {
+                    fallback_signals.markers.insert(mk.clone());
+                }
+                for arg in &item.argnames {
+                    fallback_signals.requested_fixtures.insert(arg.clone());
+                }
+                for uf in &item.usefixtures {
+                    fallback_signals.requested_fixtures.insert(uf.clone());
+                }
+            }
             modules.push(SelectedModule {
                 abs_path,
                 rel_path: disc.file_rel,
@@ -476,6 +674,7 @@ pub fn discover_tests(
         static_selected_count,
         static_deselected_count,
         parse_errors,
+        fallback_signals,
     })
 }
 
@@ -500,12 +699,13 @@ fn matches_node_selector(item: &DiscoveredTest, sel: &str) -> bool {
     false
 }
 
-fn walk_test_files(
+fn walk_test_files_and_conftests(
     dir: &Path,
     file_globs: &GlobSet,
     norecurse_globs: &GlobSet,
-) -> Result<Vec<PathBuf>> {
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut found = Vec::new();
+    let mut conftests = Vec::new();
     let norecurse = norecurse_globs.clone();
 
     let walker = WalkBuilder::new(dir)
@@ -531,13 +731,16 @@ fn walk_test_files(
             continue;
         }
         let name = entry.file_name().to_string_lossy();
-        if file_globs.is_match(name.as_ref()) {
+        if name == "conftest.py" {
+            conftests.push(canonicalize_lossy(entry.path()));
+        } else if file_globs.is_match(name.as_ref()) {
             found.push(canonicalize_lossy(entry.path()));
         }
     }
 
     found.sort();
-    Ok(found)
+    conftests.sort();
+    Ok((found, conftests))
 }
 
 pub fn find_ancestor_conftests(rootdir: &Path, file_path: &Path) -> Vec<PathBuf> {
@@ -563,11 +766,12 @@ pub fn find_ancestor_conftests(rootdir: &Path, file_path: &Path) -> Vec<PathBuf>
 }
 
 /// Quickly locate initial `conftest.py` files (rootdir, testpaths, candidate targets, and ancestors)
-/// and report whether any of them statically define `pytest_addoption`.
+/// and report whether any of them statically define `pytest_addoption`, `pytest_plugins`, or
+/// unsupported pytest hooks.
 pub fn find_initial_conftests_for_addoption(
     config: &KytoConfig,
     candidate_targets: &[PathBuf],
-) -> (Vec<PathBuf>, bool) {
+) -> InitialConftestScan {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
 
@@ -619,13 +823,25 @@ pub fn find_initial_conftests_for_addoption(
     ordered.sort_by_key(|p| (p.components().count(), p.clone()));
 
     let Ok(cg) = config.build_class_globset() else {
-        return (ordered, false);
+        return InitialConftestScan {
+            conftests: ordered,
+            has_addoption: false,
+            pytest_plugins: Vec::new(),
+            unsupported_hooks: Vec::new(),
+        };
     };
     let Ok(fg) = config.build_function_globset() else {
-        return (ordered, false);
+        return InitialConftestScan {
+            conftests: ordered,
+            has_addoption: false,
+            pytest_plugins: Vec::new(),
+            unsupported_hooks: Vec::new(),
+        };
     };
 
     let mut any_addoption = false;
+    let mut pytest_plugins = Vec::new();
+    let mut unsupported_hooks = Vec::new();
     for cf in &ordered {
         if let Ok(bytes) = fs::read(cf) {
             let src = String::from_utf8_lossy(&bytes);
@@ -634,10 +850,25 @@ pub fn find_initial_conftests_for_addoption(
             if disc.has_addoption_hook {
                 any_addoption = true;
             }
+            if !disc.pytest_plugins.is_empty() || disc.has_dynamic_pytest_plugins {
+                pytest_plugins.push((
+                    disc.file_rel.clone(),
+                    disc.pytest_plugins,
+                    disc.has_dynamic_pytest_plugins,
+                ));
+            }
+            if !disc.unsupported_hooks.is_empty() {
+                unsupported_hooks.push((disc.file_rel, disc.unsupported_hooks));
+            }
         }
     }
 
-    (ordered, any_addoption)
+    InitialConftestScan {
+        conftests: ordered,
+        has_addoption: any_addoption,
+        pytest_plugins,
+        unsupported_hooks,
+    }
 }
 
 pub fn make_rel_path(rootdir: &Path, abs: &Path) -> String {
@@ -670,6 +901,10 @@ pub fn parse_file_discovery(
                 has_session_hooks: false,
                 has_makereport_hook: false,
                 has_assertrepr_hook: false,
+                pytest_plugins: Vec::new(),
+                has_dynamic_pytest_plugins: false,
+                unsupported_hooks: Vec::new(),
+                module_usefixtures: Vec::new(),
                 parse_error: Some(format!("SyntaxError: {e}")),
             };
         }
@@ -677,11 +912,13 @@ pub fn parse_file_discovery(
 
     let module: ModModule = parsed.into_syntax();
     let line_index = LineIndex::new(source);
+    let is_conftest = file_rel == "conftest.py" || file_rel.ends_with("/conftest.py");
 
     let mut tests = Vec::new();
     let mut fixtures = Vec::new();
     let mut imports = Vec::new();
     let mut module_marks: Vec<String> = Vec::new();
+    let mut module_usefixtures: Vec<String> = Vec::new();
     let mut has_dynamic_pytestmark = false;
     let mut has_generate_tests_hook = false;
     let mut has_addoption_hook = false;
@@ -690,8 +927,11 @@ pub fn parse_file_discovery(
     let mut has_session_hooks = false;
     let mut has_makereport_hook = false;
     let mut has_assertrepr_hook = false;
+    let mut pytest_plugins: Vec<String> = Vec::new();
+    let mut has_dynamic_pytest_plugins = false;
+    let mut unsupported_hooks: Vec<String> = Vec::new();
 
-    // First pass: gather module-level pytestmark, imports, fixtures, hooks.
+    // First pass: gather module-level pytestmark, pytest_plugins, imports, fixtures, hooks.
     for stmt in &module.body {
         match stmt {
             Stmt::Import(imp) => {
@@ -708,33 +948,95 @@ pub fn parse_file_discovery(
                 for target in &assign.targets {
                     if let Expr::Name(n) = target {
                         if n.id.as_str() == "pytestmark" {
-                            let (ms, dynamic) = extract_pytestmark_expr(&assign.value);
+                            let (ms, ufs, dynamic) = extract_pytestmark_expr(&assign.value);
                             module_marks.extend(ms);
+                            module_usefixtures.extend(ufs);
                             if dynamic {
                                 has_dynamic_pytestmark = true;
+                            }
+                        } else if n.id.as_str() == "pytest_plugins" {
+                            let (ps, dyn_p) = extract_pytest_plugins_expr(&assign.value);
+                            pytest_plugins.extend(ps);
+                            if dyn_p {
+                                has_dynamic_pytest_plugins = true;
                             }
                         }
                     }
                 }
             }
-            Stmt::FunctionDef(f) => {
-                match f.name.as_str() {
-                    "pytest_generate_tests" => has_generate_tests_hook = true,
-                    "pytest_addoption" => has_addoption_hook = true,
-                    "pytest_configure" | "pytest_unconfigure" => has_configure_hook = true,
-                    "pytest_collection_modifyitems" => has_collection_modifyitems_hook = true,
-                    "pytest_sessionstart" | "pytest_sessionfinish" => has_session_hooks = true,
-                    "pytest_runtest_makereport" => has_makereport_hook = true,
-                    "pytest_assertrepr_compare" => has_assertrepr_hook = true,
-                    _ => {}
+            Stmt::AnnAssign(ann) => {
+                if let Expr::Name(n) = ann.target.as_ref() {
+                    if let Some(ref value) = ann.value {
+                        if n.id.as_str() == "pytestmark" {
+                            let (ms, ufs, dynamic) = extract_pytestmark_expr(value);
+                            module_marks.extend(ms);
+                            module_usefixtures.extend(ufs);
+                            if dynamic {
+                                has_dynamic_pytestmark = true;
+                            }
+                        } else if n.id.as_str() == "pytest_plugins" {
+                            let (ps, dyn_p) = extract_pytest_plugins_expr(value);
+                            pytest_plugins.extend(ps);
+                            if dyn_p {
+                                has_dynamic_pytest_plugins = true;
+                            }
+                        }
+                    }
                 }
+            }
+            Stmt::AugAssign(aug) => {
+                if let Expr::Name(n) = aug.target.as_ref() {
+                    if n.id.as_str() == "pytest_plugins" {
+                        let (ps, dyn_p) = extract_pytest_plugins_expr(&aug.value);
+                        pytest_plugins.extend(ps);
+                        if dyn_p {
+                            has_dynamic_pytest_plugins = true;
+                        }
+                    }
+                }
+            }
+            Stmt::FunctionDef(f) => {
+                let is_fx = is_fixture_decorator_list(&f.decorator_list);
                 if let Some(fx) = extract_fixture_def(f, &line_index) {
                     fixtures.push(fx);
+                }
+                if !is_fx {
+                    let hook_name = extract_hook_name(f, is_conftest);
+                    if let Some(ref hname) = hook_name {
+                        match hname.as_str() {
+                            "pytest_generate_tests" => has_generate_tests_hook = true,
+                            "pytest_addoption" => has_addoption_hook = true,
+                            "pytest_configure" | "pytest_unconfigure" => has_configure_hook = true,
+                            "pytest_collection_modifyitems" => {
+                                has_collection_modifyitems_hook = true
+                            }
+                            "pytest_sessionstart" | "pytest_sessionfinish" => {
+                                has_session_hooks = true
+                            }
+                            "pytest_runtest_makereport" => has_makereport_hook = true,
+                            "pytest_assertrepr_compare" => has_assertrepr_hook = true,
+                            "pytest_deselected" => {}
+                            _ => {
+                                if !unsupported_hooks.contains(hname) {
+                                    unsupported_hooks.push(hname.clone());
+                                }
+                            }
+                        }
+                    }
+                    if has_hookspec_decorator(&f.decorator_list) {
+                        let spec_label = format!("@hookspec {}", f.name.as_str());
+                        if !unsupported_hooks.contains(&spec_label) {
+                            unsupported_hooks.push(spec_label);
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
+
+    dedup_preserve_order(&mut pytest_plugins);
+    dedup_preserve_order(&mut module_usefixtures);
 
     // Second pass: collect test functions and test classes.
     for stmt in &module.body {
@@ -749,6 +1051,10 @@ pub fn parse_file_discovery(
                     let mut markers = module_marks.clone();
                     markers.extend(dec_info.markers);
                     dedup_preserve_order(&mut markers);
+
+                    let mut usefixtures = module_usefixtures.clone();
+                    usefixtures.extend(dec_info.usefixtures);
+                    dedup_preserve_order(&mut usefixtures);
 
                     let static_param_ids = if dec_info.has_parametrize && !dec_info.has_dynamic_parametrize {
                         Some(combine_param_id_layers(&dec_info.param_id_layers))
@@ -765,6 +1071,7 @@ pub fn parse_file_discovery(
                         is_async: f.is_async,
                         is_unittest: false,
                         argnames: extract_func_param_names(&f.parameters, false),
+                        usefixtures,
                         markers,
                         has_parametrize: dec_info.has_parametrize,
                         has_dynamic_parametrize: dec_info.has_dynamic_parametrize,
@@ -806,6 +1113,11 @@ pub fn parse_file_discovery(
                         markers.extend(m_dec.markers);
                         dedup_preserve_order(&mut markers);
 
+                        let mut usefixtures = module_usefixtures.clone();
+                        usefixtures.extend(cls_dec.usefixtures.iter().cloned());
+                        usefixtures.extend(m_dec.usefixtures);
+                        dedup_preserve_order(&mut usefixtures);
+
                         let has_parametrize = cls_dec.has_parametrize || m_dec.has_parametrize;
                         let has_dynamic_parametrize =
                             cls_dec.has_dynamic_parametrize || m_dec.has_dynamic_parametrize;
@@ -829,6 +1141,7 @@ pub fn parse_file_discovery(
                             is_async: m.is_async,
                             is_unittest: is_unittest_cls,
                             argnames: extract_func_param_names(&m.parameters, true),
+                            usefixtures,
                             markers,
                             has_parametrize,
                             has_dynamic_parametrize,
@@ -856,12 +1169,17 @@ pub fn parse_file_discovery(
         has_session_hooks,
         has_makereport_hook,
         has_assertrepr_hook,
+        pytest_plugins,
+        has_dynamic_pytest_plugins,
+        unsupported_hooks,
+        module_usefixtures,
         parse_error: None,
     }
 }
 
 struct DecoratorInfo {
     markers: Vec<String>,
+    usefixtures: Vec<String>,
     has_parametrize: bool,
     has_dynamic_parametrize: bool,
     has_dynamic_marks: bool,
@@ -871,6 +1189,7 @@ struct DecoratorInfo {
 fn inspect_decorators(decorators: &[Decorator]) -> DecoratorInfo {
     let mut info = DecoratorInfo {
         markers: Vec::new(),
+        usefixtures: Vec::new(),
         has_parametrize: false,
         has_dynamic_parametrize: false,
         has_dynamic_marks: false,
@@ -883,6 +1202,18 @@ fn inspect_decorators(decorators: &[Decorator]) -> DecoratorInfo {
         if let Some((mark_name, call_opt)) = parse_mark_expr(&dec.expression) {
             if !info.markers.contains(&mark_name) {
                 info.markers.push(mark_name.clone());
+            }
+            if mark_name == "usefixtures" {
+                if let Some(call) = call_opt {
+                    for arg in &call.arguments.args {
+                        if let Expr::StringLiteral(s) = arg {
+                            let v = s.value.to_str().to_string();
+                            if !v.is_empty() && !info.usefixtures.contains(&v) {
+                                info.usefixtures.push(v);
+                            }
+                        }
+                    }
+                }
             }
             if mark_name == "parametrize" {
                 info.has_parametrize = true;
@@ -955,40 +1286,174 @@ fn parse_mark_target(expr: &Expr) -> Option<String> {
     }
 }
 
-fn extract_pytestmark_expr(expr: &Expr) -> (Vec<String>, bool) {
-    match expr {
-        Expr::List(l) => {
-            let mut out = Vec::new();
-            let mut dyn_flag = false;
-            for el in &l.elts {
-                if let Some((m, _)) = parse_mark_expr(el) {
-                    out.push(m);
-                } else {
-                    dyn_flag = true;
-                }
-            }
-            (out, dyn_flag)
-        }
-        Expr::Tuple(t) => {
-            let mut out = Vec::new();
-            let mut dyn_flag = false;
-            for el in &t.elts {
-                if let Some((m, _)) = parse_mark_expr(el) {
-                    out.push(m);
-                } else {
-                    dyn_flag = true;
-                }
-            }
-            (out, dyn_flag)
-        }
-        other => {
-            if let Some((m, _)) = parse_mark_expr(other) {
-                (vec![m], false)
-            } else {
-                (Vec::new(), true)
+fn extract_usefixtures_from_call(call: &ruff_python_ast::ExprCall, out: &mut Vec<String>) {
+    for arg in &call.arguments.args {
+        if let Expr::StringLiteral(s) = arg {
+            let v = s.value.to_str().to_string();
+            if !v.is_empty() && !out.contains(&v) {
+                out.push(v);
             }
         }
     }
+}
+
+fn extract_pytestmark_expr(expr: &Expr) -> (Vec<String>, Vec<String>, bool) {
+    match expr {
+        Expr::List(l) => {
+            let mut out = Vec::new();
+            let mut ufs = Vec::new();
+            let mut dyn_flag = false;
+            for el in &l.elts {
+                if let Some((m, call_opt)) = parse_mark_expr(el) {
+                    if m == "usefixtures" {
+                        if let Some(call) = call_opt {
+                            extract_usefixtures_from_call(call, &mut ufs);
+                        }
+                    }
+                    out.push(m);
+                } else {
+                    dyn_flag = true;
+                }
+            }
+            (out, ufs, dyn_flag)
+        }
+        Expr::Tuple(t) => {
+            let mut out = Vec::new();
+            let mut ufs = Vec::new();
+            let mut dyn_flag = false;
+            for el in &t.elts {
+                if let Some((m, call_opt)) = parse_mark_expr(el) {
+                    if m == "usefixtures" {
+                        if let Some(call) = call_opt {
+                            extract_usefixtures_from_call(call, &mut ufs);
+                        }
+                    }
+                    out.push(m);
+                } else {
+                    dyn_flag = true;
+                }
+            }
+            (out, ufs, dyn_flag)
+        }
+        other => {
+            if let Some((m, call_opt)) = parse_mark_expr(other) {
+                let mut ufs = Vec::new();
+                if m == "usefixtures" {
+                    if let Some(call) = call_opt {
+                        extract_usefixtures_from_call(call, &mut ufs);
+                    }
+                }
+                (vec![m], ufs, false)
+            } else {
+                (Vec::new(), Vec::new(), true)
+            }
+        }
+    }
+}
+
+/// Extract statically known plugin module names from `pytest_plugins = ...`.
+/// Returns `(static_plugins, is_dynamic)`. Empty lists/tuples/strings return `(vec![], false)`.
+fn extract_pytest_plugins_expr(expr: &Expr) -> (Vec<String>, bool) {
+    match expr {
+        Expr::StringLiteral(s) => {
+            let text = s.value.to_str().trim();
+            if text.is_empty() {
+                (Vec::new(), false)
+            } else {
+                (vec![text.to_string()], false)
+            }
+        }
+        Expr::List(l) => {
+            let mut out = Vec::new();
+            let mut is_dyn = false;
+            for el in &l.elts {
+                if let Expr::StringLiteral(s) = el {
+                    let text = s.value.to_str().trim();
+                    if !text.is_empty() {
+                        out.push(text.to_string());
+                    }
+                } else {
+                    is_dyn = true;
+                }
+            }
+            (out, is_dyn)
+        }
+        Expr::Tuple(t) => {
+            let mut out = Vec::new();
+            let mut is_dyn = false;
+            for el in &t.elts {
+                if let Expr::StringLiteral(s) = el {
+                    let text = s.value.to_str().trim();
+                    if !text.is_empty() {
+                        out.push(text.to_string());
+                    }
+                } else {
+                    is_dyn = true;
+                }
+            }
+            (out, is_dyn)
+        }
+        Expr::NoneLiteral(_) => (Vec::new(), false),
+        _ => (Vec::new(), true),
+    }
+}
+
+/// Returns the pytest hook name implemented by `f`, if any.
+/// Inspects `@pytest.hookimpl(specname=...)` / `@hookimpl(...)` decorators anywhere,
+/// and bare `def pytest_*` functions in `conftest.py` (or `pytest_generate_tests` anywhere).
+fn extract_hook_name(f: &ruff_python_ast::StmtFunctionDef, is_conftest: bool) -> Option<String> {
+    let fname = f.name.as_str();
+    for dec in &f.decorator_list {
+        let (target, call_opt) = match &dec.expression {
+            Expr::Call(c) => (c.func.as_ref(), Some(c)),
+            other => (other, None),
+        };
+        let is_hookimpl = match target {
+            Expr::Attribute(a) => a.attr.as_str() == "hookimpl",
+            Expr::Name(n) => n.id.as_str() == "hookimpl",
+            _ => false,
+        };
+        if is_hookimpl {
+            if let Some(call) = call_opt {
+                if let Some(kw) = call
+                    .arguments
+                    .keywords
+                    .iter()
+                    .find(|k| k.arg.as_deref() == Some("specname"))
+                {
+                    if let Expr::StringLiteral(s) = &kw.value {
+                        let sn = s.value.to_str().trim();
+                        if !sn.is_empty() {
+                            return Some(sn.to_string());
+                        }
+                    }
+                }
+            }
+            return Some(fname.to_string());
+        }
+    }
+
+    if is_conftest && fname.starts_with("pytest_") {
+        return Some(fname.to_string());
+    }
+    if fname == "pytest_generate_tests" {
+        return Some(fname.to_string());
+    }
+    None
+}
+
+fn has_hookspec_decorator(decorators: &[Decorator]) -> bool {
+    decorators.iter().any(|dec| {
+        let target = match &dec.expression {
+            Expr::Call(c) => c.func.as_ref(),
+            other => other,
+        };
+        match target {
+            Expr::Attribute(a) => a.attr.as_str() == "hookspec",
+            Expr::Name(n) => n.id.as_str() == "hookspec",
+            _ => false,
+        }
+    })
 }
 
 /// Attempts to statically extract parameter IDs from `@pytest.mark.parametrize(argnames, argvalues, ids=...)`.
@@ -1284,6 +1749,8 @@ fn extract_fixture_def(
         scope,
         autouse,
         has_params,
+        is_async: f.is_async,
+        argnames: extract_func_param_names(&f.parameters, false),
         line: line_index.line_number(f.range().start().to_usize()),
     })
 }
@@ -1424,5 +1891,66 @@ class MyUnit(unittest.TestCase):
             "tests/test_sample.py::MyUnit::test_legacy"
         );
         assert!(disc.tests[3].is_unittest);
+    }
+
+    #[test]
+    fn detects_pytest_plugins_unsupported_hooks_and_usefixtures() {
+        let cfg = KytoConfig::default();
+        let cg = cfg.build_class_globset().unwrap();
+        let fg = cfg.build_function_globset().unwrap();
+
+        let conftest_src = r#"
+import pytest
+
+pytest_plugins = ["my_pkg.plugin", "pytester"]
+
+@pytest.fixture
+def pytest_not_a_hook(anyio_backend):
+    return anyio_backend
+
+def pytest_configure(config):
+    pass
+
+def pytest_terminal_summary(terminalreporter):
+    pass
+
+@pytest.hookimpl(specname="pytest_runtest_setup")
+def custom_setup_name(item):
+    pass
+
+@pytest.hookspec
+def pytest_custom_hook(arg):
+    pass
+"#;
+        let cf_disc = parse_file_discovery("tests/conftest.py", "h1", conftest_src, &cg, &fg);
+        assert_eq!(cf_disc.pytest_plugins, vec!["my_pkg.plugin", "pytester"]);
+        assert!(!cf_disc.has_dynamic_pytest_plugins);
+        assert!(cf_disc.has_configure_hook);
+        assert!(cf_disc.unsupported_hooks.contains(&"pytest_terminal_summary".to_string()));
+        assert!(cf_disc.unsupported_hooks.contains(&"pytest_runtest_setup".to_string()));
+        assert!(cf_disc.unsupported_hooks.iter().any(|h| h.contains("pytest_custom_hook")));
+        assert!(!cf_disc.unsupported_hooks.contains(&"pytest_not_a_hook".to_string()));
+        assert_eq!(cf_disc.fixtures.len(), 1);
+        assert_eq!(cf_disc.fixtures[0].argnames, vec!["anyio_backend"]);
+
+        let test_src = r#"
+import pytest
+
+pytestmark = pytest.mark.usefixtures("httpserver")
+
+@pytest.mark.usefixtures("faker")
+def test_uses_fixtures():
+    assert True
+"#;
+        let t_disc = parse_file_discovery("tests/test_x.py", "h2", test_src, &cg, &fg);
+        assert!(t_disc.pytest_plugins.is_empty());
+        assert!(t_disc.unsupported_hooks.is_empty());
+        assert_eq!(t_disc.module_usefixtures, vec!["httpserver"]);
+        assert_eq!(t_disc.tests[0].usefixtures, vec!["httpserver", "faker"]);
+
+        // Empty pytest_plugins = [] should not trigger
+        let empty_cf = parse_file_discovery("conftest.py", "h3", "pytest_plugins = []\n", &cg, &fg);
+        assert!(empty_cf.pytest_plugins.is_empty());
+        assert!(!empty_cf.has_dynamic_pytest_plugins);
     }
 }
