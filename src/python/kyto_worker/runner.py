@@ -1,0 +1,160 @@
+"""The worker runner: state setup, composed from the `runner_*` mixins."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pdb
+import sys
+import types
+import warnings
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+
+from kyto_worker import assert_runtime
+from kyto_worker.assert_runtime import __kyto_rt__
+from kyto_worker.fixtures import SCOPE_ORDER, _ActiveFixtureEntry, _FixtureDef
+from kyto_worker.hooks import _HookManager
+from kyto_worker.loaders import _RewrittenMetaFinder
+from kyto_worker.options import _Parser
+from kyto_worker.runner_builtins import _RunnerBuiltinFixturesMixin
+from kyto_worker.runner_collect import _RunnerCollectMixin
+from kyto_worker.runner_commands import _RunnerCommandsMixin
+from kyto_worker.runner_execute import _RunnerExecuteMixin
+from kyto_worker.runner_fixtures import _RunnerFixturesMixin
+from kyto_worker.runner_import import _RunnerImportMixin
+from kyto_worker.runner_init import _RunnerInitMixin
+from kyto_worker.runner_pdb import _RunnerPdbLoggingMixin
+from kyto_worker.runner_warnings import _RunnerWarningsMixin
+from kyto_worker.runner_xunit import _RunnerXunitMixin
+from kyto_worker.shim import _get_outcome_classes
+from kyto_worker.tmp_cache import _TmpPathFactory, _UserCache
+
+if TYPE_CHECKING:
+    from kyto_worker.capture import _CapFD, _CapSys
+    from kyto_worker.config import _KytoConfigObj, _Session
+    from kyto_worker.cov_tracer import _KytoCoverageTracer
+    from kyto_worker.filter_expr import _FilterExpr
+    from kyto_worker.log_capture import _CapLog, _LiveLogHandler
+    from kyto_worker.subtests import _Subtests
+
+
+class _WorkerRunner(
+    _RunnerBuiltinFixturesMixin,
+    _RunnerWarningsMixin,
+    _RunnerPdbLoggingMixin,
+    _RunnerInitMixin,
+    _RunnerImportMixin,
+    _RunnerFixturesMixin,
+    _RunnerCollectMixin,
+    _RunnerExecuteMixin,
+    _RunnerXunitMixin,
+    _RunnerCommandsMixin,
+):
+    def __init__(self, send_fn: Callable[[Dict[str, Any]], None]) -> None:
+        self.send = send_fn
+        self.rootdir = os.getcwd()
+        self.import_mode = "prepend"
+        self.capture = True
+        self.tb_style = "short"
+        self.xfail_strict = False
+        self.k_expr: Optional[_FilterExpr] = None
+        self.m_expr: Optional[_FilterExpr] = None
+        self.lastfailed_set: Optional[set] = None
+        self.failed_first_rank: Dict[str, int] = {}
+
+        (
+            self.skipped_types,
+            self.failed_types,
+            self.xfailed_types,
+            self.exit_types,
+            self.usage_error_types,
+        ) = _get_outcome_classes()
+
+        self.finder = _RewrittenMetaFinder()
+        assert_runtime._ACTIVE_REWRITE_FINDER = self.finder
+        sys.meta_path.insert(0, self.finder)
+        __kyto_rt__.bind_runner(self)
+        self._active_conftest_ids: Optional[set] = None
+
+        self.conftest_cache: Dict[str, types.ModuleType] = {}
+        self.conftest_fixtures_cache: Dict[str, List[_FixtureDef]] = {}
+
+        self.tmp_path_factory = _TmpPathFactory()
+        self.user_cache: Optional[_UserCache] = None
+        self.parser = _Parser()
+        self.hook_manager = _HookManager()
+        self._fallback_auto: bool = False
+        self._suppressed_plugins: set = set()
+        self.config_obj: Optional[_KytoConfigObj] = None
+        self.session: Optional[_Session] = None
+        self._configured = False
+        self._session_started = False
+        self._extra_args: List[str] = []
+
+        # Built-in plugin state
+        self.randomly_seed: Optional[int] = None
+        self.randomly_reorganize: bool = True
+        self.randomly_reset_seed: bool = True
+        self.cov_tracer: Optional[_KytoCoverageTracer] = None
+        self.worker_id: str = "master"
+
+        # Warnings state
+        self._config_filterwarnings: List[str] = []
+        self._cli_pythonwarnings: List[str] = []
+        self._current_warning_nodeid: str = "session"
+        self._orig_showwarning: Any = None
+        self._base_warning_filters: List[Any] = list(warnings.filters)
+
+        # Interactive debugger (`--pdb`, `--pdbcls`, `--trace`, `breakpoint()`) state
+        self.pdb_enabled: bool = False
+        self.trace_enabled: bool = False
+        self._pdb_cls: type = pdb.Pdb
+        self._pdb_quit_requested: bool = False
+        self._orig_breakpointhook: Any = None
+
+        # Logging (`--log-cli-level`, `--log-level`, per-test `caplog`) state
+        self._log_cli_level: Optional[int] = None
+        self._log_cli_format: Optional[str] = None
+        self._log_cli_date_format: Optional[str] = None
+        self._log_level: Optional[int] = None
+        self._log_format: Optional[str] = None
+        self._log_date_format: Optional[str] = None
+        self._live_log_handler: Optional[_LiveLogHandler] = None
+        self._saved_root_log_level: Optional[int] = None
+        self._current_log_nodeid: str = "session"
+        self._current_log_phase: str = "setup"
+
+        # Active fixture entries & standalone scope finalizers per scope:
+        # scope -> { scope_key -> [_ActiveFixtureEntry, ...] } (in creation order)
+        self.scope_entries: Dict[str, Dict[Any, List[_ActiveFixtureEntry]]] = {
+            s: {} for s in SCOPE_ORDER
+        }
+        # scope -> { scope_key -> [finalizer_fn, ...] } (standalone finalizers, e.g. xunit/request)
+        self.scope_finalizers: Dict[str, Dict[Any, List[Callable[[], Any]]]] = {
+            s: {} for s in SCOPE_ORDER
+        }
+        self.active_scope_keys: Dict[str, Any] = {
+            "session": "session",
+            "package": None,
+            "module": None,
+            "class": None,
+            "function": None,
+        }
+
+        # Active per-test handles
+        self._active_capsys: Optional[_CapSys] = None
+        self._active_capfd: Optional[_CapFD] = None
+        self._active_caplog: Optional[_CapLog] = None
+        self._active_subtests: Optional[_Subtests] = None
+        self._active_loop: Optional[asyncio.AbstractEventLoop] = None
+
+        # Built-in fixture registry
+        self.builtin_fixtures = self._make_builtin_fixtures()
+        self._current_fixture_map: Dict[str, List[_FixtureDef]] = {}
+        self._resolving_stack: List[Tuple[str, int]] = []
+
+    def _get_event_loop(self) -> asyncio.AbstractEventLoop:
+        if self._active_loop is None or self._active_loop.is_closed():
+            self._active_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self._active_loop)
+        return self._active_loop

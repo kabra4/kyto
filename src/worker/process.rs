@@ -1,0 +1,367 @@
+//! One Python worker process: spawn, IPC handshake, command send, interruptible event reads.
+
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
+use crate::protocol::{ConftestPayload, HostCommand, TestResultRecord, WorkerEvent};
+
+use super::config::WorkerRuntimeConfig;
+use super::errors::{WorkerFallbackRequired, WorkerInitError};
+use super::payload::next_shard_path;
+
+const INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(75);
+
+pub(super) enum ReadEventResult {
+    Event(WorkerEvent),
+    Timeout,
+    Interrupted,
+    Eof,
+}
+
+pub(super) struct WorkerProcess {
+    pub(super) child: Child,
+    cleanup_path: Option<PathBuf>,
+    reader: BufReader<IpcStream>,
+    writer: IpcStream,
+    pub(super) python_version: String,
+    pub(super) pytest_version: Option<String>,
+}
+
+impl WorkerProcess {
+    pub(super) fn spawn_raw(
+        python_exe: &Path,
+        rootdir: &Path,
+        capture: bool,
+        inherit_tty: bool,
+        ipc_kind: IpcTransportKind,
+        worker_script: &Path,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
+        let (mut listener, auth_token) = IpcListener::bind(ipc_kind)?;
+        let endpoint = listener.endpoint().to_string();
+
+        let mut cmd = Command::new(python_exe);
+        cmd.arg("-u")
+            .arg(worker_script)
+            .arg(&endpoint)
+            .env("KYTO_IPC_TOKEN", &auth_token)
+            .current_dir(rootdir);
+
+        if inherit_tty {
+            cmd.stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+        } else {
+            cmd.stdin(Stdio::null());
+            if capture {
+                cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+            } else {
+                cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            }
+        }
+
+        let mut child = cmd.spawn().with_context(|| {
+            format!("failed to spawn Python worker using {}", python_exe.display())
+        })?;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let stream = loop {
+            if interrupted.load(Ordering::SeqCst) {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("interrupted while starting Python worker");
+            }
+            match listener.accept_nonblocking() {
+                Ok(s) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let mut err_out = String::new();
+                        if let Some(mut se) = child.stderr.take() {
+                            use std::io::Read;
+                            let _ = se.read_to_string(&mut err_out);
+                        }
+                        bail!(
+                            "Python worker exited immediately with {}:\n{}",
+                            status,
+                            err_out.trim()
+                        );
+                    }
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        bail!("timed out waiting for Python worker to connect");
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e.into());
+                }
+            }
+        };
+
+        let cleanup_path = listener.take_cleanup_path();
+        drop(listener);
+
+        let writer = stream.try_clone()?;
+        let reader = BufReader::new(stream);
+
+        let mut worker = Self {
+            child,
+            cleanup_path,
+            reader,
+            writer,
+            python_version: String::new(),
+            pytest_version: None,
+        };
+
+        // Expect Ready handshake and verify IPC authentication token.
+        match worker.read_event(Some(Duration::from_secs(10)), interrupted)? {
+            ReadEventResult::Event(WorkerEvent::Ready {
+                python_version,
+                pytest_version,
+                auth_token: peer_token,
+            }) => {
+                if peer_token.as_deref() != Some(auth_token.as_str()) {
+                    worker.kill_and_wait();
+                    bail!("IPC handshake authentication failed");
+                }
+                worker.python_version = python_version;
+                worker.pytest_version = pytest_version;
+            }
+            ReadEventResult::Interrupted => {
+                worker.kill_and_wait();
+                bail!("interrupted during worker handshake");
+            }
+            _ => {
+                worker.kill_and_wait();
+                bail!("Python worker did not send Ready handshake");
+            }
+        }
+
+        Ok(worker)
+    }
+
+    pub(super) fn spawn(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        worker_id: &str,
+        inherit_tty: bool,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
+        let mut worker = Self::spawn_raw(
+            &cfg.python_exe,
+            &cfg.rootdir,
+            cfg.capture,
+            inherit_tty,
+            cfg.ipc_kind,
+            worker_script,
+            interrupted,
+        )?;
+
+        let cov_shard_path = if cfg.cov_enabled {
+            next_shard_path(cfg.cov_shard_dir.as_deref(), worker_id)
+        } else {
+            None
+        };
+
+        worker.send_cmd(&HostCommand::Init {
+            rootdir: cfg.rootdir.to_string_lossy().to_string(),
+            pythonpath: cfg.pythonpath.clone(),
+            capture: cfg.capture,
+            tb_style: cfg.tb_style.clone(),
+            xfail_strict: cfg.xfail_strict,
+            k_expr: cfg.k_expr.clone(),
+            m_expr: cfg.m_expr.clone(),
+            lastfailed_only: cfg.lastfailed_only.clone(),
+            failed_first: cfg.failed_first.clone(),
+            conftests: initial_conftests.to_vec(),
+            extra_args: cfg.extra_args.clone(),
+            raw_args: cfg.raw_args.clone(),
+            ini_values: cfg.ini_values.clone(),
+            config_file: cfg.config_file.clone(),
+            env_vars: cfg.env_vars.clone(),
+            randomly_seed: cfg.randomly_seed,
+            randomly_reorganize: cfg.randomly_reorganize,
+            randomly_reset_seed: cfg.randomly_reset_seed,
+            cov_enabled: cfg.cov_enabled,
+            cov_source_roots: cfg.cov_source_roots.clone(),
+            cov_omit: cfg.cov_omit.clone(),
+            cov_shard_path,
+            worker_id: worker_id.to_string(),
+            import_mode: cfg.import_mode.clone(),
+            filterwarnings: cfg.filterwarnings.clone(),
+            pythonwarnings: cfg.pythonwarnings.clone(),
+            pdb: cfg.pdb,
+            pdbcls: cfg.pdbcls.clone(),
+            trace: cfg.trace,
+            log_cli_level: cfg.log_cli_level.clone(),
+            log_cli_format: cfg.log_cli_format.clone(),
+            log_cli_date_format: cfg.log_cli_date_format.clone(),
+            log_level: cfg.log_level.clone(),
+            log_format: cfg.log_format.clone(),
+            log_date_format: cfg.log_date_format.clone(),
+            fallback_auto: cfg.fallback_auto,
+            suppressed_plugins: cfg.suppressed_plugins.clone(),
+        })?;
+
+        match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
+            ReadEventResult::Event(WorkerEvent::InitOk) => Ok(worker),
+            ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
+                worker.kill_and_wait();
+                Err(anyhow::Error::new(WorkerFallbackRequired { reason }))
+            }
+            ReadEventResult::Event(WorkerEvent::InitError {
+                message,
+                usage_error,
+            }) => {
+                worker.kill_and_wait();
+                Err(anyhow::Error::new(WorkerInitError {
+                    message,
+                    usage_error,
+                }))
+            }
+            ReadEventResult::Interrupted => {
+                worker.kill_and_wait();
+                bail!("interrupted during worker init");
+            }
+            _ => {
+                worker.kill_and_wait();
+                bail!("Python worker exited unexpectedly during init");
+            }
+        }
+    }
+
+    pub(super) fn send_cmd(&mut self, cmd: &HostCommand) -> Result<()> {
+        let mut line = serde_json::to_string(cmd)?;
+        line.push('\n');
+        self.writer.write_all(line.as_bytes())?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    /// Interruptible event read: polls in short chunks so `Ctrl+C` wakes up and kills workers
+    /// immediately even if Python is blocked in `time.sleep` or C code.
+    pub(super) fn read_event(
+        &mut self,
+        timeout: Option<Duration>,
+        interrupted: &AtomicBool,
+    ) -> Result<ReadEventResult> {
+        let deadline = timeout.map(|d| Instant::now() + d);
+        let mut line = String::new();
+
+        loop {
+            if interrupted.load(Ordering::SeqCst) {
+                return Ok(ReadEventResult::Interrupted);
+            }
+
+            let step_timeout = match deadline {
+                Some(dl) => {
+                    let now = Instant::now();
+                    if now >= dl {
+                        return Ok(ReadEventResult::Timeout);
+                    }
+                    dl.saturating_duration_since(now)
+                        .min(INTERRUPT_POLL_INTERVAL)
+                        .max(Duration::from_millis(1))
+                }
+                None => INTERRUPT_POLL_INTERVAL,
+            };
+
+            self.reader.get_ref().set_read_timeout(Some(step_timeout))?;
+
+            match self.reader.read_line(&mut line) {
+                Ok(0) => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        return Ok(ReadEventResult::Interrupted);
+                    }
+                    return Ok(ReadEventResult::Eof);
+                }
+                Ok(_) => {
+                    if line.ends_with('\n') {
+                        let ev: WorkerEvent = serde_json::from_str(line.trim()).with_context(
+                            || format!("invalid JSON from worker: {}", line.trim()),
+                        )?;
+                        return Ok(ReadEventResult::Event(ev));
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    if interrupted.load(Ordering::SeqCst) {
+                        return Ok(ReadEventResult::Interrupted);
+                    }
+                    if let Some(dl) = deadline {
+                        if Instant::now() >= dl {
+                            return Ok(ReadEventResult::Timeout);
+                        }
+                    }
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        return Ok(ReadEventResult::Interrupted);
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        return Ok(ReadEventResult::Interrupted);
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+
+    pub(super) fn shutdown_gracefully(
+        &mut self,
+        exitstatus: i32,
+        interrupted: &AtomicBool,
+    ) -> Vec<TestResultRecord> {
+        if interrupted.load(Ordering::SeqCst) {
+            self.kill_and_wait();
+            return Vec::new();
+        }
+        let mut teardown_errors = Vec::new();
+        if self
+            .send_cmd(&HostCommand::TeardownSession { exitstatus })
+            .is_ok()
+        {
+            if let Ok(ReadEventResult::Event(WorkerEvent::SessionDone { errors })) =
+                self.read_event(Some(Duration::from_secs(15)), interrupted)
+            {
+                teardown_errors = errors;
+            }
+        }
+        let _ = self.send_cmd(&HostCommand::Shutdown);
+        let _ = self.child.wait();
+        teardown_errors
+    }
+
+    pub(super) fn kill_and_wait(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(ref p) = self.cleanup_path {
+            if !p.as_os_str().is_empty() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}

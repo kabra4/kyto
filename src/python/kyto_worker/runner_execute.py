@@ -1,0 +1,584 @@
+"""Runner mixin: skip/xfail marks, reports and single test execution."""
+
+from __future__ import annotations
+
+import bdb
+import inspect
+import os
+import time
+import warnings
+from typing import Any, Dict, List, Optional, Tuple
+
+from kyto_worker.capture import _CapSys
+from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef
+from kyto_worker.log_capture import _CapLog
+from kyto_worker.nodes import _CallInfo, _TestNode, _TestReport
+from kyto_worker.outcomes import _KytoSkipped, _KytoXFailed
+from kyto_worker.session_helpers import _reseed_random
+from kyto_worker.shim_types import _ShimExceptionInfo
+from kyto_worker.subtests import _Subtests
+from kyto_worker.tracebacks import _format_traceback
+from kyto_worker.warnings_util import _apply_parsed_warning_filters
+
+
+class _RunnerExecuteMixin:
+    # ---- Marker Evaluation (skip, skipif, xfail) ----
+
+    def _check_skip_marks(self, node: _TestNode) -> Optional[str]:
+        for m in node.own_markers:
+            if m.name == "skip":
+                reason = m.kwargs.get("reason")
+                if reason is None and m.args:
+                    reason = str(m.args[0])
+                return reason or "unconditional skip"
+            if m.name == "skipif":
+                cond = m.args[0] if m.args else m.kwargs.get("condition", False)
+                if isinstance(cond, str):
+                    cond = bool(eval(cond, vars(node.module)))
+                if cond:
+                    reason = m.kwargs.get("reason")
+                    if reason is None and len(m.args) > 1:
+                        reason = str(m.args[1])
+                    return reason or f"condition: {m.args[0] if m.args else ''}"
+        return None
+
+    def _get_xfail_mark(self, node: _TestNode) -> Optional[Dict[str, Any]]:
+        for m in reversed(node.own_markers):
+            if m.name == "xfail":
+                cond = m.args[0] if m.args else m.kwargs.get("condition", True)
+                if isinstance(cond, str):
+                    cond = bool(eval(cond, vars(node.module)))
+                if not cond:
+                    continue
+                reason = m.kwargs.get("reason")
+                if reason is None and len(m.args) > 1:
+                    reason = str(m.args[1])
+                return {
+                    "reason": reason or "",
+                    "strict": bool(m.kwargs.get("strict", self.xfail_strict)),
+                    "run": bool(m.kwargs.get("run", True)),
+                    "raises": m.kwargs.get("raises", None),
+                }
+        return None
+
+    # ---- Report Building (`pytest_runtest_makereport`) ----
+
+    def _default_make_report(
+        self,
+        item: _TestNode,
+        call: _CallInfo,
+        xfail_info: Optional[Dict[str, Any]] = None,
+        capstdout: str = "",
+        capstderr: str = "",
+        subtest_fail_msg: Optional[str] = None,
+    ) -> _TestReport:
+        when = call.when
+        excinfo = call.excinfo
+        outcome = "passed"
+        longrepr: Any = ""
+        message = ""
+        reason: Optional[str] = None
+        wasxfail: Optional[str] = None
+
+        if excinfo is None:
+            if subtest_fail_msg is not None and when == "call":
+                outcome = "failed"
+                message = subtest_fail_msg
+                longrepr = subtest_fail_msg
+            elif xfail_info is not None and when == "call":
+                if xfail_info["strict"]:
+                    outcome = "failed"
+                    reason = xfail_info["reason"]
+                    message = f"[XPASS(strict)] {reason}" if reason else "[XPASS(strict)]"
+                    longrepr = message
+                else:
+                    outcome = "passed"
+                    reason = xfail_info["reason"]
+                    wasxfail = reason or "xpassed"
+        else:
+            exc = excinfo.value
+            assert exc is not None
+            if isinstance(exc, self.skipped_types):
+                outcome = "skipped"
+                reason = getattr(exc, "msg", None) or str(exc) or "skipped"
+                message = reason
+                longrepr = reason
+            elif isinstance(exc, self.xfailed_types):
+                outcome = "skipped"
+                reason = getattr(exc, "msg", None) or str(exc) or "xfail"
+                message = reason
+                wasxfail = reason
+                longrepr = reason
+            elif isinstance(exc, self.exit_types):
+                outcome = "failed"
+                message = f"Exit: {exc}"
+                longrepr = message
+            elif xfail_info is not None and when == "call":
+                expected_raises = xfail_info["raises"]
+                if expected_raises is None or isinstance(exc, expected_raises):
+                    outcome = "skipped"
+                    reason = xfail_info["reason"] or str(exc) or "xfail"
+                    message = reason
+                    wasxfail = reason
+                    longrepr = reason
+                else:
+                    outcome = "failed"
+                    message, longrepr = _format_traceback(
+                        type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir
+                    )
+            else:
+                outcome = "failed"
+                message, longrepr = _format_traceback(
+                    type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir
+                )
+
+        return _TestReport(
+            nodeid=item.nodeid,
+            location=item.location,
+            keywords=item.keywords,
+            outcome=outcome,
+            longrepr=longrepr,
+            when=when,
+            duration=call.duration,
+            user_properties=item.user_properties,
+            wasxfail=wasxfail,
+            capstdout=capstdout,
+            capstderr=capstderr,
+            message=message,
+            reason=reason,
+        )
+
+    def _invoke_makereport(
+        self,
+        item: _TestNode,
+        call: _CallInfo,
+        xfail_info: Optional[Dict[str, Any]] = None,
+        capstdout: str = "",
+        capstderr: str = "",
+        subtest_fail_msg: Optional[str] = None,
+    ) -> _TestReport:
+        def _default(item: _TestNode = item, call: _CallInfo = call) -> _TestReport:
+            return self._default_make_report(
+                item,
+                call,
+                xfail_info=xfail_info,
+                capstdout=capstdout,
+                capstderr=capstderr,
+                subtest_fail_msg=subtest_fail_msg,
+            )
+
+        if not self.hook_manager.has_hooks("pytest_runtest_makereport"):
+            return _default()
+
+        rep = self.hook_manager.call_hook(
+            "pytest_runtest_makereport",
+            {"item": item, "call": call},
+            firstresult=True,
+            default_impl=_default,
+            lifo=True,
+        )
+        return rep if rep is not None else _default()
+
+    # ---- Execute a Single Test Item ----
+
+    def _run_single_node(
+        self,
+        node: _TestNode,
+        conftests: List[Dict[str, Any]],
+        ut_class_setup_done: Dict[type, bool],
+        next_node: Optional[_TestNode] = None,
+        is_last_in_session: bool = False,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        node_loc = (
+            f"{node.rel_path}:{node.location[1]}"
+            if node.location[1] is not None
+            else node.nodeid
+        )
+
+        # 1. Check static skip / skipif markers before setup!
+        skip_reason = self._check_skip_marks(node)
+        if skip_reason is not None:
+            now = time.perf_counter()
+            skip_exc = _KytoSkipped(skip_reason)
+            s_call = _CallInfo("setup", _ShimExceptionInfo(_KytoSkipped, skip_exc, None), now, now)
+            rep_s = self._invoke_makereport(node, s_call)
+            t_call = _CallInfo("teardown", None, now, now)
+            self._invoke_makereport(node, t_call)
+            return (
+                {
+                    "event": "test_result",
+                    "nodeid": node.nodeid,
+                    "outcome": "skipped" if rep_s.skipped else ("passed" if rep_s.passed else "error"),
+                    "duration_ms": 0.0,
+                    "setup_duration_ms": 0.0,
+                    "teardown_duration_ms": 0.0,
+                    "phase": "setup",
+                    "message": rep_s._message or skip_reason,
+                    "longrepr": "" if rep_s.skipped else rep_s.longreprtext,
+                    "stdout": "",
+                    "stderr": "",
+                    "caplog": "",
+                    "reruns": 0,
+                    "reason": rep_s._reason or skip_reason,
+                    "location": node_loc,
+                    "is_subtest": False,
+                    "subtest_context": None,
+                    "subtest_passed_count": 0,
+                },
+                [],
+            )
+
+        xfail_info = self._get_xfail_mark(node)
+        if xfail_info is not None and not xfail_info["run"]:
+            now = time.perf_counter()
+            xf_reason = xfail_info["reason"] or "[NOTRUN]"
+            xf_exc = _KytoXFailed(xf_reason)
+            s_call = _CallInfo("setup", _ShimExceptionInfo(_KytoXFailed, xf_exc, None), now, now)
+            self._invoke_makereport(node, s_call, xfail_info=xfail_info)
+            t_call = _CallInfo("teardown", None, now, now)
+            self._invoke_makereport(node, t_call)
+            return (
+                {
+                    "event": "test_result",
+                    "nodeid": node.nodeid,
+                    "outcome": "xfailed",
+                    "duration_ms": 0.0,
+                    "setup_duration_ms": 0.0,
+                    "teardown_duration_ms": 0.0,
+                    "phase": "setup",
+                    "message": xf_reason,
+                    "longrepr": "",
+                    "stdout": "",
+                    "stderr": "",
+                    "caplog": "",
+                    "reruns": 0,
+                    "reason": xf_reason,
+                    "location": node_loc,
+                    "is_subtest": False,
+                    "subtest_context": None,
+                    "subtest_passed_count": 0,
+                },
+                [],
+            )
+
+        # Scope transition (tears down old class/module/package fixtures if changed)
+        pkg_key = os.path.dirname(node.abs_path)
+        cls_key = (node.abs_path, node.cls.__name__) if node.cls is not None else None
+        self._transition_scopes(pkg_key, node.abs_path, cls_key)
+        self.active_scope_keys["function"] = node.nodeid
+
+        self._current_fixture_map = self._collect_fixture_map(conftests, node.module, node.cls)
+
+        node._instance = None
+        prev_active_cfs = self._active_conftest_ids
+        self._active_conftest_ids = {
+            id(self.conftest_cache[os.path.realpath(cf["abs_path"])])
+            for cf in conftests
+            if os.path.realpath(cf["abs_path"]) in self.conftest_cache
+        }
+
+        # Start sys capture & per-test log capture
+        capsys_handle: Optional[_CapSys] = None
+        if self.capture:
+            capsys_handle = _CapSys()
+            capsys_handle.start()
+            self._active_capsys = capsys_handle
+
+        caplog_handle = _CapLog(
+            level=self._log_level,
+            fmt=self._log_format,
+            datefmt=self._log_date_format,
+        )
+        self._active_caplog = caplog_handle
+
+        subtests_obj = _Subtests(self, node)
+        self._active_subtests = subtests_obj
+
+        setup_ms = 0.0
+        call_ms = 0.0
+        teardown_ms = 0.0
+        rep_setup: Optional[_TestReport] = None
+        rep_call: Optional[_TestReport] = None
+        rep_teardown: Optional[_TestReport] = None
+
+        prev_warn_nodeid = self._current_warning_nodeid
+        self._current_warning_nodeid = node.nodeid
+        prev_log_nodeid = self._current_log_nodeid
+        self._current_log_nodeid = node.nodeid
+        warn_ctx = warnings.catch_warnings()
+        warn_ctx.__enter__()
+        warnings.showwarning = self._showwarning_hook
+
+        try:
+            # ---- PHASE 1: SETUP ----
+            self._current_log_phase = "setup"
+            if self.randomly_seed is not None and self.randomly_reset_seed:
+                _reseed_random(self.randomly_seed)
+
+            t_setup0 = time.perf_counter()
+            setup_excinfo: Optional[_ShimExceptionInfo] = None
+            call_kwargs: Dict[str, Any] = {}
+            try:
+                # 0. Apply `@pytest.mark.filterwarnings(...)` marks (module -> class -> function -> param)
+                mark_filters: List[str] = []
+                for m in node.own_markers:
+                    if m.name == "filterwarnings":
+                        for arg in m.args:
+                            mark_filters.append(str(arg))
+                if mark_filters:
+                    _apply_parsed_warning_filters(mark_filters)
+
+                # 1. Run module/class xunit hooks & unittest class/module hooks in proper scope order
+                self._ensure_xunit_module_setup(node)
+                if node.cls is not None:
+                    self._ensure_xunit_class_setup(node)
+
+                # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
+                autouse_tops: List[_FixtureDef] = []
+                for stack in self._current_fixture_map.values():
+                    if any(fd.autouse for fd in stack):
+                        autouse_tops.append(stack[-1])
+                autouse_tops.sort(
+                    key=lambda fd: (SCOPE_ORDER[fd.resolve_scope(self.config_obj)], fd.owner_order),
+                )
+                for fd in autouse_tops:
+                    self.resolve_fixture(fd.name, node, requesting_scope="function")
+
+                # 3. Run `@pytest.mark.usefixtures(...)`
+                for m in node.own_markers:
+                    if m.name == "usefixtures":
+                        for fx_name in m.args:
+                            self.resolve_fixture(str(fx_name), node, requesting_scope="function")
+
+                # 4. Resolve test function arguments
+                fn_argnames = self._get_func_argnames(node.function, is_method=(node.cls is not None))
+                if not node.is_unittest:
+                    for aname in fn_argnames:
+                        call_kwargs[aname] = self.resolve_fixture(aname, node, requesting_scope="function")
+                else:
+                    for aname in fn_argnames:
+                        if aname in node.callspec_params:
+                            call_kwargs[aname] = node.callspec_params[aname]
+
+                # 5. Run function/method xunit setup hooks (in SETUP phase so errors report as setup ERROR!)
+                if not node.is_unittest:
+                    self._run_xunit_func_setup(node)
+            except BaseException as exc:
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                if isinstance(exc, bdb.BdbQuit):
+                    self._pdb_quit_requested = True
+                elif self.pdb_enabled and not isinstance(exc, self.skipped_types + self.xfailed_types):
+                    self._enter_post_mortem(node, "setup", exc)
+                setup_excinfo = _ShimExceptionInfo(type(exc), exc, exc.__traceback__)
+
+            t_setup1 = time.perf_counter()
+            setup_ms = (t_setup1 - t_setup0) * 1000.0
+            setup_call = _CallInfo("setup", setup_excinfo, t_setup0, t_setup1)
+            rep_setup = self._invoke_makereport(
+                node,
+                setup_call,
+                xfail_info=xfail_info,
+                capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
+                capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
+            )
+
+            # ---- PHASE 2: CALL (only if setup passed) ----
+            if rep_setup.passed:
+                self._current_log_phase = "call"
+                if self.randomly_seed is not None and self.randomly_reset_seed:
+                    _reseed_random(self.randomly_seed)
+
+                t_call0 = time.perf_counter()
+                call_excinfo: Optional[_ShimExceptionInfo] = None
+                call_result: Any = None
+                try:
+                    if node.is_unittest and node.cls is not None:
+                        self._run_unittest_method(node, call_kwargs, ut_class_setup_done, subtests_obj)
+                    else:
+                        if node.cls is not None:
+                            inst = node.get_class_instance()
+                            target_fn = getattr(inst, node.function.__name__)
+                        else:
+                            target_fn = node.function
+
+                        if self.trace_enabled and not inspect.iscoroutinefunction(target_fn):
+                            dbg = self._make_pdb_instance()
+                            call_result = dbg.runcall(target_fn, **call_kwargs)
+                        elif inspect.iscoroutinefunction(target_fn):
+                            call_result = self._get_event_loop().run_until_complete(target_fn(**call_kwargs))
+                        else:
+                            res = target_fn(**call_kwargs)
+                            if inspect.isawaitable(res):
+                                call_result = self._get_event_loop().run_until_complete(res)
+                            else:
+                                call_result = res
+                except BaseException as exc:
+                    if isinstance(exc, KeyboardInterrupt):
+                        raise
+                    if isinstance(exc, bdb.BdbQuit):
+                        self._pdb_quit_requested = True
+                    elif self.pdb_enabled and not isinstance(exc, self.skipped_types + self.xfailed_types):
+                        expected_xfail = xfail_info is not None and (
+                            xfail_info["raises"] is None or isinstance(exc, xfail_info["raises"])
+                        )
+                        if not expected_xfail:
+                            self._enter_post_mortem(node, "call", exc)
+                    call_excinfo = _ShimExceptionInfo(type(exc), exc, exc.__traceback__)
+
+                t_call1 = time.perf_counter()
+                call_ms = (t_call1 - t_call0) * 1000.0
+                subtest_fail_msg = None
+                if call_excinfo is None and subtests_obj.failed_count > 0:
+                    n_sf = subtests_obj.failed_count
+                    subtest_fail_msg = f"contains {n_sf} failed subtest{'s' if n_sf != 1 else ''}"
+                call_info = _CallInfo("call", call_excinfo, t_call0, t_call1, result=call_result)
+                # Invoking makereport BEFORE teardown lets fixtures read `request.node.rep_call`!
+                rep_call = self._invoke_makereport(
+                    node,
+                    call_info,
+                    xfail_info=xfail_info,
+                    capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
+                    capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
+                    subtest_fail_msg=subtest_fail_msg,
+                )
+        finally:
+            # ---- PHASE 3: TEARDOWN ----
+            self._current_log_phase = "teardown"
+            if self.randomly_seed is not None and self.randomly_reset_seed:
+                _reseed_random(self.randomly_seed)
+
+            t_td0 = time.perf_counter()
+            td_errors = self._teardown_scope("function", node.nodeid)
+
+            # In session mode, eagerly tear down scopes ending after this item so
+            # session/module/class teardown runs before the final item's makereport:teardown
+            # (matching pytest's exact lifecycle order!).
+            if is_last_in_session:
+                for sc_name in ("class", "module", "package", "session"):
+                    all_keys = list(
+                        dict.fromkeys(
+                            list(self.scope_finalizers[sc_name].keys())
+                            + list(self.scope_entries[sc_name].keys())
+                        )
+                    )
+                    for k in all_keys:
+                        td_errors.extend(self._teardown_scope(sc_name, k))
+                    self.active_scope_keys[sc_name] = "session" if sc_name == "session" else None
+            elif next_node is not None:
+                td_errors.extend(self._teardown_stale_param_fixtures(next_node))
+                next_pkg = os.path.dirname(next_node.abs_path)
+                next_cls = (next_node.abs_path, next_node.cls.__name__) if next_node.cls is not None else None
+                td_errors.extend(self._transition_scopes(next_pkg, next_node.abs_path, next_cls))
+
+            t_td1 = time.perf_counter()
+            teardown_ms = (t_td1 - t_td0) * 1000.0
+
+            td_excinfo: Optional[_ShimExceptionInfo] = None
+            if td_errors:
+                _, exc, tb = td_errors[0]
+                if self.pdb_enabled and not isinstance(exc, (bdb.BdbQuit, KeyboardInterrupt)):
+                    self._enter_post_mortem(node, "teardown", exc)
+                td_excinfo = _ShimExceptionInfo(type(exc), exc, tb)
+
+            td_call = _CallInfo("teardown", td_excinfo, t_td0, t_td1)
+            rep_teardown = self._invoke_makereport(
+                node,
+                td_call,
+                xfail_info=None,
+                capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
+                capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
+            )
+
+            self._active_subtests = None
+            captured_out = ""
+            captured_err = ""
+            if capsys_handle is not None:
+                cap = capsys_handle.stop()
+                captured_out = cap.out
+                captured_err = cap.err
+                self._active_capsys = None
+
+            captured_log = caplog_handle.text
+            caplog_handle.finish()
+            self._active_caplog = None
+
+            warn_ctx.__exit__(None, None, None)
+            self._current_warning_nodeid = prev_warn_nodeid
+            self._current_log_nodeid = prev_log_nodeid
+            self._active_conftest_ids = prev_active_cfs
+
+        # Combine setup / call / teardown reports into Kyto's TestResultRecord
+        outcome = "passed"
+        phase = "call"
+        message = ""
+        longrepr = ""
+        reason: Optional[str] = None
+
+        if rep_setup is not None and not rep_setup.passed:
+            phase = "setup"
+            if rep_setup.skipped:
+                if getattr(rep_setup, "wasxfail", None) is not None:
+                    outcome = "xfailed"
+                else:
+                    outcome = "skipped"
+                reason = rep_setup._reason or rep_setup._message or rep_setup.longreprtext or "skipped"
+                message = reason
+                longrepr = ""
+            else:
+                outcome = "error"
+                message = rep_setup._message or rep_setup.longreprtext.splitlines()[0] if rep_setup.longreprtext else "setup error"
+                longrepr = rep_setup.longreprtext
+        elif rep_call is not None:
+            phase = "call"
+            wasxfail = getattr(rep_call, "wasxfail", None)
+            if rep_call.passed:
+                if wasxfail is not None:
+                    outcome = "xpassed"
+                    reason = rep_call._reason if rep_call._reason is not None else wasxfail
+                else:
+                    outcome = "passed"
+            elif rep_call.skipped:
+                if wasxfail is not None:
+                    outcome = "xfailed"
+                    reason = rep_call._reason or wasxfail
+                else:
+                    outcome = "skipped"
+                    reason = rep_call._reason or rep_call._message or rep_call.longreprtext or "skipped"
+                message = reason or ""
+                longrepr = ""
+            else:
+                outcome = "failed"
+                message = rep_call._message or (rep_call.longreprtext.splitlines()[0] if rep_call.longreprtext else "failed")
+                longrepr = rep_call.longreprtext
+
+        if rep_teardown is not None and rep_teardown.failed and outcome == "passed":
+            phase = "teardown"
+            outcome = "error"
+            message = rep_teardown._message or (rep_teardown.longreprtext.splitlines()[0] if rep_teardown.longreprtext else "teardown error")
+            longrepr = rep_teardown.longreprtext
+
+        if self.session is not None and outcome in ("failed", "error"):
+            self.session.testsfailed += 1
+
+        parent_rec = {
+            "event": "test_result",
+            "nodeid": node.nodeid,
+            "outcome": outcome,
+            "duration_ms": call_ms,
+            "setup_duration_ms": setup_ms,
+            "teardown_duration_ms": teardown_ms,
+            "phase": phase,
+            "message": message,
+            "longrepr": longrepr,
+            "stdout": captured_out,
+            "stderr": captured_err,
+            "caplog": captured_log,
+            "reruns": 0,
+            "reason": reason,
+            "location": node_loc,
+            "is_subtest": False,
+            "subtest_context": None,
+            "subtest_passed_count": subtests_obj.passed_count,
+        }
+        return parent_rec, subtests_obj.records

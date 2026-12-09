@@ -1,0 +1,148 @@
+//! Worker runtime configuration built from CLI flags and project config.
+
+use anyhow::Result;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::config::{EnvRule, KytoConfig};
+use crate::ipc::IpcTransportKind;
+
+#[derive(Debug, Clone)]
+pub struct WorkerRuntimeConfig {
+    pub python_exe: PathBuf,
+    pub rootdir: PathBuf,
+    pub pythonpath: Vec<String>,
+    pub capture: bool,
+    pub tb_style: String,
+    pub xfail_strict: bool,
+    pub rewrite: bool,
+    pub k_expr: Option<String>,
+    pub m_expr: Option<String>,
+    pub lastfailed_only: Option<Vec<String>>,
+    pub failed_first: Option<Vec<String>>,
+    pub workers: usize,
+    pub timeout: Option<f64>,
+    pub reruns: usize,
+    pub maxfail: Option<usize>,
+    pub ipc_kind: IpcTransportKind,
+    pub conftests: Vec<PathBuf>,
+    pub extra_args: Vec<String>,
+    pub raw_args: Vec<String>,
+    pub ini_values: HashMap<String, serde_json::Value>,
+    pub config_file: Option<String>,
+    pub env_vars: Vec<EnvRule>,
+    pub randomly_seed: Option<u64>,
+    pub randomly_reorganize: bool,
+    pub randomly_reset_seed: bool,
+    pub cov_enabled: bool,
+    pub cov_source_roots: Vec<String>,
+    pub cov_omit: Vec<String>,
+    pub cov_shard_dir: Option<PathBuf>,
+    pub use_session_mode: bool,
+    pub import_mode: String,
+    pub filterwarnings: Vec<String>,
+    pub pythonwarnings: Vec<String>,
+    pub pdb: bool,
+    pub pdbcls: Option<String>,
+    pub trace: bool,
+    pub log_cli_level: Option<String>,
+    pub log_cli_format: Option<String>,
+    pub log_cli_date_format: Option<String>,
+    pub log_level: Option<String>,
+    pub log_format: Option<String>,
+    pub log_date_format: Option<String>,
+    pub fallback_auto: bool,
+    pub suppressed_plugins: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_worker_runtime_config(
+    cli: &crate::cli::Cli,
+    config: &KytoConfig,
+    python_exe: PathBuf,
+    conftests: Vec<PathBuf>,
+    lastfailed_only: Option<Vec<String>>,
+    failed_first: Option<Vec<String>>,
+    randomly_seed: Option<u64>,
+    cov_source_roots: Vec<String>,
+    cov_shard_dir: Option<PathBuf>,
+    use_session_mode: bool,
+    fallback_auto: bool,
+    suppressed_plugins: Vec<String>,
+) -> Result<WorkerRuntimeConfig> {
+    let import_mode = cli
+        .import_mode
+        .map(|m| m.as_str().to_string())
+        .or_else(|| config.import_mode.clone())
+        .unwrap_or_else(|| "prepend".to_string());
+    let log_cli_level = cli.log_cli_level.clone().or_else(|| {
+        if config.log_cli {
+            Some(
+                config
+                    .log_cli_level
+                    .clone()
+                    .unwrap_or_else(|| "INFO".to_string()),
+            )
+        } else {
+            None
+        }
+    });
+    Ok(WorkerRuntimeConfig {
+        python_exe,
+        rootdir: config.rootdir.clone(),
+        pythonpath: config.pythonpath.clone(),
+        capture: cli.effective_capture(),
+        tb_style: cli.tb.as_str().to_string(),
+        xfail_strict: config.xfail_strict,
+        rewrite: !cli.no_rewrite,
+        k_expr: cli.keyword.clone(),
+        m_expr: cli.mark.clone(),
+        lastfailed_only,
+        failed_first,
+        workers: cli.effective_workers(),
+        timeout: cli.timeout.or(config.timeout),
+        reruns: cli.reruns,
+        maxfail: cli.effective_maxfail(),
+        ipc_kind: IpcTransportKind::default_for_platform(),
+        conftests,
+        extra_args: cli.extra_args.clone(),
+        raw_args: cli.raw_args.clone(),
+        ini_values: config.ini_values.clone(),
+        config_file: config
+            .config_source
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+        env_vars: config.env.clone(),
+        randomly_seed,
+        randomly_reorganize: !cli.randomly_dont_reorganize,
+        randomly_reset_seed: !cli.randomly_dont_reset_seed,
+        cov_enabled: cov_shard_dir.is_some(),
+        cov_source_roots,
+        cov_omit: config.coverage.omit.clone(),
+        cov_shard_dir,
+        use_session_mode,
+        import_mode,
+        filterwarnings: config.filterwarnings.clone(),
+        pythonwarnings: cli.pythonwarnings.clone(),
+        pdb: cli.pdb,
+        pdbcls: cli.pdbcls.clone(),
+        trace: cli.trace,
+        log_cli_level,
+        log_cli_format: cli
+            .log_cli_format
+            .clone()
+            .or_else(|| config.log_cli_format.clone()),
+        log_cli_date_format: cli
+            .log_cli_date_format
+            .clone()
+            .or_else(|| config.log_cli_date_format.clone()),
+        log_level: cli.log_level.clone().or_else(|| config.log_level.clone()),
+        log_format: cli.log_format.clone().or_else(|| config.log_format.clone()),
+        log_date_format: cli
+            .log_date_format
+            .clone()
+            .or_else(|| config.log_date_format.clone()),
+        fallback_auto,
+        suppressed_plugins,
+    })
+}
