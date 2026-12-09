@@ -1,0 +1,93 @@
+src/run/addopts.rs
+  s_a012510b0856ed::t_b6cfa48a4a10af 496,500
+  s_a012510b0856ed::t_051879c047a02c 171-197
+  s_a012510b0856ed::t_175081a778107a 551-552
+tests/integration/pytest_flags.rs
+  s_a012510b0856ed::t_27cf4469131f9d 1-247
+  s_a012510b0856ed::t_a149ee2af52d5e 248-311
+src/run/stepwise.rs
+  s_a012510b0856ed::t_116717736c0b91 1-106
+  s_a012510b0856ed::t_b62ae6deb492ac 107-165
+src/cli/args.rs
+  s_a012510b0856ed::t_12684abccfb04a 35-74
+  s_a012510b0856ed::t_1e2e20475b0eb8 301,305-316,320-321
+  s_a012510b0856ed::t_fd7b5814f4451d 322-323
+src/run/fixtures.rs
+  s_a012510b0856ed::t_ea954a14edec73 1-103
+README.md
+  s_a012510b0856ed::t_d29f08cd572a2f 90-92,117-119,240
+src/cache.rs
+  s_a012510b0856ed::t_82a77f312a5b51 30-36,146-161
+src/discover/mod.rs
+  s_a012510b0856ed::t_e4a8bcb2acfccb 31,42,92
+src/discover/walk.rs
+  s_a012510b0856ed::t_4917dc958cb450 4,8-54,60,65,74-76,131-159
+src/fallback/checks.rs
+  s_a012510b0856ed::t_88527c045ccbda 17-20,195,515-521
+src/protocol.rs
+  s_a012510b0856ed::t_6c0d6d4e5f56ac 104-113,128-131,175-191,288-292
+src/python/kyto_worker/main.py
+  s_a012510b0856ed::t_6b5cb6e266d445 78-79
+src/python/kyto_worker/marks.py
+  s_a012510b0856ed::t_2ff6ed9b8b8b96 5,9-61
+src/python/kyto_worker/runner.py
+  s_a012510b0856ed::t_7fa7444d9db5c8 64-68
+src/python/kyto_worker/runner_builtins.py
+  s_a012510b0856ed::t_6749c152fe0785 27,31,35,39,43,49,63,82,97,105,109,117,125,153-154,159-161,175-187
+src/python/kyto_worker/runner_collect.py
+  s_a012510b0856ed::t_4dc028749809e7 13,303-304
+src/python/kyto_worker/runner_commands.py
+  s_a012510b0856ed::t_622d41ee2447e2 5,7,12,124-162,554-586
+src/python/kyto_worker/runner_execute.py
+  s_a012510b0856ed::t_03079af0546520 389-392
+src/python/kyto_worker/runner_fixtures.py
+  s_a012510b0856ed::t_373f02f2f5635a 14,18-53,469-470
+src/python/kyto_worker/runner_init.py
+  s_a012510b0856ed::t_5372bb5e99a3cc 18,120-124
+src/python/kyto_worker/tracebacks.py
+  s_a012510b0856ed::t_a099a88c1e2208 11-13,19-21,87-95,97-119
+src/reporter/fixtures.rs
+  s_a012510b0856ed::t_d3c8f0441e0e7c 1-80
+src/reporter/mod.rs
+  s_a012510b0856ed::t_be29856b46193d 3
+src/reporter/terminal.rs
+  s_a012510b0856ed::t_67e7a3d2c594e8 14-16,119-124
+src/run/collect_only.rs
+  s_a012510b0856ed::t_8a780040b02d57 216
+src/run/mod.rs
+  s_a012510b0856ed::t_f95480c42c54c8 6,10,26-27,33,77-78,248-256,297,308-322,369-371,386-406,516,537,568-570,667-670,697-740
+src/run/select.rs
+  s_a012510b0856ed::t_05bfe91ad6b0bf 1,6-7,13,15-17,19-23,38-73
+src/worker/collect.rs
+  s_a012510b0856ed::t_4668b6b7f24b23 19-21,223-256
+src/worker/config.rs
+  s_a012510b0856ed::t_5b33ab9f9e97b1 56-61,153-157
+src/worker/mod.rs
+  s_a012510b0856ed::t_622bcc33a70bf7 15-17,25-26
+src/worker/pool.rs
+  s_a012510b0856ed::t_87f29886d9ce50 437-441
+src/worker/process.rs
+  s_a012510b0856ed::t_1f98631ecb4dc5 214-218,335-345,356-368
+src/worker/results.rs
+  s_a012510b0856ed::t_ae41ea4dd5fe5d 3,31-36
+src/worker/session.rs
+  s_a012510b0856ed::t_5586264f493e14 252
+tests/integration/main.rs
+  s_a012510b0856ed::t_d1b6805259372a 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c81f1cd3639ebc7000b2b553b2d7bca5b4485fbb",
+  "prompts": {},
+  "sessions": {
+    "s_a012510b0856ed": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcaadc09-6c60-4132-a052-856271ea4fae",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
