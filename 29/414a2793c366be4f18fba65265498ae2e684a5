@@ -1,0 +1,182 @@
+src/worker/script.rs
+  s_7bc9863f5455fd::t_2400504e9e6cdf 17-20
+  s_7bc9863f5455fd::t_d25c913e1e799b 1-14,24-26,66-139,143-147,152,155-156,162-178
+  s_7bc9863f5455fd::t_661838af9ec77e 15-16,21-23,27-65,140-142,148-151,153-154,157-161
+src/python/kyto_worker/cov_tracer.py
+  s_7bc9863f5455fd::t_9c945484f60ed7 12
+  s_7bc9863f5455fd::t_828ee45c8369bd 53
+  s_7bc9863f5455fd::t_8201c090c66449 9-11
+  s_7bc9863f5455fd::t_b1fca8fa6e9835 13-15,50-52
+  s_7bc9863f5455fd::t_1fb241d73d3283 54-56
+  s_d6e6b302ab9910::t_3c323dfd05b38c 1-8,16-49,57-171
+src/python/kyto_worker/main.py
+  s_7bc9863f5455fd::t_61555ce3b1693d 13
+  s_7bc9863f5455fd::t_0152f2f38f3a60 37
+  s_7bc9863f5455fd::t_2423f5bbe67561 10-12
+  s_7bc9863f5455fd::t_02840a0679a06f 14-16,34-36
+  s_7bc9863f5455fd::t_c4e9024fca99c0 38-40
+  s_d6e6b302ab9910::t_2f776a8df63c4c 1-9,17-33,41-97
+src/python/kyto_worker/tracebacks.py
+  s_7bc9863f5455fd::t_2211794261363f 9
+  s_7bc9863f5455fd::t_58e51cf80b6c23 24
+  s_7bc9863f5455fd::t_ff575fa250df3f 6-8
+  s_7bc9863f5455fd::t_f5622ba1450d10 10-12,21-23
+  s_7bc9863f5455fd::t_52b1f10c05fad6 25-27
+  s_d6e6b302ab9910::t_92ccbbc31e8815 1-5,13-20,28-81
+src/python/kyto_worker_entry.py
+  s_7bc9863f5455fd::t_830c650d2e5161 1-18
+src/worker/mod.rs
+  s_7bc9863f5455fd::t_12b8458727ef38 1-23
+src/worker/results.rs
+  s_7bc9863f5455fd::t_d62bc286249e88 39
+  s_7bc9863f5455fd::t_f49afcd8b86e4c 64
+  s_7bc9863f5455fd::t_26d0852f8e679c 36-38
+  s_7bc9863f5455fd::t_efc3df01064366 40-42,61-63
+  s_7bc9863f5455fd::t_50b45543ec3b52 65-67
+  s_d6e6b302ab9910::t_84a5b7288536c8 1-35,43-60,68-87
+src/worker/session.rs
+  s_7bc9863f5455fd::t_029142938d2f12 9-11
+  s_7bc9863f5455fd::t_60580ed1aec898 18
+  s_7bc9863f5455fd::t_ef12473189cca6 6-8
+  s_7bc9863f5455fd::t_d459f00cb3a3e9 12-17
+  s_7bc9863f5455fd::t_b6b262b81f29d8 19-21
+  s_d6e6b302ab9910::t_dac38414fe0e75 1-5,22-267
+README.md
+  s_7bc9863f5455fd::t_57ca2224e8cc50 198
+  s_7bc9863f5455fd::t_71393f37aa9c27 200
+src/python/kyto_worker/__init__.py
+  s_7bc9863f5455fd::t_d07b86b2f0caa8 1-9
+src/worker/process.rs
+  s_7bc9863f5455fd::t_a0ce3010be225e 253
+  s_7bc9863f5455fd::t_adc8a335bd0f9a 243
+  s_7bc9863f5455fd::t_c528737e451336 152
+  s_7bc9863f5455fd::t_90882fb0a9d07a 326
+  s_7bc9863f5455fd::t_d4f907a27d0d56 351
+  s_7bc9863f5455fd::t_bafeed1318f653 20-37
+  s_7bc9863f5455fd::t_41139e7470ce7c 17-19
+  s_7bc9863f5455fd::t_392d7c3f195c88 38-40,149-151
+  s_7bc9863f5455fd::t_71fbe48a2be2ea 153-155,240-242
+  s_7bc9863f5455fd::t_b66946b01dc8e3 244-246,250-252
+  s_7bc9863f5455fd::t_99951e69d6336d 254-256,323-325
+  s_7bc9863f5455fd::t_8f5a0f3960e706 327-329,348-350
+  s_7bc9863f5455fd::t_2c928d237edc92 352-354
+  s_d6e6b302ab9910::t_a216e434642bc0 1-16,41-148,156-239,247-249,257-322,330-347,355-367
+src/python/kyto_worker/state.py
+  s_7bc9863f5455fd::t_f0cf4e606ee65d 5-28
+  s_7bc9863f5455fd::t_e291e9c634d91b 2-4
+  s_d6e6b302ab9910::t_c6d4243c3218b9 1
+src/worker/payload.rs
+  s_7bc9863f5455fd::t_6a4228cc1fd583 16
+  s_7bc9863f5455fd::t_2cbe56f466424d 52
+  s_7bc9863f5455fd::t_ee3ee5afc4617c 123
+  s_7bc9863f5455fd::t_d4e1de9938db4f 13-15
+  s_7bc9863f5455fd::t_7cefe6a3e92371 17-19,49-51
+  s_7bc9863f5455fd::t_d44e9b77cf5891 53-55,120-122
+  s_7bc9863f5455fd::t_a8a3f3f7bc0e11 124-126
+  s_d6e6b302ab9910::t_a29b294739a746 1-12,20-48,56-119,127-133
+src/python/kyto_worker/runner.py
+  s_7bc9863f5455fd::t_9f2768b538463f 74
+  s_7bc9863f5455fd::t_dc229a3a1fe13a 73
+  s_7bc9863f5455fd::t_d733b632a09a4a 75-77
+  s_d6e6b302ab9910::t_0c53a36354b523 1,11-63,65-71,79-80,82-92,94-99,101-106,108-113,115-125,127-130,132-134,136-141,144-149,151-154,156-160
+src/python/kyto_worker/assert_explain.py
+  s_7bc9863f5455fd::t_c02f89f4f4b814 1-407
+src/python/kyto_worker/assert_runtime.py
+  s_7bc9863f5455fd::t_44a7fad130fb7a 1-292
+src/python/kyto_worker/capture.py
+  s_7bc9863f5455fd::t_a8ef6deed4c32c 1-129
+src/python/kyto_worker/config.py
+  s_7bc9863f5455fd::t_98f0f9817cb8e2 1-129
+src/python/kyto_worker/filter_expr.py
+  s_7bc9863f5455fd::t_7c9c2c438032c0 1-115
+src/python/kyto_worker/fixtures.py
+  s_7bc9863f5455fd::t_f6e3906a9ed895 1-175
+src/python/kyto_worker/hooks.py
+  s_7bc9863f5455fd::t_186a5f46c9a013 1-336
+src/python/kyto_worker/loaders.py
+  s_7bc9863f5455fd::t_afe37be99b9118 1-113
+src/python/kyto_worker/log_capture.py
+  s_7bc9863f5455fd::t_fe1e3b53312461 1-139
+src/python/kyto_worker/marks.py
+  s_7bc9863f5455fd::t_1cad60b1e2ccba 1-56
+src/python/kyto_worker/mocker.py
+  s_7bc9863f5455fd::t_fc488def126a90 1-234
+src/python/kyto_worker/monkeypatch.py
+  s_7bc9863f5455fd::t_4afe72b11d3e98 1-132
+src/python/kyto_worker/nodes.py
+  s_7bc9863f5455fd::t_37da21554fc1ef 1-264
+src/python/kyto_worker/options.py
+  s_7bc9863f5455fd::t_7438b7ca4ae37e 1-119
+src/python/kyto_worker/outcomes.py
+  s_7bc9863f5455fd::t_f851bea6338346 1-43
+src/python/kyto_worker/plugins.py
+  s_7bc9863f5455fd::t_086380f28eaea6 1-154
+src/python/kyto_worker/rewriter.py
+  s_7bc9863f5455fd::t_bb0a6ecc244f05 1-268
+src/python/kyto_worker/runner_builtins.py
+  s_7bc9863f5455fd::t_953c2d4f69e303 1-159
+src/python/kyto_worker/runner_collect.py
+  s_7bc9863f5455fd::t_9758e7ff10843b 1-486
+src/python/kyto_worker/runner_commands.py
+  s_7bc9863f5455fd::t_897ece85d62b53 1-511
+src/python/kyto_worker/runner_execute.py
+  s_7bc9863f5455fd::t_2ae39baf48d41e 1-584
+src/python/kyto_worker/runner_fixtures.py
+  s_7bc9863f5455fd::t_ceab75c153f37c 1-442
+src/python/kyto_worker/runner_import.py
+  s_7bc9863f5455fd::t_2dd280bb321af9 1-328
+src/python/kyto_worker/runner_init.py
+  s_7bc9863f5455fd::t_0a9d23567631e1 1-253
+src/python/kyto_worker/runner_pdb.py
+  s_7bc9863f5455fd::t_835b256a0700fd 1-149
+src/python/kyto_worker/runner_warnings.py
+  s_7bc9863f5455fd::t_2beb1e44284904 1-71
+src/python/kyto_worker/runner_xunit.py
+  s_7bc9863f5455fd::t_7330dd7ac740a8 1-215
+src/python/kyto_worker/session_helpers.py
+  s_7bc9863f5455fd::t_5043b4728a5393 1-88
+src/python/kyto_worker/shim.py
+  s_7bc9863f5455fd::t_25df51c87ab1e7 1-177
+src/python/kyto_worker/shim_types.py
+  s_7bc9863f5455fd::t_00baf3f4ed3896 1-209
+src/python/kyto_worker/subtests.py
+  s_7bc9863f5455fd::t_7be7b57adfb8e9 1-92
+src/python/kyto_worker/tmp_cache.py
+  s_7bc9863f5455fd::t_7b2f0d6598dc3e 1-126
+src/python/kyto_worker/warnings_util.py
+  s_7bc9863f5455fd::t_e87ec436c43994 1-125
+src/worker/collect.rs
+  s_7bc9863f5455fd::t_0dfee455a85c84 1-220
+src/worker/config.rs
+  s_7bc9863f5455fd::t_1214dd4cce724c 1-148
+src/worker/errors.rs
+  s_7bc9863f5455fd::t_e1a163e5e19e12 1-30
+src/worker/pool.rs
+  s_7bc9863f5455fd::t_ef0d54bf3f8c4e 1-481
+src/worker/python.rs
+  s_7bc9863f5455fd::t_90bf7dac0a280d 1-382
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "29414a2793c366be4f18fba65265498ae2e684a5",
+  "prompts": {},
+  "sessions": {
+    "s_7bc9863f5455fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3588752-07bb-4e6e-b314-66202f04a417",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_d6e6b302ab9910": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ace5741570ec3537d",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
