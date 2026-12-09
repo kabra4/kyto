@@ -1,0 +1,81 @@
+tests/integration/main.rs
+  s_7bc9863f5455fd::t_329479a4cc06fc 5
+  s_7bc9863f5455fd::t_a4db445703148e 2-4
+  s_7bc9863f5455fd::t_aed352993ec784 6-8
+  s_2a6fbef96e5cc4::t_13938202f98b3b 1,9-17
+tests/integration/common.rs
+  s_7bc9863f5455fd::t_cb109756d5a76b 18
+  s_7bc9863f5455fd::t_ff05695bf178b4 25
+  s_7bc9863f5455fd::t_cbf522e066eb55 8
+  s_7bc9863f5455fd::t_e908e40db929a5 54
+  s_7bc9863f5455fd::t_aad5c6032f8f45 30
+  s_7bc9863f5455fd::t_b4d9c934bc51fe 49
+  s_7bc9863f5455fd::t_a8dabd160a4b46 5-7
+  s_7bc9863f5455fd::t_0877df8eb8f444 9-11,15-17
+  s_7bc9863f5455fd::t_d9b45ef30defaa 19-24
+  s_7bc9863f5455fd::t_32c611db915e01 26-29
+  s_7bc9863f5455fd::t_04fb6259407870 31-33,46-48
+  s_7bc9863f5455fd::t_525fac52b3601e 50-53
+  s_7bc9863f5455fd::t_782baecdd87dbe 55-57
+  s_6a12e1e5391077::t_0bd2457b24ca64 1-4,12-14,34-45,58-92
+tests/integration/assertions.rs
+  s_7bc9863f5455fd::t_e83cf997a58d68 1-205
+tests/integration/builtin_plugins.rs
+  s_7bc9863f5455fd::t_d57626f3aa9a33 1-378
+tests/integration/conftest_hooks.rs
+  s_7bc9863f5455fd::t_cd6facfbcc4a37 1-393
+tests/integration/coverage.rs
+  s_7bc9863f5455fd::t_fbd870283365f9 1-148
+tests/integration/doctor.rs
+  s_7bc9863f5455fd::t_98a2f97a5571f2 1-150
+tests/integration/fallback.rs
+  s_7bc9863f5455fd::t_577da3360b2f6d 1-637
+tests/integration/fixtures.rs
+  s_7bc9863f5455fd::t_8575dcc07e95b0 1-564
+tests/integration/import_modes.rs
+  s_7bc9863f5455fd::t_fc499fc6434cd6 1-141
+tests/integration/interop.rs
+  s_7bc9863f5455fd::t_3b325a93e2e265 1-203
+tests/integration/ipc_signals.rs
+  s_7bc9863f5455fd::t_7f90cd77ece293 1-134
+tests/integration/regressions.rs
+  s_7bc9863f5455fd::t_3b2b3eb91e6f81 1-353
+tests/integration/reporting.rs
+  s_7bc9863f5455fd::t_f04b31fef094aa 1-190
+tests/integration/runner.rs
+  s_7bc9863f5455fd::t_a07a6fa1985d11 1-251
+tests/integration/warnings.rs
+  s_7bc9863f5455fd::t_dc142e761f348e 1-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "11e1c652e0fc0f96af820c21b6b621689f2fe3b1",
+  "prompts": {},
+  "sessions": {
+    "s_2a6fbef96e5cc4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab8452016032d20ee",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_6a12e1e5391077": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a497b7628160a4ace",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7bc9863f5455fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3588752-07bb-4e6e-b314-66202f04a417",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
