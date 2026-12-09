@@ -211,6 +211,11 @@ impl WorkerProcess {
             log_date_format: cfg.log_date_format.clone(),
             fallback_auto: cfg.fallback_auto,
             suppressed_plugins: cfg.suppressed_plugins.clone(),
+            deselect: cfg.deselect.clone(),
+            strict_markers: cfg.strict_markers,
+            showlocals: cfg.showlocals,
+            setup_show: cfg.setup_show,
+            stepwise_start: cfg.stepwise_start.clone(),
         })?;
 
         match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
@@ -328,6 +333,17 @@ impl WorkerProcess {
         exitstatus: i32,
         interrupted: &AtomicBool,
     ) -> Vec<TestResultRecord> {
+        self.shutdown_gracefully_with_logs(exitstatus, interrupted, &|_, _, _| {})
+    }
+
+    /// Like `shutdown_gracefully`, passing live-log lines sent during session teardown (session
+    /// fixture logs, `--setup-show`) to `on_live_log`.
+    pub(super) fn shutdown_gracefully_with_logs(
+        &mut self,
+        exitstatus: i32,
+        interrupted: &AtomicBool,
+        on_live_log: &dyn Fn(&str, &str, &str),
+    ) -> Vec<TestResultRecord> {
         if interrupted.load(Ordering::SeqCst) {
             self.kill_and_wait();
             return Vec::new();
@@ -337,10 +353,19 @@ impl WorkerProcess {
             .send_cmd(&HostCommand::TeardownSession { exitstatus })
             .is_ok()
         {
-            if let Ok(ReadEventResult::Event(WorkerEvent::SessionDone { errors })) =
-                self.read_event(Some(Duration::from_secs(15)), interrupted)
-            {
-                teardown_errors = errors;
+            loop {
+                match self.read_event(Some(Duration::from_secs(15)), interrupted) {
+                    Ok(ReadEventResult::Event(WorkerEvent::LiveLog {
+                        nodeid,
+                        phase,
+                        line,
+                    })) => on_live_log(&nodeid, &phase, &line),
+                    Ok(ReadEventResult::Event(WorkerEvent::SessionDone { errors })) => {
+                        teardown_errors = errors;
+                        break;
+                    }
+                    _ => break,
+                }
             }
         }
         let _ = self.send_cmd(&HostCommand::Shutdown);

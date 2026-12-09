@@ -213,7 +213,7 @@ pub(super) fn run_collect_only(
         } else {
             for item in &m.items {
                 for nid in item.static_nodeids() {
-                    if !static_nodeid_selected(m, item, &nid, k_expr) {
+                    if !static_nodeid_selected(m, item, &nid, k_expr, &cli.deselect) {
                         runtime_deselected += 1;
                         continue;
                     }

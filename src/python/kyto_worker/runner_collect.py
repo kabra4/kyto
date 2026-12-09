@@ -10,7 +10,7 @@ import unittest
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, _canonical_param_key, _extract_fixture_def
-from kyto_worker.marks import _extract_marks, _format_param_id, _is_param_set, _normalize_mark
+from kyto_worker.marks import _check_registered_marks, _extract_marks, _format_param_id, _is_param_set, _normalize_mark
 from kyto_worker.nodes import _Metafunc, _TestNode
 from kyto_worker.session_helpers import _randomly_shuffle_items
 from kyto_worker.shim_types import _ShimMark
@@ -300,6 +300,8 @@ class _RunnerCollectMixin:
                         item_name = func_name
 
                     node_marks = list(all_marks) + p_marks + fx_marks
+                    if self.strict_markers:
+                        _check_registered_marks(node_marks, self.config_obj)
 
                     # Apply explicit node_selectors (e.g. `test_add[1-2]` or `TestA::test_b`)
                     if node_selectors:

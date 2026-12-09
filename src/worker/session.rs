@@ -249,7 +249,7 @@ where
         0
     };
 
-    let td_errors = worker.shutdown_gracefully(exitstatus, &interrupted);
+    let td_errors = worker.shutdown_gracefully_with_logs(exitstatus, &interrupted, &on_live_log);
     for rec in td_errors {
         on_result(&rec);
         results.push(rec);

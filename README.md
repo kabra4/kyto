@@ -87,6 +87,9 @@ kyto tests/                                    # Sequential run (strict pytest p
 kyto --collect-only tests/                     # Fast static AST test collection
 kyto -m "not slow and (unit or db)" -k "auth"  # Marker & keyword boolean expressions
 kyto -x --lf tests/                            # Fail fast / rerun last failures (--ff for failed-first)
+kyto --ignore=tests/e2e --ignore-glob='*_slow.py' # Skip paths while collecting
+kyto --deselect tests/test_api.py::test_flaky  # Drop tests by node id prefix
+kyto --sw tests/                               # Stop at the first failure, resume from it next run
 ```
 
 **Parallelism, timeouts & retries**
@@ -111,6 +114,9 @@ kyto --randomly-seed=last tests/               # Replay the previous random orde
 kyto --pdb --show-capture=log tests/           # Interactive pdb with TTY passthrough & log capture
 kyto --import-mode=importlib -W error -ra      # Modern src/ imports, strict warnings, full summary
 kyto --log-cli-level=INFO tests/               # Stream live logs during execution
+kyto -l --strict-markers tests/                # Show locals in tracebacks; unregistered marks are errors
+kyto --fixtures tests/                         # List available fixtures (with -v: private ones too)
+kyto --setup-show tests/                       # Show fixture setup and teardown per test
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
 kyto -p no:django tests/unit/                  # Disable a plugin to run pure unit tests natively in kyto
@@ -231,7 +237,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
 - [x] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
-- [ ] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
+- [x] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
 - [ ] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, hook wrappers, `pytest_collect_file`, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary`
 - [ ] **xdist scheduling parity** — `--dist loadscope|loadfile|loadgroup` and `@pytest.mark.xdist_group`
 - [ ] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes and `asyncio_mode = "auto" | "strict"`

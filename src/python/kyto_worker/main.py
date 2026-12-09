@@ -75,6 +75,8 @@ def main() -> None:
                 runner.handle_collect_module(cmd)
             elif kind == "collect_session":
                 runner.handle_collect_session(cmd)
+            elif kind == "show_fixtures":
+                runner.handle_show_fixtures(cmd)
             elif kind == "run_module":
                 runner.handle_run_module(cmd)
             elif kind == "run_session":

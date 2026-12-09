@@ -168,6 +168,33 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.junitxml = Some(PathBuf::from(&tok["--junitxml=".len()..]));
                 }
             }
+            "--ignore" if i + 1 < addopts.len() => {
+                cli.ignore.push(PathBuf::from(&addopts[i + 1]));
+                i += 1;
+            }
+            _ if tok.starts_with("--ignore=") => {
+                cli.ignore.push(PathBuf::from(&tok["--ignore=".len()..]));
+            }
+            "--ignore-glob" if i + 1 < addopts.len() => {
+                cli.ignore_glob.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--ignore-glob=") => {
+                cli.ignore_glob.push(tok["--ignore-glob=".len()..].to_string());
+            }
+            "--deselect" if i + 1 < addopts.len() => {
+                cli.deselect.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--deselect=") => {
+                cli.deselect.push(tok["--deselect=".len()..].to_string());
+            }
+            "--strict-markers" => cli.strict_markers = true,
+            "-l" | "--showlocals" => cli.showlocals = true,
+            "--sw" | "--stepwise" => cli.stepwise = true,
+            "--sw-skip" | "--stepwise-skip" => cli.stepwise_skip = true,
+            "--sw-reset" | "--stepwise-reset" => cli.stepwise_reset = true,
+            "--setup-show" => cli.setup_show = true,
             "--lf" | "--last-failed" => cli.last_failed = true,
             "--ff" | "--failed-first" => cli.failed_first = true,
             "--collect-only" | "--co" => cli.collect_only = true,
@@ -466,10 +493,11 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             _ if tok.starts_with('-')
                 && !tok.starts_with("--")
                 && tok.len() > 2
-                && tok[1..].chars().all(|c| matches!(c, 'v' | 'q' | 'x' | 's')) =>
+                && tok[1..].chars().all(|c| matches!(c, 'v' | 'q' | 'x' | 's' | 'l')) =>
             {
                 for ch in tok[1..].chars() {
                     match ch {
+                        'l' => cli.showlocals = true,
                         'v' if !cli_had_verbosity => cli.verbose = cli.verbose.saturating_add(1),
                         'q' if !cli_had_verbosity => cli.quiet = cli.quiet.saturating_add(1),
                         'x' if !cli_had_maxfail => cli.exitfirst = true,
@@ -520,10 +548,8 @@ mod tests {
             ]),
         );
         assert_eq!(cli.durations, Some(5));
-        assert_eq!(
-            custom,
-            vec!["--snapshot-warn-unused", "--strict-markers", "--strict-config"]
-        );
+        assert!(cli.strict_markers);
+        assert_eq!(custom, vec!["--snapshot-warn-unused", "--strict-config"]);
 
         // Space-separated `--durations 10` form
         let mut cli_space = parse_cli(&[]);

@@ -11,6 +11,9 @@ use super::format::center_banner;
 use crate::cli::{ColorWhen, ShowCapture};
 use crate::protocol::TestResultRecord;
 
+/// Phase name the worker uses for `--setup-show` lines sent as `live_log` events.
+pub const SETUP_SHOW_PHASE: &str = "setup_show";
+
 pub struct TerminalReporter {
     pub use_color: bool,
     pub verbose: u8,
@@ -112,6 +115,12 @@ impl TerminalReporter {
             st.mid_line = false;
             st.col = 0;
             st.last_file = None;
+        }
+        // `--setup-show` lines print as they are, without a live-log header.
+        if phase == SETUP_SHOW_PHASE {
+            println!("{line}");
+            let _ = io::stdout().flush();
+            return;
         }
         let header_key = (nodeid.to_string(), phase.to_string());
         if st.last_log_header.as_ref() != Some(&header_key) {

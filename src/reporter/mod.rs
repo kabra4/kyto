@@ -1,5 +1,6 @@
 //! Test result reporting: pytest-style terminal output and JUnit XML.
 
+mod fixtures;
 mod flags;
 mod format;
 mod junit;

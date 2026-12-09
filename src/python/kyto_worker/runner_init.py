@@ -15,6 +15,7 @@ from kyto_worker.outcomes import _KytoFallbackRequired, _KytoUsageError
 from kyto_worker.plugins import _check_mod_pytest_plugins, _norm_plugin_name, _scan_exotic_pytest11_plugins
 from kyto_worker.session_helpers import _apply_env_rules, _reseed_random
 from kyto_worker.tmp_cache import _UserCache
+from kyto_worker import tracebacks
 from kyto_worker.tracebacks import _format_traceback
 
 
@@ -116,6 +117,11 @@ class _RunnerInitMixin:
                 self.lastfailed_set = set(cmd["lastfailed_only"])
             if cmd.get("failed_first"):
                 self.failed_first_rank = {nid: i for i, nid in enumerate(cmd["failed_first"])}
+            self.deselect_prefixes = tuple(cmd.get("deselect") or ())
+            self.stepwise_start = cmd.get("stepwise_start")
+            self.strict_markers = bool(cmd.get("strict_markers", False))
+            self.setup_show = bool(cmd.get("setup_show", False))
+            tracebacks.SHOW_LOCALS = bool(cmd.get("showlocals", False))
 
             # Configure sys.path respecting `--import-mode` and explicit `pythonpath`
             self._configure_sys_path(cmd.get("pythonpath", []))

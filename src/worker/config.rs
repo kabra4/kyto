@@ -53,6 +53,12 @@ pub struct WorkerRuntimeConfig {
     pub log_date_format: Option<String>,
     pub fallback_auto: bool,
     pub suppressed_plugins: Vec<String>,
+    pub deselect: Vec<String>,
+    pub strict_markers: bool,
+    pub showlocals: bool,
+    pub setup_show: bool,
+    /// `--sw`: the worker deselects the items before this test in its module.
+    pub stepwise_start: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -144,5 +150,10 @@ pub fn build_worker_runtime_config(
             .or_else(|| config.log_date_format.clone()),
         fallback_auto,
         suppressed_plugins,
+        deselect: cli.deselect.clone(),
+        strict_markers: cli.strict_markers,
+        showlocals: cli.showlocals,
+        setup_show: cli.setup_show,
+        stepwise_start: None,
     })
 }

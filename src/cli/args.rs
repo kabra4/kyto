@@ -32,6 +32,46 @@ pub struct Cli {
     #[arg(long = "maxfail", value_name = "NUM")]
     pub maxfail: Option<usize>,
 
+    /// Ignore path during collection (repeatable)
+    #[arg(long = "ignore", value_name = "PATH", action = clap::ArgAction::Append)]
+    pub ignore: Vec<PathBuf>,
+
+    /// Ignore paths matching a glob during collection (repeatable)
+    #[arg(long = "ignore-glob", value_name = "PATTERN", action = clap::ArgAction::Append)]
+    pub ignore_glob: Vec<String>,
+
+    /// Deselect items by node id prefix (repeatable)
+    #[arg(long = "deselect", value_name = "NODEID_PREFIX", action = clap::ArgAction::Append)]
+    pub deselect: Vec<String>,
+
+    /// Markers not registered in the `markers` config option raise errors
+    #[arg(long = "strict-markers")]
+    pub strict_markers: bool,
+
+    /// Show local variables in tracebacks
+    #[arg(short = 'l', long = "showlocals")]
+    pub showlocals: bool,
+
+    /// Exit on test failure and continue from last failing test next time
+    #[arg(long = "sw", visible_alias = "stepwise")]
+    pub stepwise: bool,
+
+    /// Ignore the first failing test but stop on the next one (implies --sw)
+    #[arg(long = "sw-skip", visible_alias = "stepwise-skip")]
+    pub stepwise_skip: bool,
+
+    /// Reset stepwise state (implies --sw)
+    #[arg(long = "sw-reset", visible_alias = "stepwise-reset")]
+    pub stepwise_reset: bool,
+
+    /// Show available fixtures (fixtures starting with '_' only with -v)
+    #[arg(long = "fixtures", visible_alias = "funcargs")]
+    pub fixtures: bool,
+
+    /// Show setup and teardown of fixtures while running tests
+    #[arg(long = "setup-show")]
+    pub setup_show: bool,
+
     /// Increase verbosity (-v, -vv)
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,
@@ -258,11 +298,27 @@ pub struct Cli {
 
 impl Cli {
     pub fn effective_maxfail(&self) -> Option<usize> {
-        if self.exitfirst {
+        let user = if self.exitfirst {
             Some(1)
         } else {
             self.maxfail
+        };
+        // Stepwise stops at the first failure, or at the second one with --sw-skip.
+        let sw = if !self.stepwise_enabled() {
+            None
+        } else if self.stepwise_skip {
+            Some(2)
+        } else {
+            Some(1)
+        };
+        match (user, sw) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
+    }
+
+    pub fn stepwise_enabled(&self) -> bool {
+        self.stepwise || self.stepwise_skip || self.stepwise_reset
     }
 
     pub fn effective_capture(&self) -> bool {

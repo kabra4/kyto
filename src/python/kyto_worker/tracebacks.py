@@ -8,11 +8,17 @@ from typing import Any, List, Tuple
 
 from kyto_worker.state import _WORKER_FILES
 
+# `-l` / `--showlocals`: list each frame's local variables under it, as pytest does.
+SHOW_LOCALS = False
+
 
 def _format_traceback(exc_type: type, exc_val: BaseException, exc_tb: Any, style: str, rootdir: str) -> Tuple[str, str]:
     short_msg = f"{exc_type.__name__}: {exc_val}" if str(exc_val) else exc_type.__name__
     if style == "no":
         return short_msg, ""
+    if getattr(exc_val, "pytrace", True) is False:
+        # `pytest.fail(..., pytrace=False)` and kyto's own errors: the message alone.
+        return short_msg, str(exc_val)
 
     # Filter out worker internal frames and frames marked `__tracebackhide__ = True`.
     frames = []
@@ -78,4 +84,36 @@ def _format_traceback(exc_type: type, exc_val: BaseException, exc_tb: Any, style
             else:
                 lines.append(f"E   {exc_type.__name__}")
 
+        if SHOW_LOCALS:
+            local_lines = _format_locals(frame.f_locals)
+            if style == "long":
+                if local_lines:
+                    lines.append("")
+                lines.extend(local_lines)
+            else:
+                lines.extend(" " * 8 + ln for ln in local_lines)
+
     return short_msg, "\n".join(lines)
+
+
+def _format_locals(f_locals: Any) -> List[str]:
+    """pytest's `repr_locals`: sorted names, `@` helper names hidden, reprs cut to 240 chars."""
+    out: List[str] = []
+    for name in sorted(k for k in f_locals if not k.startswith("@")):
+        if name == "__builtins__":
+            out.append("__builtins__ = <builtins>")
+        else:
+            out.append(f"{name:<10} = {_saferepr(f_locals[name])}")
+    return out
+
+
+def _saferepr(obj: Any, maxsize: int = 240) -> str:
+    try:
+        s = repr(obj)
+    except BaseException as exc:
+        s = f"<[{type(exc).__name__}({exc!r}) raised in repr()] {type(obj).__name__} object at 0x{id(obj):x}>"
+    if len(s) > maxsize:
+        i = max(0, (maxsize - 3) // 2)
+        j = max(0, maxsize - 3 - i)
+        s = s[:i] + "..." + s[len(s) - j :]
+    return s

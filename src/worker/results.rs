@@ -1,6 +1,6 @@
 //! Result types returned by worker runs and collection, plus synthetic timeout/crash records.
 
-use crate::protocol::{TestOutcome, TestResultRecord, WarningRecord};
+use crate::protocol::{FixtureInfo, TestOutcome, TestResultRecord, WarningRecord};
 
 #[derive(Debug, Clone)]
 pub struct RunOutcome {
@@ -25,6 +25,12 @@ pub struct DynamicCollectionResult {
 pub struct SessionCollectionResult {
     pub nodeids: Vec<String>,
     pub deselected: usize,
+    pub errors: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FixtureListing {
+    pub fixtures: Vec<FixtureInfo>,
     pub errors: Vec<(String, String)>,
 }
 

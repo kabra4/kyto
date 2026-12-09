@@ -11,9 +11,46 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from kyto_worker.fixtures import SCOPE_ORDER, _ActiveFixtureEntry, _FixtureDef, _canonical_param_key, _extract_fixture_def
 from kyto_worker.nodes import _FixtureRequest, _TestNode
+from kyto_worker.tracebacks import _saferepr
 
 
 class _RunnerFixturesMixin:
+    def _show_fixture_setup(
+        self,
+        entry: _ActiveFixtureEntry,
+        fd: _FixtureDef,
+        dep_names: Sequence[str],
+        param_choice: Optional[Tuple[int, Any]],
+    ) -> None:
+        """`--setup-show`: print the SETUP line now and the TEARDOWN line after teardown."""
+        suffix = ""
+        if param_choice is not None:
+            pidx, pval = param_choice
+            shown = pval
+            if fd.ids is not None and pidx >= 0:
+                try:
+                    shown = fd.ids(pval) if callable(fd.ids) else fd.ids[pidx]
+                except Exception:
+                    shown = pval
+            suffix = f"[{_saferepr(shown, maxsize=42)}]"
+        indent = " " * 2 * SCOPE_ORDER[entry.scope]
+        head = f"{entry.scope[0].upper()} {entry.name}"
+        deps = sorted(d for d in dep_names if d != "request")
+        used = f" (fixtures used: {', '.join(deps)})" if deps else ""
+        self._send_setup_show(f"{indent}{'SETUP':<8} {head}{used}{suffix}")
+        # First in the list, so it runs after the fixture's own teardown code.
+        entry.finalizers.insert(0, lambda: self._send_setup_show(f"{indent}{'TEARDOWN':<8} {head}{suffix}"))
+
+    def _send_setup_show(self, line: str) -> None:
+        self.send(
+            {
+                "event": "live_log",
+                "nodeid": self._current_log_nodeid,
+                "phase": "setup_show",
+                "line": line,
+            }
+        )
+
     def _collect_fixture_map(
         self,
         conftests: List[Dict[str, Any]],
@@ -429,6 +466,8 @@ class _RunnerFixturesMixin:
                 val = call_fn(**kwargs)
 
             entry.value = val
+            if self.setup_show:
+                self._show_fixture_setup(entry, fd, dep_names, param_choice)
             self.scope_entries[fd_scope].setdefault(scope_key, []).append(entry)
             if requester_entry is not None:
                 requester_entry.deps.add((fd_scope, scope_key, fd_id))

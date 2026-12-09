@@ -27,6 +27,13 @@ struct DiscoveryCacheFile {
     entries: HashMap<String, CachedFileEntry>,
 }
 
+/// `--sw` state: the test to resume from and the test count of the run that saved it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StepwiseState {
+    pub last_failed: Option<String>,
+    pub last_test_count: Option<usize>,
+}
+
 pub struct CacheStore {
     root: PathBuf,
     enabled: bool,
@@ -133,6 +140,22 @@ impl CacheStore {
         let path = self.root.join("lastfailed.json");
         let json = serde_json::to_vec_pretty(failed_nodeids)?;
         fs::write(path, json)?;
+        Ok(())
+    }
+
+    pub fn load_stepwise(&self) -> StepwiseState {
+        fs::read(self.root.join("stepwise.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_stepwise(&self, state: &StepwiseState) -> Result<()> {
+        fs::create_dir_all(&self.root)?;
+        fs::write(
+            self.root.join("stepwise.json"),
+            serde_json::to_vec_pretty(state)?,
+        )?;
         Ok(())
     }
 

@@ -61,6 +61,11 @@ class _WorkerRunner(
         self.m_expr: Optional[_FilterExpr] = None
         self.lastfailed_set: Optional[set] = None
         self.failed_first_rank: Dict[str, int] = {}
+        # `--deselect`, `--sw`, `--strict-markers`, `--setup-show`
+        self.deselect_prefixes: Tuple[str, ...] = ()
+        self.stepwise_start: Optional[str] = None
+        self.strict_markers: bool = False
+        self.setup_show: bool = False
 
         (
             self.skipped_types,
