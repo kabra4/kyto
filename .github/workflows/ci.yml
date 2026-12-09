@@ -31,6 +31,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
@@ -45,9 +47,9 @@ jobs:
         with:
           cache-on-failure: true
       - name: Run cargo test (default IPC)
-        run: cargo test
+        run: cargo test --locked
       - name: Run cargo test (loopback TCP IPC)
         if: runner.os != 'Windows'
         env:
           KYTO_IPC: tcp
-        run: cargo test --test integration
+        run: cargo test --locked --test integration
