@@ -16,7 +16,7 @@ use crate::worker::{ResolvedPython, find_in_path};
 
 /// Filter `cli.raw_args` into arguments safe to forward verbatim to `pytest`.
 /// Strips kyto-only flags (`--python`, `--no-cache`, `--static-collect`, `--randomly`,
-/// `--fallback`, `--no-fallback`) and translates `--no-rewrite` to `--assert=plain`.
+/// `--fallback`, `--no-fallback`, `--verify`) and translates `--no-rewrite` to `--assert=plain`.
 pub fn build_pytest_args(raw_args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(raw_args.len());
     let mut i = 0usize;
@@ -42,7 +42,7 @@ pub fn build_pytest_args(raw_args: &[String]) -> Vec<String> {
                 continue;
             }
             "--no-cache" | "--static-collect" | "--randomly" | "--no-fallback"
-            | "--show-rewrite" => {
+            | "--show-rewrite" | "--verify" => {
                 i += 1;
                 continue;
             }
@@ -252,6 +252,7 @@ mod tests {
             "--static-collect",
             "--randomly",
             "--no-fallback",
+            "--verify",
             "--fallback=always",
             "--fallback",
             "auto",

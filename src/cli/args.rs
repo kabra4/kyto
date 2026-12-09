@@ -10,7 +10,7 @@ use super::options::{CaptureMode, ColorWhen, FallbackMode, ImportMode, ShowCaptu
     name = "kyto",
     version,
     about = "A fast, pytest-compatible Python test runner powered by Rust",
-    after_help = "Commands:\n  kyto doctor [ARGS]  Check whether the project runs natively or falls back to pytest, and why.\n                      Takes the same arguments as a test run; runs no tests.\n                      Exit: 0 native, 1 needs pytest (falls back, or fallback is off),\n                      2 cannot run (no Python, or pytest missing), 4 usage error, 5 no tests.\n                      A test dir named `doctor` must be passed as `./doctor`."
+    after_help = "Commands:\n  kyto doctor [ARGS]  Check whether the project runs natively or falls back to pytest, and why.\n                      Takes the same arguments as a test run; runs no tests.\n                      Exit: 0 native, 1 needs pytest (falls back, or fallback is off),\n                      2 cannot run (no Python, or pytest missing), 4 usage error, 5 no tests.\n                      A test dir named `doctor` must be passed as `./doctor`.\n  kyto --verify [ARGS] Run the tests with kyto, then with pytest, and compare every outcome.\n                      Exit: 0 all match, 1 outcomes differ, 2 a run failed to report."
 )]
 pub struct Cli {
     /// Files, directories, or pytest node IDs (e.g., tests/test_a.py::TestCls::test_fn)
@@ -225,6 +225,10 @@ pub struct Cli {
     /// Disable automatic fallback to pytest (alias for --fallback=never)
     #[arg(long = "no-fallback")]
     pub no_fallback: bool,
+
+    /// Run the tests with kyto and with pytest, then compare every test outcome
+    #[arg(long = "verify")]
+    pub verify: bool,
 
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]

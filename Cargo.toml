@@ -16,6 +16,7 @@ ctrlc = "3.5"
 globset = "0.4"
 ignore = "0.4"
 owo-colors = "4.2"
+quick-xml = "0.42"
 rayon = "1.10"
 ruff_python_ast = { package = "rustpython-ruff_python_ast", version = "=0.15.8" }
 ruff_python_parser = { package = "rustpython-ruff_python_parser", version = "=0.15.8" }

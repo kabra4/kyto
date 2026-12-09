@@ -115,9 +115,12 @@ kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertio
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
 kyto -p no:django tests/unit/                  # Disable a plugin to run pure unit tests natively in kyto
 kyto doctor                                    # Does this project run natively or fall back to pytest, and why?
+kyto --verify tests/                           # Run with kyto, then with pytest, and compare every test outcome
 ```
 
 `kyto doctor [ARGS]` takes the same arguments as a test run and runs no tests. Exit codes: `0` runs natively; `1` needs pytest (falls back, or would but fallback is off); `2` cannot run (no Python, or pytest missing for a fallback); `4` usage error; `5` no tests. A test directory named `doctor` must be passed as `./doctor`. kyto also checks `conftest.py` at import time, so a project reported native can still fall back at run time.
+
+`kyto --verify [ARGS]` runs the tests with kyto, then with pytest (same arguments), and lists every test whose outcome (passed, failed, error, skipped, xfailed) differs or that only one runner ran. Exit codes: `0` all match; `1` outcomes differ (the logs and JUnit reports of both runs are kept and their path printed); `2` a run wrote no report. If kyto would hand the run to pytest anyway, there is nothing to compare; `--verify --no-fallback` compares kyto's native run anyway. The runs are sequential, so tests that share files or ports do not clash.
 
 ---
 
@@ -226,7 +229,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 
 - [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. `pytest-django`, Hypothesis, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
 - [x] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
-- [ ] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
+- [x] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [ ] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
 - [ ] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, hook wrappers, `pytest_collect_file`, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary`

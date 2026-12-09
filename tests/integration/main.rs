@@ -14,4 +14,5 @@ mod ipc_signals;
 mod regressions;
 mod reporting;
 mod runner;
+mod verify;
 mod warnings;
