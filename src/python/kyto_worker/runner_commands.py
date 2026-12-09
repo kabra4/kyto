@@ -1,0 +1,511 @@
+"""Runner mixin: IPC command handlers for collect/run/teardown."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import warnings
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from kyto_worker.outcomes import _MODULE_LEVEL_SKIP_ERROR
+from kyto_worker.tracebacks import _format_traceback
+
+if TYPE_CHECKING:
+    from kyto_worker.nodes import _TestNode
+
+
+class _RunnerCommandsMixin:
+    # ---- Command Handlers ----
+
+    @staticmethod
+    def _is_module_level_skip_allowed(exc: BaseException) -> bool:
+        return getattr(exc, "allow_module_level", True) is not False
+
+    def handle_collect_module(self, cmd: Dict[str, Any]) -> None:
+        rel_path = cmd["rel_path"]
+        try:
+            nodes, deselected = self._collect_module_nodes(
+                rel_path=rel_path,
+                abs_path=cmd["abs_path"],
+                rewritten_source=cmd.get("rewritten_source"),
+                conftests=cmd.get("conftests", []),
+                allowed_base_nodeids=cmd.get("allowed_base_nodeids", []),
+                node_selectors=cmd.get("node_selectors", []),
+                apply_hooks=True,
+            )
+            self.send(
+                {
+                    "event": "collected",
+                    "rel_path": rel_path,
+                    "nodeids": [n.nodeid for n in nodes],
+                    "deselected": deselected,
+                    "error": None,
+                }
+            )
+        except self.skipped_types as exc:
+            if not self._is_module_level_skip_allowed(exc):
+                self.send(
+                    {
+                        "event": "collected",
+                        "rel_path": rel_path,
+                        "nodeids": [],
+                        "deselected": 0,
+                        "error": _MODULE_LEVEL_SKIP_ERROR,
+                    }
+                )
+            else:
+                self.send(
+                    {
+                        "event": "collected",
+                        "rel_path": rel_path,
+                        "nodeids": [],
+                        "deselected": 0,
+                        "error": None,
+                    }
+                )
+        except BaseException as exc:
+            _, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+            self.send(
+                {
+                    "event": "collected",
+                    "rel_path": rel_path,
+                    "nodeids": [],
+                    "deselected": 0,
+                    "error": longrepr or f"{type(exc).__name__}: {exc}",
+                }
+            )
+
+    def handle_collect_session(self, cmd: Dict[str, Any]) -> None:
+        """Collect all modules together and run `pytest_collection_modifyitems` + `--randomly` once."""
+        all_nodes: List[_TestNode] = []
+        total_deselected = 0
+        errors: List[Tuple[str, str]] = []
+
+        for m in cmd.get("modules", []):
+            rel_path = m["rel_path"]
+            try:
+                nodes, desel = self._collect_module_nodes(
+                    rel_path=rel_path,
+                    abs_path=m["abs_path"],
+                    rewritten_source=m.get("rewritten_source"),
+                    conftests=m.get("conftests", []),
+                    allowed_base_nodeids=m.get("allowed_base_nodeids", []),
+                    node_selectors=m.get("node_selectors", []),
+                    apply_hooks=False,
+                )
+                all_nodes.extend(nodes)
+                total_deselected += desel
+            except self.skipped_types as exc:
+                if not self._is_module_level_skip_allowed(exc):
+                    errors.append((rel_path, _MODULE_LEVEL_SKIP_ERROR))
+            except BaseException as exc:
+                _, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                errors.append((rel_path, lr or f"{type(exc).__name__}: {exc}"))
+
+        try:
+            all_nodes, hook_desel = self._apply_collection_hooks(all_nodes)
+            total_deselected += hook_desel
+        except BaseException as exc:
+            _, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+            errors.append(("pytest_collection_modifyitems", lr or f"{type(exc).__name__}: {exc}"))
+
+        self.send(
+            {
+                "event": "session_collected",
+                "nodeids": [n.nodeid for n in all_nodes],
+                "deselected": total_deselected,
+                "errors": errors,
+            }
+        )
+
+    def _execute_node_list(
+        self,
+        nodes: List[_TestNode],
+        skip_set: set,
+        reruns: int,
+        maxfail_rem: Optional[int],
+        whole_session: bool,
+    ) -> None:
+        ut_class_setup_done: Dict[type, bool] = {}
+        failures_seen = 0
+
+        # Pre-filter skipped nodeids (e.g. already completed before a timeout respawn)
+        runnable_nodes = [n for n in nodes if n.nodeid not in skip_set]
+        total = len(runnable_nodes)
+
+        for idx, node in enumerate(runnable_nodes):
+            if maxfail_rem is not None and failures_seen >= maxfail_rem:
+                break
+            if self._pdb_quit_requested:
+                break
+            if self.session is not None and (self.session.shouldstop or self.session.shouldfail):
+                break
+
+            next_node = runnable_nodes[idx + 1] if idx + 1 < total else None
+            is_last = whole_session and (idx == total - 1)
+
+            self.send({"event": "test_start", "nodeid": node.nodeid})
+
+            attempts = 0
+            while True:
+                res, sub_recs = self._run_single_node(
+                    node,
+                    node._conftests,
+                    ut_class_setup_done,
+                    next_node=next_node,
+                    is_last_in_session=is_last,
+                )
+                if res["outcome"] in ("failed", "error") and attempts < reruns:
+                    attempts += 1
+                    continue
+                res["reruns"] = attempts
+                break
+
+            for srec in sub_recs:
+                self.send(srec)
+            if res["outcome"] in ("failed", "error"):
+                failures_seen += 1
+            self.send(res)
+
+    def handle_run_module(self, cmd: Dict[str, Any]) -> None:
+        rel_path = cmd["rel_path"]
+        reruns = int(cmd.get("reruns", 0))
+        skip_set = set(cmd.get("skip_nodeids", []))
+        maxfail_rem = cmd.get("maxfail_remaining")
+
+        try:
+            nodes, deselected = self._collect_module_nodes(
+                rel_path=rel_path,
+                abs_path=cmd["abs_path"],
+                rewritten_source=cmd.get("rewritten_source"),
+                conftests=cmd.get("conftests", []),
+                allowed_base_nodeids=cmd.get("allowed_base_nodeids", []),
+                node_selectors=cmd.get("node_selectors", []),
+                apply_hooks=True,
+            )
+        except self.skipped_types as exc:
+            if not self._is_module_level_skip_allowed(exc):
+                err_msg = _MODULE_LEVEL_SKIP_ERROR
+                self.send(
+                    {
+                        "event": "test_result",
+                        "nodeid": rel_path,
+                        "outcome": "error",
+                        "duration_ms": 0.0,
+                        "setup_duration_ms": 0.0,
+                        "teardown_duration_ms": 0.0,
+                        "phase": "collect",
+                        "message": err_msg,
+                        "longrepr": err_msg,
+                        "stdout": "",
+                        "stderr": "",
+                        "reruns": 0,
+                        "reason": None,
+                        "is_subtest": False,
+                        "subtest_context": None,
+                        "subtest_passed_count": 0,
+                    }
+                )
+                self.send({"event": "module_done", "rel_path": rel_path, "deselected": 0, "error": err_msg})
+                return
+            reason = getattr(exc, "msg", None) or str(exc) or "module skipped"
+            self.send(
+                {
+                    "event": "test_result",
+                    "nodeid": rel_path,
+                    "outcome": "skipped",
+                    "duration_ms": 0.0,
+                    "setup_duration_ms": 0.0,
+                    "teardown_duration_ms": 0.0,
+                    "phase": "collect",
+                    "message": reason,
+                    "longrepr": "",
+                    "stdout": "",
+                    "stderr": "",
+                    "reruns": 0,
+                    "reason": reason,
+                    "is_subtest": False,
+                    "subtest_context": None,
+                    "subtest_passed_count": 0,
+                }
+            )
+            self.send({"event": "module_done", "rel_path": rel_path, "deselected": 0, "error": None})
+            return
+        except BaseException as exc:
+            msg, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+            self.send(
+                {
+                    "event": "test_result",
+                    "nodeid": rel_path,
+                    "outcome": "error",
+                    "duration_ms": 0.0,
+                    "setup_duration_ms": 0.0,
+                    "teardown_duration_ms": 0.0,
+                    "phase": "collect",
+                    "message": msg,
+                    "longrepr": longrepr,
+                    "stdout": "",
+                    "stderr": "",
+                    "reruns": 0,
+                    "reason": None,
+                    "is_subtest": False,
+                    "subtest_context": None,
+                    "subtest_passed_count": 0,
+                }
+            )
+            self.send({"event": "module_done", "rel_path": rel_path, "deselected": 0, "error": msg})
+            return
+
+        self._execute_node_list(nodes, skip_set, reruns, maxfail_rem, whole_session=False)
+        if self.cov_tracer is not None:
+            self.cov_tracer.flush()
+        self.send({"event": "module_done", "rel_path": rel_path, "deselected": deselected, "error": None})
+
+    def handle_run_session(self, cmd: Dict[str, Any]) -> None:
+        """Collect all modules, run `pytest_collection_modifyitems` + `--randomly` globally, then run all items."""
+        reruns = int(cmd.get("reruns", 0))
+        skip_set = set(cmd.get("skip_nodeids", []))
+        maxfail_rem = cmd.get("maxfail_remaining")
+
+        all_nodes: List[_TestNode] = []
+        total_deselected = 0
+
+        for m in cmd.get("modules", []):
+            rel_path = m["rel_path"]
+            try:
+                nodes, desel = self._collect_module_nodes(
+                    rel_path=rel_path,
+                    abs_path=m["abs_path"],
+                    rewritten_source=m.get("rewritten_source"),
+                    conftests=m.get("conftests", []),
+                    allowed_base_nodeids=m.get("allowed_base_nodeids", []),
+                    node_selectors=m.get("node_selectors", []),
+                    apply_hooks=False,
+                )
+                all_nodes.extend(nodes)
+                total_deselected += desel
+            except self.skipped_types as exc:
+                if not self._is_module_level_skip_allowed(exc):
+                    err_msg = _MODULE_LEVEL_SKIP_ERROR
+                    if rel_path not in skip_set:
+                        self.send(
+                            {
+                                "event": "test_result",
+                                "nodeid": rel_path,
+                                "outcome": "error",
+                                "duration_ms": 0.0,
+                                "setup_duration_ms": 0.0,
+                                "teardown_duration_ms": 0.0,
+                                "phase": "collect",
+                                "message": err_msg,
+                                "longrepr": err_msg,
+                                "stdout": "",
+                                "stderr": "",
+                                "reruns": 0,
+                                "reason": None,
+                                "is_subtest": False,
+                                "subtest_context": None,
+                                "subtest_passed_count": 0,
+                            }
+                        )
+                    continue
+                reason = getattr(exc, "msg", None) or str(exc) or "module skipped"
+                if rel_path not in skip_set:
+                    self.send(
+                        {
+                            "event": "test_result",
+                            "nodeid": rel_path,
+                            "outcome": "skipped",
+                            "duration_ms": 0.0,
+                            "setup_duration_ms": 0.0,
+                            "teardown_duration_ms": 0.0,
+                            "phase": "collect",
+                            "message": reason,
+                            "longrepr": "",
+                            "stdout": "",
+                            "stderr": "",
+                            "reruns": 0,
+                            "reason": reason,
+                            "is_subtest": False,
+                            "subtest_context": None,
+                            "subtest_passed_count": 0,
+                        }
+                    )
+            except BaseException as exc:
+                msg, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                if rel_path not in skip_set:
+                    self.send(
+                        {
+                            "event": "test_result",
+                            "nodeid": rel_path,
+                            "outcome": "error",
+                            "duration_ms": 0.0,
+                            "setup_duration_ms": 0.0,
+                            "teardown_duration_ms": 0.0,
+                            "phase": "collect",
+                            "message": msg,
+                            "longrepr": longrepr,
+                            "stdout": "",
+                            "stderr": "",
+                            "reruns": 0,
+                            "reason": None,
+                            "is_subtest": False,
+                            "subtest_context": None,
+                            "subtest_passed_count": 0,
+                        }
+                    )
+
+        try:
+            all_nodes, hook_desel = self._apply_collection_hooks(all_nodes)
+            total_deselected += hook_desel
+        except BaseException as exc:
+            msg, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+            self.send(
+                {
+                    "event": "test_result",
+                    "nodeid": "pytest_collection_modifyitems",
+                    "outcome": "error",
+                    "duration_ms": 0.0,
+                    "setup_duration_ms": 0.0,
+                    "teardown_duration_ms": 0.0,
+                    "phase": "collect",
+                    "message": msg,
+                    "longrepr": longrepr,
+                    "stdout": "",
+                    "stderr": "",
+                    "reruns": 0,
+                    "reason": None,
+                    "is_subtest": False,
+                    "subtest_context": None,
+                    "subtest_passed_count": 0,
+                }
+            )
+            self.send({"event": "session_run_done", "deselected": total_deselected})
+            return
+
+        self._execute_node_list(all_nodes, skip_set, reruns, maxfail_rem, whole_session=True)
+        if self.cov_tracer is not None:
+            self.cov_tracer.flush()
+        self.send({"event": "session_run_done", "deselected": total_deselected})
+
+    def handle_teardown_session(self, cmd: Optional[Dict[str, Any]] = None) -> None:
+        exitstatus = int((cmd or {}).get("exitstatus", 0))
+        errors: List[Dict[str, Any]] = []
+        for scope in ("class", "module", "package", "session"):
+            keys = list(
+                dict.fromkeys(
+                    list(self.scope_finalizers[scope].keys())
+                    + list(self.scope_entries[scope].keys())
+                )
+            )
+            for k in keys:
+                for sc, exc, tb in self._teardown_scope(scope, k):
+                    msg, lr = _format_traceback(type(exc), exc, tb, self.tb_style, self.rootdir)
+                    errors.append(
+                        {
+                            "event": "test_result",
+                            "nodeid": f"{sc}::{k}",
+                            "outcome": "error",
+                            "duration_ms": 0.0,
+                            "setup_duration_ms": 0.0,
+                            "teardown_duration_ms": 0.0,
+                            "phase": "teardown",
+                            "message": msg,
+                            "longrepr": lr,
+                            "stdout": "",
+                            "stderr": "",
+                            "reruns": 0,
+                            "reason": None,
+                            "is_subtest": False,
+                            "subtest_context": None,
+                            "subtest_passed_count": 0,
+                        }
+                    )
+
+        # Run `pytest_sessionfinish(session, exitstatus)` then `pytest_unconfigure(config)`
+        if self._session_started and self.session is not None:
+            self.session.exitstatus = exitstatus
+            try:
+                self.hook_manager.call_hook(
+                    "pytest_sessionfinish",
+                    {"session": self.session, "exitstatus": exitstatus},
+                    lifo=True,
+                )
+            except BaseException as exc:
+                msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                errors.append(
+                    {
+                        "event": "test_result",
+                        "nodeid": "pytest_sessionfinish",
+                        "outcome": "error",
+                        "duration_ms": 0.0,
+                        "setup_duration_ms": 0.0,
+                        "teardown_duration_ms": 0.0,
+                        "phase": "teardown",
+                        "message": msg,
+                        "longrepr": lr,
+                        "stdout": "",
+                        "stderr": "",
+                        "reruns": 0,
+                        "reason": None,
+                        "is_subtest": False,
+                        "subtest_context": None,
+                        "subtest_passed_count": 0,
+                    }
+                )
+            self._session_started = False
+
+        if self._configured and self.config_obj is not None:
+            try:
+                self.hook_manager.call_hook(
+                    "pytest_unconfigure",
+                    {"config": self.config_obj},
+                    lifo=True,
+                )
+            except BaseException as exc:
+                msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                errors.append(
+                    {
+                        "event": "test_result",
+                        "nodeid": "pytest_unconfigure",
+                        "outcome": "error",
+                        "duration_ms": 0.0,
+                        "setup_duration_ms": 0.0,
+                        "teardown_duration_ms": 0.0,
+                        "phase": "teardown",
+                        "message": msg,
+                        "longrepr": lr,
+                        "stdout": "",
+                        "stderr": "",
+                        "reruns": 0,
+                        "reason": None,
+                        "is_subtest": False,
+                        "subtest_context": None,
+                        "subtest_passed_count": 0,
+                    }
+                )
+            self._configured = False
+
+        if self._orig_showwarning is not None:
+            warnings.showwarning = self._orig_showwarning
+            self._orig_showwarning = None
+
+        if self._orig_breakpointhook is not None:
+            sys.breakpointhook = self._orig_breakpointhook
+            self._orig_breakpointhook = None
+
+        if self._live_log_handler is not None:
+            logging.getLogger().removeHandler(self._live_log_handler)
+            self._live_log_handler = None
+        if self._saved_root_log_level is not None:
+            logging.getLogger().setLevel(self._saved_root_log_level)
+            self._saved_root_log_level = None
+
+        if self.cov_tracer is not None:
+            self.cov_tracer.stop()
+            self.cov_tracer = None
+
+        if self._active_loop is not None and not self._active_loop.is_closed():
+            self._active_loop.close()
+        self.tmp_path_factory.cleanup()
+        self.send({"event": "session_done", "errors": errors})

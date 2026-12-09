@@ -195,9 +195,9 @@ flowchart LR
 | `src/coverage.rs` | Parallel Ruff AST executable-statement analysis, multi-worker shard merging, and `term`/`xml`/`json`/`lcov`/`html` reports |
 | `src/protocol.rs` | Typed JSON-lines IPC protocol between the Rust coordinator and Python workers |
 | `src/ipc.rs` | Cross-platform IPC transport (Unix domain sockets + authenticated loopback TCP for Windows) |
-| `src/worker.rs` | Warm worker pool, session & work-stealing schedulers, timeout watchdog, TTY passthrough, and `SIGINT` handling |
+| `src/worker/` | Warm worker pool, session & work-stealing schedulers, timeout watchdog, TTY passthrough, and `SIGINT` handling |
 | `src/reporter.rs` | Streaming colored terminal reporter (`-r`, warnings summary, live logs, subtests) and JUnit XML writer |
-| `src/python/worker.py` | Embedded Python runtime (fixtures, scopes, shadowing, xunit & `conftest.py` hooks, built-in plugins, PEP 669 coverage, warnings, `pdb`, fallback `pytest` shim) |
+| `src/python/kyto_worker/` | Embedded Python runtime package, launched via `src/python/kyto_worker_entry.py` (fixtures, scopes, shadowing, xunit & `conftest.py` hooks, built-in plugins, PEP 669 coverage, warnings, `pdb`, fallback `pytest` shim) |
 
 </details>
 

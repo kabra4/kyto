@@ -1,0 +1,177 @@
+"""Fallback `pytest` shim module install and outcome class discovery."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+import unittest
+from typing import Any, Callable, Iterable, Optional
+
+from kyto_worker.assert_runtime import _kyto_register_assert_rewrite
+from kyto_worker.monkeypatch import _KytoMonkeyPatch
+from kyto_worker.outcomes import _KytoExit, _KytoFailed, _KytoSkipped, _KytoUsageError, _KytoXFailed
+from kyto_worker.shim_types import _ExitCode, _ShimApprox, _ShimMarkGenerator, _ShimParameterSet, _ShimRaisesContext, _ShimWarnsContext, _Stash, _StashKey
+
+
+def _install_pytest_shim_if_needed() -> Optional[str]:
+    try:
+        import pytest as real_pytest  # type: ignore
+
+        # Wire real pytest's `register_assert_rewrite` into Kyto's import finder!
+        real_pytest.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[assignment]
+        return getattr(real_pytest, "__version__", "unknown")
+    except ImportError:
+        pass
+
+    mod = types.ModuleType("pytest")
+
+    def fixture(
+        fixture_function: Optional[Callable[..., Any]] = None,
+        *,
+        scope: Any = "function",
+        params: Optional[Iterable[Any]] = None,
+        autouse: bool = False,
+        ids: Any = None,
+        name: Optional[str] = None,
+    ) -> Any:
+        def _wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
+            fn._kyto_fixture = {  # type: ignore[attr-defined]
+                "scope": scope,
+                "params": list(params) if params is not None else None,
+                "autouse": autouse,
+                "ids": ids,
+                "name": name or fn.__name__,
+            }
+            return fn
+
+        if fixture_function is not None and callable(fixture_function):
+            return _wrap(fixture_function)
+        return _wrap
+
+    def param(*values: Any, marks: Any = (), id: Optional[str] = None) -> _ShimParameterSet:
+        if not isinstance(marks, (list, tuple)):
+            marks = (marks,)
+        return _ShimParameterSet(values=values, marks=tuple(marks), id=id)
+
+    def raises(expected_exception: Any, *args: Any, match: Optional[str] = None, **kwargs: Any) -> Any:
+        if args:
+            fn = args[0]
+            with _ShimRaisesContext(expected_exception, match=match) as excinfo:
+                fn(*args[1:], **kwargs)
+            return excinfo
+        return _ShimRaisesContext(expected_exception, match=match)
+
+    def warns(expected_warning: Any = Warning, *args: Any, match: Optional[str] = None, **kwargs: Any) -> Any:
+        if args:
+            fn = args[0]
+            with _ShimWarnsContext(expected_warning, match=match):
+                return fn(*args[1:], **kwargs)
+        return _ShimWarnsContext(expected_warning, match=match)
+
+    def approx(expected: Any, rel: Optional[float] = None, abs: Optional[float] = None, nan_ok: bool = False) -> _ShimApprox:
+        return _ShimApprox(expected, rel=rel, abs=abs, nan_ok=nan_ok)
+
+    def skip(reason: str = "", allow_module_level: bool = False) -> None:
+        raise _KytoSkipped(reason, allow_module_level=allow_module_level)
+
+    def fail(reason: str = "", pytrace: bool = True) -> None:
+        raise _KytoFailed(reason)
+
+    def xfail(reason: str = "") -> None:
+        raise _KytoXFailed(reason)
+
+    def exit_fn(reason: str = "", returncode: Optional[int] = None) -> None:
+        raise _KytoExit(reason)
+
+    def importorskip(modname: str, minversion: Optional[str] = None, reason: Optional[str] = None) -> Any:
+        try:
+            return importlib.import_module(modname)
+        except ImportError:
+            raise _KytoSkipped(reason or f"could not import {modname!r}", allow_module_level=True)
+
+    def hookimpl(
+        function: Optional[Callable[..., Any]] = None,
+        *,
+        hookwrapper: bool = False,
+        optionalhook: bool = False,
+        tryfirst: bool = False,
+        trylast: bool = False,
+        specname: Optional[str] = None,
+        wrapper: bool = False,
+    ) -> Any:
+        def _mark(fn: Callable[..., Any]) -> Callable[..., Any]:
+            fn.pytest_impl = {  # type: ignore[attr-defined]
+                "wrapper": bool(wrapper),
+                "hookwrapper": bool(hookwrapper),
+                "optionalhook": bool(optionalhook),
+                "tryfirst": bool(tryfirst),
+                "trylast": bool(trylast),
+                "specname": specname,
+            }
+            return fn
+
+        if function is not None and callable(function):
+            return _mark(function)
+        return _mark
+
+    def hookspec(
+        function: Optional[Callable[..., Any]] = None,
+        *,
+        firstresult: bool = False,
+        historic: bool = False,
+        warn_on_impl: Any = None,
+        warn_on_impl_args: Any = None,
+    ) -> Any:
+        if function is not None and callable(function):
+            return function
+        return lambda fn: fn
+
+    mod.__version__ = "kyto-shim-0.5"  # type: ignore[attr-defined]
+    mod.fixture = fixture  # type: ignore[attr-defined]
+    mod.mark = _ShimMarkGenerator()  # type: ignore[attr-defined]
+    mod.param = param  # type: ignore[attr-defined]
+    mod.raises = raises  # type: ignore[attr-defined]
+    mod.warns = warns  # type: ignore[attr-defined]
+    mod.approx = approx  # type: ignore[attr-defined]
+    mod.skip = skip  # type: ignore[attr-defined]
+    mod.fail = fail  # type: ignore[attr-defined]
+    mod.xfail = xfail  # type: ignore[attr-defined]
+    mod.exit = exit_fn  # type: ignore[attr-defined]
+    mod.importorskip = importorskip  # type: ignore[attr-defined]
+    mod.MonkeyPatch = _KytoMonkeyPatch  # type: ignore[attr-defined]
+    mod.hookimpl = hookimpl  # type: ignore[attr-defined]
+    mod.hookspec = hookspec  # type: ignore[attr-defined]
+    mod.UsageError = _KytoUsageError  # type: ignore[attr-defined]
+    mod.Stash = _Stash  # type: ignore[attr-defined]
+    mod.StashKey = _StashKey  # type: ignore[attr-defined]
+    mod.ExitCode = _ExitCode  # type: ignore[attr-defined]
+    mod.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[attr-defined]
+
+    sys.modules["pytest"] = mod
+    return None
+
+
+# Collect all outcome exception classes from both real pytest and kyto shim.
+def _get_outcome_classes():
+    skipped = [_KytoSkipped, unittest.SkipTest]
+    failed = [_KytoFailed]
+    xfailed = [_KytoXFailed]
+    exited = [_KytoExit]
+    usage_errors = [_KytoUsageError]
+    try:
+        from _pytest import outcomes as _po  # type: ignore
+
+        skipped.append(_po.Skipped)
+        failed.append(_po.Failed)
+        xfailed.append(_po.XFailed)
+        exited.append(_po.Exit)
+    except Exception:
+        pass
+    try:
+        from _pytest.config.exceptions import UsageError as _PytestUsageError  # type: ignore
+
+        usage_errors.append(_PytestUsageError)
+    except Exception:
+        pass
+    return tuple(skipped), tuple(failed), tuple(xfailed), tuple(exited), tuple(usage_errors)

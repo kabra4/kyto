@@ -1,0 +1,264 @@
+"""Test nodes, reports, call info, fixture request and metafunc."""
+
+from __future__ import annotations
+
+import inspect
+import os
+import pathlib
+import types
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+from kyto_worker.fixtures import SCOPE_ORDER, _ActiveFixtureEntry
+from kyto_worker.marks import _normalize_mark
+from kyto_worker.shim_types import _ShimExceptionInfo, _ShimMark, _Stash
+
+if TYPE_CHECKING:
+    from kyto_worker.config import _KytoConfigObj, _Session
+    from kyto_worker.runner import _WorkerRunner
+
+
+class _CallInfo:
+    """Pytest-compatible `CallInfo` object passed to `pytest_runtest_makereport(item, call)`."""
+
+    def __init__(
+        self,
+        when: str,
+        excinfo: Optional[_ShimExceptionInfo],
+        start: float,
+        stop: float,
+        result: Any = None,
+    ) -> None:
+        self.when = when
+        self.excinfo = excinfo
+        self.start = start
+        self.stop = stop
+        self.duration = max(0.0, stop - start)
+        self.result = result
+
+
+class _TestReport:
+    """Pytest-compatible `TestReport` returned by `pytest_runtest_makereport(item, call)`."""
+
+    def __init__(
+        self,
+        nodeid: str,
+        location: Tuple[str, Optional[int], str],
+        keywords: Dict[str, Any],
+        outcome: str,
+        longrepr: Any,
+        when: str,
+        duration: float = 0.0,
+        user_properties: Optional[List[Tuple[str, Any]]] = None,
+        sections: Optional[List[Tuple[str, str]]] = None,
+        wasxfail: Optional[str] = None,
+        capstdout: str = "",
+        capstderr: str = "",
+        caplog: str = "",
+        message: str = "",
+        reason: Optional[str] = None,
+    ) -> None:
+        self.nodeid = nodeid
+        self.location = location
+        self.keywords = dict(keywords)
+        self.outcome = outcome  # "passed" | "failed" | "skipped"
+        self.longrepr = longrepr
+        self.when = when  # "setup" | "call" | "teardown"
+        self.duration = duration
+        self.user_properties = list(user_properties or [])
+        self.sections = list(sections or [])
+        if wasxfail is not None:
+            self.wasxfail = wasxfail
+        self.capstdout = capstdout
+        self.capstderr = capstderr
+        self.caplog = caplog
+        self._message = message
+        self._reason = reason
+
+    @property
+    def passed(self) -> bool:
+        return self.outcome == "passed"
+
+    @property
+    def failed(self) -> bool:
+        return self.outcome == "failed"
+
+    @property
+    def skipped(self) -> bool:
+        return self.outcome == "skipped"
+
+    @property
+    def longreprtext(self) -> str:
+        return "" if self.longrepr is None else str(self.longrepr)
+
+
+class _CallSpec:
+    def __init__(self, params: Dict[str, Any], id_str: str) -> None:
+        self.params = dict(params)
+        self.id = id_str
+
+
+class _TestNode:
+    def __init__(
+        self,
+        nodeid: str,
+        name: str,
+        rel_path: str,
+        abs_path: str,
+        module: types.ModuleType,
+        cls: Optional[type],
+        func: Callable[..., Any],
+        marks: List[Any],
+        callspec_params: Dict[str, Any],
+        indirect_params: Dict[str, Any],
+        fixture_param_choices: Dict[Any, Tuple[int, Any]],
+        is_unittest: bool,
+        config: _KytoConfigObj,
+        session: Optional[_Session] = None,
+        conftests: Optional[List[Dict[str, Any]]] = None,
+        fixturenames: Optional[List[str]] = None,
+        callspec_param_scopes: Optional[Dict[str, str]] = None,
+        scoped_param_keys: Optional[Dict[str, List[Any]]] = None,
+        active_param_keys: Optional[Dict[Any, Any]] = None,
+    ) -> None:
+        self.nodeid = nodeid
+        self.name = name
+        self.rel_path = rel_path
+        self.abs_path = abs_path
+        self.path = pathlib.Path(abs_path)
+        self.fspath = str(abs_path)
+        self.module = module
+        self.cls = cls
+        self.function = func
+        self.own_markers = list(marks)
+        self.callspec_params = callspec_params
+        self.callspec_param_scopes: Dict[str, str] = dict(callspec_param_scopes or {})
+        self.indirect_params = indirect_params
+        self.fixture_param_choices = fixture_param_choices
+        self.scoped_param_keys: Dict[str, List[Any]] = dict(scoped_param_keys or {})
+        self.active_param_keys: Dict[Any, Any] = dict(active_param_keys or {})
+        self.is_unittest = is_unittest
+        self.config = config
+        self.session = session
+        self._conftests: List[Dict[str, Any]] = list(conftests or [])
+        self.fixturenames: List[str] = list(fixturenames or [])
+        self.user_properties: List[Tuple[str, Any]] = []
+        self.stash = _Stash()
+        self._instance: Any = None
+
+        try:
+            _, lineno = inspect.getsourcelines(func)
+        except Exception:
+            lineno = None
+        domain = f"{cls.__name__}.{name}" if cls is not None else name
+        self.location: Tuple[str, Optional[int], str] = (rel_path, lineno, domain)
+
+        merged_params = dict(callspec_params)
+        merged_params.update(indirect_params)
+        for k, (_, v) in fixture_param_choices.items():
+            if isinstance(k, str):
+                merged_params.setdefault(k, v)
+        if merged_params:
+            id_part = name[name.find("[") + 1 : -1] if "[" in name and name.endswith("]") else ""
+            self.callspec = _CallSpec(merged_params, id_part)
+
+        self.keywords: Dict[str, Any] = {m.name: m for m in self.own_markers}
+        self.keywords[name] = 1
+        if cls is not None:
+            self.keywords[cls.__name__] = 1
+        self.keywords[os.path.basename(rel_path)] = 1
+
+    def get_class_instance(self) -> Any:
+        if self.cls is None:
+            return None
+        if self._instance is None:
+            self._instance = self.cls()
+        return self._instance
+
+    def iter_markers(self, name: Optional[str] = None):
+        for m in self.own_markers:
+            if name is None or m.name == name:
+                yield m
+
+    def get_closest_marker(self, name: str) -> Optional[Any]:
+        for m in reversed(self.own_markers):
+            if m.name == name:
+                return m
+        return None
+
+    def add_marker(self, marker: Any, append: bool = True) -> None:
+        nm = _normalize_mark(marker)
+        if nm is None and isinstance(marker, str):
+            nm = _ShimMark(marker)
+        if nm is not None:
+            if append:
+                self.own_markers.append(nm)
+            else:
+                self.own_markers.insert(0, nm)
+            self.keywords[nm.name] = nm
+
+
+class _FixtureRequest:
+    def __init__(
+        self,
+        runner: "_WorkerRunner",
+        node: _TestNode,
+        scope: str,
+        fixturename: Optional[str],
+        scope_key: Any,
+        param: Any = None,
+        has_param: bool = False,
+        fixture_stack_idx: Optional[int] = None,
+        owner_entry: Optional[_ActiveFixtureEntry] = None,
+    ) -> None:
+        self._runner = runner
+        self.node = node
+        self.scope = scope
+        self.fixturename = fixturename
+        self._scope_key = scope_key
+        self._fixture_stack_idx = fixture_stack_idx
+        self._owner_entry = owner_entry
+        if has_param:
+            self.param = param
+        self.config = node.config
+        self.session = node.session
+        self.module = node.module
+        self.cls = node.cls
+        self.function = node.function
+        self.path = node.path
+        self.fspath = node.fspath
+
+    def addfinalizer(self, finalizer: Callable[[], Any]) -> None:
+        if self._owner_entry is not None:
+            self._owner_entry.finalizers.append(finalizer)
+        else:
+            self._runner.add_finalizer(self.scope, self._scope_key, finalizer)
+
+    def getfixturevalue(self, argname: str) -> Any:
+        max_idx: Optional[int] = None
+        if argname == self.fixturename and self._fixture_stack_idx is not None:
+            max_idx = self._fixture_stack_idx - 1
+        return self._runner.resolve_fixture(
+            argname,
+            self.node,
+            requesting_scope=self.scope,
+            max_stack_idx=max_idx,
+            requester_entry=self._owner_entry,
+        )
+
+
+class _Metafunc:
+    def __init__(self, func: Callable[..., Any], fixturenames: List[str], module: types.ModuleType, cls: Optional[type], config: _KytoConfigObj) -> None:
+        self.function = func
+        self.fixturenames = list(fixturenames)
+        self.module = module
+        self.cls = cls
+        self.config = config
+        self.calls: List[Tuple[List[str], List[Any], Any, Any, Optional[str]]] = []
+
+    def parametrize(self, argnames: Any, argvalues: Iterable[Any], indirect: Any = False, ids: Any = None, scope: Any = None) -> None:
+        if isinstance(argnames, str):
+            names = [a.strip() for a in argnames.split(",") if a.strip()]
+        else:
+            names = list(argnames)
+        sc = str(scope) if scope is not None and str(scope) in SCOPE_ORDER else None
+        self.calls.append((names, list(argvalues), ids, indirect, sc))
