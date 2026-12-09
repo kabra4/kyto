@@ -1,0 +1,59 @@
+src/run/delegate.rs
+  s_7bc9863f5455fd::t_b2efce70a5fa28 12
+  s_7bc9863f5455fd::t_5261b9116eb9f0 1-10
+  s_7bc9863f5455fd::t_31fa5d2666e2d5 11,13-28
+src/run/seed.rs
+  s_7bc9863f5455fd::t_c419768cf94910 24-28
+  s_7bc9863f5455fd::t_500c466978538b 1-10
+  s_7bc9863f5455fd::t_33bc740f50d496 11-23,29-57
+src/run/interrupt.rs
+  s_7bc9863f5455fd::t_1c8c7c94fff27d 1-5
+  s_7bc9863f5455fd::t_03ffe2c39ade43 6-39
+src/run/mod.rs
+  s_7bc9863f5455fd::t_cb218ec1a79ec2 41-42
+  s_7bc9863f5455fd::t_1c1f5c96975b90 1-10,17-24,44
+  s_7bc9863f5455fd::t_29f6f28840aeef 16
+  s_7bc9863f5455fd::t_f1523a2766c19d 27
+src/run/collect_only.rs
+  s_7bc9863f5455fd::t_1f8757c2bdc4b5 1-12,14-19
+  s_7bc9863f5455fd::t_c1823db644d2ef 13
+  s_7bc9863f5455fd::t_5eb200b826a3bb 21
+  s_7bc9863f5455fd::t_5aaea1c75c6856 20,22-256
+src/run/select.rs
+  s_7bc9863f5455fd::t_fd4a9a92ddfa0d 1-5
+  s_7bc9863f5455fd::t_96379ecac9228b 7
+  s_7bc9863f5455fd::t_0a14d39266d291 6
+  s_7bc9863f5455fd::t_b94f21dbb56ab0 8-10
+  s_2a6fbef96e5cc4::t_7b43b1b50c32ac 11-28
+src/lib.rs
+  s_7bc9863f5455fd::t_1023b2baa116a2 1-25
+src/run/addopts.rs
+  s_7bc9863f5455fd::t_d24c036aa4b685 1-2,5-6
+  s_7bc9863f5455fd::t_556f35b0c2b72e 49
+  s_7bc9863f5455fd::t_4984d70c730b4f 3-4
+  s_7bc9863f5455fd::t_a46d830f55c09c 7-48,50-649
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4092cde11489d1f9fd30c3328174a183558f82ee",
+  "prompts": {},
+  "sessions": {
+    "s_2a6fbef96e5cc4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab8452016032d20ee",
+        "model": "unknown"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_7bc9863f5455fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3588752-07bb-4e6e-b314-66202f04a417",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
