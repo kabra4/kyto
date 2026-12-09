@@ -114,8 +114,10 @@ kyto --log-cli-level=INFO tests/               # Stream live logs during executi
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
 kyto -p no:django tests/unit/                  # Disable a plugin to run pure unit tests natively in kyto
-kyto doctor                                    # Does this project run natively or fall back to pytest, and why? (exit 0 = native, 1 = fallback)
+kyto doctor                                    # Does this project run natively or fall back to pytest, and why?
 ```
+
+`kyto doctor [ARGS]` takes the same arguments as a test run and runs no tests. Exit codes: `0` runs natively; `1` needs pytest (falls back, or would but fallback is off); `2` cannot run (no Python, or pytest missing for a fallback); `4` usage error; `5` no tests. A test directory named `doctor` must be passed as `./doctor`. kyto also checks `conftest.py` at import time, so a project reported native can still fall back at run time.
 
 ---
 

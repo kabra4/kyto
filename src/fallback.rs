@@ -1503,7 +1503,7 @@ impl Drop for PassthroughGuard {
     }
 }
 
-enum PytestInvocation {
+pub enum PytestInvocation {
     PythonModule(PathBuf),
     Executable(PathBuf),
 }
@@ -1526,7 +1526,7 @@ fn same_executable(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn resolve_pytest_invocation(
+pub fn resolve_pytest_invocation(
     resolved_py: Option<&ResolvedPython>,
     pytest_detected_in_env: bool,
 ) -> std::result::Result<PytestInvocation, String> {

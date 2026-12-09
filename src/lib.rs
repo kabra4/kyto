@@ -821,7 +821,12 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     );
     let mut cache = CacheStore::open(&config.rootdir, !cli.no_cache, cfg_fp);
 
-    let randomly_seed = resolve_randomly_seed(&cli, &config, &cache);
+    // Doctor must not overwrite the saved seed that `--randomly-seed=last` replays.
+    let randomly_seed = if cli.doctor {
+        None
+    } else {
+        resolve_randomly_seed(&cli, &config, &cache)
+    };
 
     let prev_lastfailed = if cli.last_failed || cli.failed_first {
         cache.load_lastfailed()
@@ -880,9 +885,33 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
 
     if cli.doctor {
+        if resolved_py.is_none() {
+            if let Err(err) =
+                worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)
+            {
+                let msg = format!("{err:#}");
+                return Ok(doctor::report(&facts, doctor::Verdict::Broken(&msg)));
+            }
+        }
+        let mut tests = 0usize;
+        let mut runtime_files = 0usize;
+        for m in &discovery.modules {
+            if m.needs_runtime_collection {
+                runtime_files += 1;
+                continue;
+            }
+            for item in &m.items {
+                tests += item
+                    .static_nodeids()
+                    .iter()
+                    .filter(|nid| static_nodeid_selected(m, item, nid, k_expr.as_ref()))
+                    .count();
+            }
+        }
         let verdict = doctor::Verdict::Native {
-            tests: discovery.static_selected_count,
+            tests,
             files: discovery.modules.len(),
+            runtime_files,
         };
         return Ok(doctor::report(&facts, verdict));
     }
@@ -1369,26 +1398,9 @@ fn run_collect_only(
         } else {
             for item in &m.items {
                 for nid in item.static_nodeids() {
-                    // Apply fine-grained -k and explicit selector on static expanded IDs
-                    if let Some(ke) = k_expr {
-                        let ml: Vec<String> =
-                            item.markers.iter().map(|x| x.to_ascii_lowercase()).collect();
-                        if !ke.eval_keywords(&nid.to_ascii_lowercase(), &ml) {
-                            runtime_deselected += 1;
-                            continue;
-                        }
-                    }
-                    if !m.node_selectors.is_empty() {
-                        let tail = nid.split_once("::").map(|(_, r)| r).unwrap_or(&nid);
-                        let ok = m.node_selectors.iter().any(|sel| {
-                            tail == sel
-                                || tail.starts_with(&format!("{sel}["))
-                                || item.class_name.as_deref() == Some(sel.as_str())
-                        });
-                        if !ok {
-                            runtime_deselected += 1;
-                            continue;
-                        }
+                    if !static_nodeid_selected(m, item, &nid, k_expr) {
+                        runtime_deselected += 1;
+                        continue;
                     }
                     all_nodeids.push(nid);
                 }
@@ -1446,6 +1458,31 @@ fn fall_back(
         reason,
         in_pdb,
     )
+}
+
+
+/// Fine-grained `-k` and explicit node selector check on a statically expanded node id.
+fn static_nodeid_selected(
+    m: &discover::SelectedModule,
+    item: &discover::DiscoveredTest,
+    nid: &str,
+    k_expr: Option<&FilterExpr>,
+) -> bool {
+    if let Some(ke) = k_expr {
+        let ml: Vec<String> = item.markers.iter().map(|x| x.to_ascii_lowercase()).collect();
+        if !ke.eval_keywords(&nid.to_ascii_lowercase(), &ml) {
+            return false;
+        }
+    }
+    if m.node_selectors.is_empty() {
+        return true;
+    }
+    let tail = nid.split_once("::").map(|(_, r)| r).unwrap_or(nid);
+    m.node_selectors.iter().any(|sel| {
+        tail == sel
+            || tail.starts_with(&format!("{sel}["))
+            || item.class_name.as_deref() == Some(sel.as_str())
+    })
 }
 
 #[cfg(test)]

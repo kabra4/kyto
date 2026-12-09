@@ -113,7 +113,7 @@ impl FallbackMode {
     name = "kyto",
     version,
     about = "A fast, pytest-compatible Python test runner powered by Rust",
-    after_help = "Commands:\n  kyto doctor [ARGS]  Check whether the project runs natively or falls back to pytest, and why.\n                      Takes the same arguments as a test run. Exit code 0 = native, 1 = fallback."
+    after_help = "Commands:\n  kyto doctor [ARGS]  Check whether the project runs natively or falls back to pytest, and why.\n                      Takes the same arguments as a test run; runs no tests.\n                      Exit: 0 native, 1 needs pytest (falls back, or fallback is off),\n                      2 cannot run (no Python, or pytest missing), 4 usage error, 5 no tests.\n                      A test dir named `doctor` must be passed as `./doctor`."
 )]
 pub struct Cli {
     /// Files, directories, or pytest node IDs (e.g., tests/test_a.py::TestCls::test_fn)
@@ -424,11 +424,15 @@ impl Cli {
         if raw_argv.get(1).map(String::as_str) == Some("doctor") {
             let mut argv = raw_argv.to_vec();
             argv.remove(1);
-            let mut cli = Self::parse_from_with_extra_args(&argv)?;
+            // Parse the rest without re-checking, so `kyto doctor doctor` targets `doctor/`.
+            let mut cli = Self::parse_args(&argv)?;
             cli.doctor = true;
             return Ok(cli);
         }
+        Self::parse_args(raw_argv)
+    }
 
+    fn parse_args(raw_argv: &[String]) -> Result<Self, clap::Error> {
         let raw_tail: Vec<String> = raw_argv.iter().skip(1).cloned().collect();
 
         // Help and version always go directly to clap.
@@ -711,6 +715,12 @@ mod tests {
         let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
         assert!(!cli.doctor);
         assert_eq!(cli.targets, vec!["./doctor"]);
+
+        // `kyto doctor doctor` checks the `doctor` dir.
+        let argv: Vec<String> = ["kyto", "doctor", "doctor"].iter().map(|s| s.to_string()).collect();
+        let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+        assert!(cli.doctor);
+        assert_eq!(cli.targets, vec!["doctor"]);
     }
 
     #[test]

@@ -8,8 +8,10 @@ use std::path::Path;
 
 use crate::cli::FallbackMode;
 use crate::config::KytoConfig;
+use crate::exit_code;
 use crate::fallback::{
-    FallbackReason, PluginContext, PluginScanResult, PluginTier, classify_plugin,
+    FallbackReason, PluginContext, PluginScanResult, PluginTier, PytestInvocation, classify_plugin,
+    resolve_pytest_invocation,
 };
 use crate::worker::{PythonSource, ResolvedPython};
 
@@ -26,18 +28,32 @@ pub struct Facts<'a> {
 }
 
 pub enum Verdict<'a> {
-    Native { tests: usize, files: usize },
+    /// `runtime_files`: modules whose tests are only known after import (not in `tests`).
+    Native {
+        tests: usize,
+        files: usize,
+        runtime_files: usize,
+    },
     Fallback(&'a FallbackReason),
+    /// kyto cannot run at all (e.g. no Python found).
+    Broken(&'a str),
 }
 
 /// Print the report to stdout and return the process exit code.
 pub fn report(facts: &Facts, verdict: Verdict) -> i32 {
-    let (text, code) = render(facts, &verdict);
+    // Same lookup the real fallback uses: target python first, then `pytest` on PATH.
+    let pytest = match resolve_pytest_invocation(facts.python, facts.plugin_scan.pytest_detected) {
+        Ok(PytestInvocation::PythonModule(py)) => Ok(format!("installed in {}", py.display())),
+        Ok(PytestInvocation::Executable(bin)) => Ok(format!("{} (on PATH)", bin.display())),
+        Err(msg) => Err(msg),
+    };
+    let (text, code) = render(facts, &verdict, &pytest);
     print!("{text}");
     code
 }
 
-pub fn render(facts: &Facts, verdict: &Verdict) -> (String, i32) {
+/// `pytest`: where fallback finds pytest, or why it can't.
+pub fn render(facts: &Facts, verdict: &Verdict, pytest: &Result<String, String>) -> (String, i32) {
     let mut out = String::new();
     let cfg = facts.config;
     let _ = writeln!(out, "kyto doctor\n");
@@ -61,10 +77,9 @@ pub fn render(facts: &Facts, verdict: &Verdict) -> (String, i32) {
     row(
         &mut out,
         "pytest",
-        if facts.plugin_scan.pytest_detected {
-            "installed"
-        } else {
-            "not found (needed only for fallback)"
+        match pytest {
+            Ok(where_) => where_,
+            Err(_) => "not found (needed only for fallback)",
         },
     );
     row(&mut out, "fallback", facts.mode.as_str());
@@ -72,10 +87,35 @@ pub fn render(facts: &Facts, verdict: &Verdict) -> (String, i32) {
     out.push('\n');
 
     let code = match verdict {
-        Verdict::Native { tests, files } => {
+        Verdict::Broken(err) => {
+            let _ = writeln!(out, "Result: kyto cannot run here");
+            let _ = writeln!(out, "  Why:  {err}");
+            exit_code::INTERRUPTED_OR_ERROR
+        }
+        Verdict::Native {
+            tests: 0,
+            runtime_files: 0,
+            ..
+        } => {
+            let _ = writeln!(out, "Result: no tests collected (check paths, -k and -m)");
+            exit_code::NO_TESTS_COLLECTED
+        }
+        Verdict::Native {
+            tests,
+            files,
+            runtime_files,
+        } => {
+            let more = if *runtime_files > 0 {
+                format!(
+                    ", plus tests collected at run time in {}",
+                    plural(*runtime_files, "file")
+                )
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "Result: runs natively with kyto ({} in {})",
+                "Result: runs natively with kyto ({} in {}{more})",
                 plural(*tests, "test"),
                 plural(*files, "file")
             );
@@ -98,6 +138,15 @@ pub fn render(facts: &Facts, verdict: &Verdict) -> (String, i32) {
             EXIT_FALLBACK
         }
         Verdict::Fallback(reason) => {
+            if let Err(msg) = pytest {
+                let _ = writeln!(
+                    out,
+                    "Result: needs pytest, but kyto cannot find it; the run fails"
+                );
+                let _ = writeln!(out, "  Why:  {reason}");
+                let _ = writeln!(out, "  Fix:  {msg}");
+                return (out, exit_code::INTERRUPTED_OR_ERROR);
+            }
             let _ = writeln!(out, "Result: falls back to pytest");
             let _ = writeln!(out, "  Why:  {reason}");
             if facts.mode == FallbackMode::Auto {
@@ -225,11 +274,20 @@ mod tests {
         pctx.ignored_plugins.insert("acme-plugin".into());
         let (text, code) = render(
             &facts(&cfg, &scan, &pctx, FallbackMode::Auto),
-            &Verdict::Native { tests: 3, files: 2 },
+            &Verdict::Native {
+                tests: 3,
+                files: 2,
+                runtime_files: 0,
+            },
+            &Ok("installed in /venv/bin/python".into()),
         );
         assert_eq!(code, 0);
         assert!(text.contains("config    pyproject.toml"), "{text}");
         assert!(text.contains("python    not found"), "{text}");
+        assert!(
+            text.contains("pytest    installed in /venv/bin/python"),
+            "{text}"
+        );
         assert!(text.contains("pytest-cov   built into kyto"), "{text}");
         assert!(text.contains("acme-plugin  ignored"), "{text}");
         assert!(
@@ -247,9 +305,9 @@ mod tests {
         let (text, code) = render(
             &facts(&cfg, &scan, &pctx, FallbackMode::Auto),
             &Verdict::Fallback(&reason),
+            &Ok("/usr/bin/pytest (on PATH)".into()),
         );
         assert_eq!(code, EXIT_FALLBACK);
-        assert!(text.contains("pytest    not found"), "{text}");
         assert!(text.contains("plugins   none"), "{text}");
         assert!(text.contains("Result: falls back to pytest"), "{text}");
         assert!(
@@ -268,10 +326,66 @@ mod tests {
         let (text, code) = render(
             &facts(&cfg, &scan, &pctx, FallbackMode::Never),
             &Verdict::Fallback(&reason),
+            &Err("no pytest".into()),
         );
         assert_eq!(code, EXIT_FALLBACK);
         assert!(text.contains("fallback is off"), "{text}");
         assert!(text.contains("Risk:"), "{text}");
         assert!(!text.contains("Fix:"), "{text}");
+    }
+
+    #[test]
+    fn fallback_without_pytest_reports_failing_run() {
+        let cfg = KytoConfig::default();
+        let scan = PluginScanResult::default();
+        let pctx = PluginContext::default();
+        let reason = FallbackReason::new("unsupported pytest plugin 'acme' is installed");
+        let (text, code) = render(
+            &facts(&cfg, &scan, &pctx, FallbackMode::Auto),
+            &Verdict::Fallback(&reason),
+            &Err("could not find 'pytest'".into()),
+        );
+        assert_eq!(code, exit_code::INTERRUPTED_OR_ERROR);
+        assert!(text.contains("pytest    not found"), "{text}");
+        assert!(text.contains("cannot find it; the run fails"), "{text}");
+        assert!(text.contains("Fix:  could not find 'pytest'"), "{text}");
+    }
+
+    #[test]
+    fn broken_and_empty_verdicts_match_real_run_exit_codes() {
+        let cfg = KytoConfig::default();
+        let scan = PluginScanResult::default();
+        let pctx = PluginContext::default();
+        let f = facts(&cfg, &scan, &pctx, FallbackMode::Auto);
+        let ok = Ok("installed".to_string());
+
+        let (text, code) = render(&f, &Verdict::Broken("no python"), &ok);
+        assert_eq!(code, exit_code::INTERRUPTED_OR_ERROR);
+        assert!(
+            text.contains("cannot run here") && text.contains("no python"),
+            "{text}"
+        );
+
+        let empty = Verdict::Native {
+            tests: 0,
+            files: 0,
+            runtime_files: 0,
+        };
+        let (text, code) = render(&f, &empty, &ok);
+        assert_eq!(code, exit_code::NO_TESTS_COLLECTED);
+        assert!(text.contains("no tests collected"), "{text}");
+
+        // Tests only known at run time still count as native.
+        let runtime = Verdict::Native {
+            tests: 0,
+            files: 1,
+            runtime_files: 1,
+        };
+        let (text, code) = render(&f, &runtime, &ok);
+        assert_eq!(code, 0);
+        assert!(
+            text.contains("plus tests collected at run time in 1 file"),
+            "{text}"
+        );
     }
 }
