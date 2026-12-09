@@ -1,0 +1,18 @@
+src/fallback.rs
+  h_6181359c4b34ed 374-384,1971-2009
+src/python/worker.py
+  h_6181359c4b34ed 825
+tests/integration.rs
+  h_6181359c4b34ed 3547-3665
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3b808e16f6149c54c2b5e27b7975ceadcbd26aeb",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
