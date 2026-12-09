@@ -114,6 +114,7 @@ kyto --log-cli-level=INFO tests/               # Stream live logs during executi
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
 kyto -p no:django tests/unit/                  # Disable a plugin to run pure unit tests natively in kyto
+kyto doctor                                    # Does this project run natively or fall back to pytest, and why? (exit 0 = native, 1 = fallback)
 ```
 
 ---
@@ -222,7 +223,7 @@ python3 benches/compare_pytest.py
 The goal: switching from pytest never makes a suite fail, skip or pass differently.
 
 - [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. `pytest-django`, Hypothesis, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
-- [ ] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
+- [x] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
 - [ ] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [ ] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`

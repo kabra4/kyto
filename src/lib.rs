@@ -3,6 +3,7 @@ pub mod cli;
 pub mod config;
 pub mod coverage;
 pub mod discover;
+pub mod doctor;
 pub mod expr;
 pub mod fallback;
 pub mod ipc;
@@ -671,7 +672,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         }
     };
 
-    if fallback_mode == FallbackMode::Always {
+    // `kyto doctor` runs every check, even when `--fallback=never|always` would skip them.
+    let check_fallback = fallback_mode == FallbackMode::Auto || cli.doctor;
+
+    if fallback_mode == FallbackMode::Always && !cli.doctor {
         let pytest_detected = resolved_py
             .as_ref()
             .map(|py| {
@@ -688,7 +692,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         );
     }
 
-    let plugin_scan = if fallback_mode == FallbackMode::Auto {
+    let plugin_scan = if check_fallback {
         resolved_py
             .as_ref()
             .map(|py| {
@@ -704,19 +708,27 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         PluginScanResult::default()
     };
 
+    let facts = doctor::Facts {
+        config: &config,
+        python: resolved_py.as_ref(),
+        plugin_scan: &plugin_scan,
+        pctx: &pctx,
+        mode: fallback_mode,
+    };
+
+    if fallback_mode == FallbackMode::Always {
+        // Only reached by `kyto doctor`; a real run delegated above.
+        let reason = FallbackReason::new("fallback mode set to 'always'");
+        return fall_back(&cli, &facts, &reason, &in_pdb);
+    }
+
     // Pre-discovery automatic pytest fallback (explicit `-p`, `PYTEST_PLUGINS`, `required_plugins`,
     // third-party plugin INI/CLI flags, and eager/unknown `pytest11` entry points).
-    if fallback_mode == FallbackMode::Auto {
+    if check_fallback {
         if let Some(reason) =
             check_pre_discovery_fallback(&cli, &config, &addopts_custom, &pctx, &plugin_scan)
         {
-            return delegate_to_pytest(
-                &cli,
-                resolved_py.as_ref(),
-                plugin_scan.pytest_detected,
-                &reason,
-                &in_pdb,
-            );
+            return fall_back(&cli, &facts, &reason, &in_pdb);
         }
     }
 
@@ -724,15 +736,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     if !cli.pending_custom_tokens.is_empty() || !addopts_custom.is_empty() {
         let initial_scan = find_initial_conftests_for_addoption(&config, &initial_target_paths);
 
-        if fallback_mode == FallbackMode::Auto {
+        if check_fallback {
             if let Some(reason) = check_initial_conftests_fallback(&initial_scan, &pctx) {
-                return delegate_to_pytest(
-                    &cli,
-                    resolved_py.as_ref(),
-                    plugin_scan.pytest_detected,
-                    &reason,
-                    &in_pdb,
-                );
+                return fall_back(&cli, &facts, &reason, &in_pdb);
             }
         }
 
@@ -849,7 +855,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     let _ = cache.save_discovery();
 
     // Debug helper: --show-rewrite prints Rust-rewritten Python for discovered files.
-    if cli.show_rewrite {
+    if cli.show_rewrite && !cli.doctor {
         for m in &discovery.modules {
             println!("# === {} ===", m.rel_path);
             let src = fs::read_to_string(&m.abs_path)?;
@@ -860,7 +866,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     // Post-discovery automatic pytest fallback (AST `pytest_plugins`, unsupported conftest hooks,
     // unsupported built-in fixtures, and Tier-2 dormant plugins activated by discovered tests/config).
-    if fallback_mode == FallbackMode::Auto {
+    if check_fallback {
         if let Some(reason) = check_post_discovery_fallback(
             &cli,
             &config,
@@ -869,14 +875,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             &pctx,
             &plugin_scan,
         ) {
-            return delegate_to_pytest(
-                &cli,
-                resolved_py.as_ref(),
-                plugin_scan.pytest_detected,
-                &reason,
-                &in_pdb,
-            );
+            return fall_back(&cli, &facts, &reason, &in_pdb);
         }
+    }
+
+    if cli.doctor {
+        let verdict = doctor::Verdict::Native {
+            tests: discovery.static_selected_count,
+            files: discovery.modules.len(),
+        };
+        return Ok(doctor::report(&facts, verdict));
     }
 
     let fallback_auto = fallback_mode == FallbackMode::Auto;
@@ -1418,6 +1426,26 @@ fn run_collect_only(
     } else {
         Ok(exit_code::OK)
     }
+}
+
+
+/// Delegate to pytest, or under `kyto doctor` report why kyto would.
+fn fall_back(
+    cli: &Cli,
+    facts: &doctor::Facts,
+    reason: &FallbackReason,
+    in_pdb: &Arc<AtomicBool>,
+) -> Result<i32> {
+    if cli.doctor {
+        return Ok(doctor::report(facts, doctor::Verdict::Fallback(reason)));
+    }
+    delegate_to_pytest(
+        cli,
+        facts.python,
+        facts.plugin_scan.pytest_detected,
+        reason,
+        in_pdb,
+    )
 }
 
 #[cfg(test)]

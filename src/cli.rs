@@ -112,7 +112,8 @@ impl FallbackMode {
 #[command(
     name = "kyto",
     version,
-    about = "A fast, pytest-compatible Python test runner powered by Rust"
+    about = "A fast, pytest-compatible Python test runner powered by Rust",
+    after_help = "Commands:\n  kyto doctor [ARGS]  Check whether the project runs natively or falls back to pytest, and why.\n                      Takes the same arguments as a test run. Exit code 0 = native, 1 = fallback."
 )]
 pub struct Cli {
     /// Files, directories, or pytest node IDs (e.g., tests/test_a.py::TestCls::test_fn)
@@ -348,6 +349,10 @@ pub struct Cli {
     /// Full raw CLI arguments (excluding argv[0]), exposed via `config.invocation_params.args`
     #[arg(skip)]
     pub raw_args: Vec<String>,
+
+    /// Set by `kyto doctor`: run every fallback check, print a report, and run no tests.
+    #[arg(skip)]
+    pub doctor: bool,
 }
 
 /// Information about a known flag derived directly from `Cli::command()`.
@@ -414,6 +419,16 @@ impl Cli {
     }
 
     pub fn parse_from_with_extra_args(raw_argv: &[String]) -> Result<Self, clap::Error> {
+        // `kyto doctor [ARGS]`: same arguments as a test run. A test dir named `doctor`
+        // must be passed as `./doctor`.
+        if raw_argv.get(1).map(String::as_str) == Some("doctor") {
+            let mut argv = raw_argv.to_vec();
+            argv.remove(1);
+            let mut cli = Self::parse_from_with_extra_args(&argv)?;
+            cli.doctor = true;
+            return Ok(cli);
+        }
+
         let raw_tail: Vec<String> = raw_argv.iter().skip(1).cloned().collect();
 
         // Help and version always go directly to clap.
@@ -677,6 +692,25 @@ mod tests {
             cli.pending_custom_tokens,
             vec!["--runslow", "--env", "staging", "tests/"]
         );
+    }
+
+    #[test]
+    fn doctor_subcommand_sets_flag_and_keeps_args() {
+        let argv: Vec<String> = ["kyto", "doctor", "-p", "no:django", "--runslow", "tests/"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+        assert!(cli.doctor);
+        assert_eq!(cli.plugins, vec!["no:django"]);
+        assert_eq!(cli.extra_args, vec!["--runslow"]);
+        assert!(!cli.raw_args.contains(&"doctor".to_string()));
+
+        // `doctor` only counts as a command in first position; `./doctor` is a path.
+        let argv: Vec<String> = ["kyto", "./doctor"].iter().map(|s| s.to_string()).collect();
+        let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+        assert!(!cli.doctor);
+        assert_eq!(cli.targets, vec!["./doctor"]);
     }
 
     #[test]
