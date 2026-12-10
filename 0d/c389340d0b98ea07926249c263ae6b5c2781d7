@@ -1,0 +1,50 @@
+README.md
+  h_6181359c4b34ed 126,166,276
+src/cli/args.rs
+  h_6181359c4b34ed 152-159,637-642,653-654
+src/config/ini_format.rs
+  h_6181359c4b34ed 303-305
+src/config/options.rs
+  h_6181359c4b34ed 64,131
+src/config/toml_format.rs
+  h_6181359c4b34ed 276-278
+src/fallback/delegate.rs
+  h_6181359c4b34ed 45
+src/protocol.rs
+  h_6181359c4b34ed 46-51,397-403,653-662
+src/python/kyto_worker/django_fast_db.py
+  h_6181359c4b34ed 1-838
+src/python/kyto_worker/django_plugin.py
+  h_6181359c4b34ed 397-405,408-410,414,423,427-444,550-552,645-658,713,720,765-815
+src/python/kyto_worker/main.py
+  h_6181359c4b34ed 52-59
+src/python/kyto_worker/runner.py
+  h_6181359c4b34ed 59-63,65,321-327
+src/run/addopts.rs
+  h_6181359c4b34ed 110,302-313,1116,1123,1126,1129,1132,1137,1142,1145-1154
+src/run/mod.rs
+  h_6181359c4b34ed 330,333,855-868
+src/worker/django_db.rs
+  h_6181359c4b34ed 1-477
+src/worker/mod.rs
+  h_6181359c4b34ed 6,21
+src/worker/pool.rs
+  h_6181359c4b34ed 22,396,438,446,599-621,672,718,878,923,927,1062-1080,1132,1178,1905,1924,1928,2136-2158,2228,2280
+src/worker/script.rs
+  h_6181359c4b34ed 35
+src/worker/session.rs
+  h_6181359c4b34ed 14,68,151-166
+tests/integration/django.rs
+  h_6181359c4b34ed 586-1153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0dc389340d0b98ea07926249c263ae6b5c2781d7",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
