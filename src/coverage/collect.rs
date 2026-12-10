@@ -111,7 +111,13 @@ pub(super) fn collect_target_py_files(
             norecurse_builder.add(g);
         }
     }
-    for extra in ["site-packages", "dist-packages", "htmlcov"] {
+    // Always skipped, even when the user overrides `norecursedirs` (which replaces the defaults).
+    for extra in [
+        "site-packages",
+        "dist-packages",
+        "htmlcov",
+        crate::cache::CACHE_DIR_NAME,
+    ] {
         let _ = Glob::new(extra).map(|g| norecurse_builder.add(g));
     }
     let norecurse = norecurse_builder.build()?;
