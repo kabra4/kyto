@@ -1,0 +1,30 @@
+src/python/kyto_worker/log_capture.py
+  h_6181359c4b34ed 42-53,58,128-130
+src/python/kyto_worker/runner.py
+  h_6181359c4b34ed 225,227-231
+src/python/kyto_worker/runner_collect.py
+  h_6181359c4b34ed 401
+src/python/kyto_worker/runner_execute.py
+  h_6181359c4b34ed 377-379,385-390,457-459,510-512,556-558,700-712,911-916,919,922
+src/python/kyto_worker/runner_fixtures.py
+  h_6181359c4b34ed 65-72,77-84,95,140-165,169-177,181-205
+src/worker/pool.rs
+  h_6181359c4b34ed 23,1125-1126,1136-1139,1150-1160,1224,1228-1317,1327-1336,1338-1397,1399-1426,1478,1495-1526,1658,1701-1717,1722
+src/worker/process.rs
+  h_6181359c4b34ed 35,152,431-440,442-443,445-449
+src/worker/schedule.rs
+  h_6181359c4b34ed 344,346-391,393-394,396,409,413,560-599
+tests/integration/xdist_scheduling.rs
+  h_6181359c4b34ed 1302-1459
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c68cbf78d675a86e030fe3e21bff434a21ee84d",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
