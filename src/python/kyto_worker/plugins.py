@@ -20,6 +20,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-subtests", "subtests", "subtests-plugin",
     "pytest-asyncio", "asyncio",
     "anyio",
+    "pytest-django", "django",
     "pytest-sugar", "sugar",
     "pytest-rich", "rich",
     "pytest-github-actions-annotate-failures",

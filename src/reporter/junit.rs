@@ -14,8 +14,7 @@ pub fn write_junit_xml(path: &Path, results: &[TestResultRecord], elapsed: Durat
         }
     }
 
-    let parent_results: Vec<&TestResultRecord> =
-        results.iter().filter(|r| !r.is_subtest).collect();
+    let parent_results: Vec<&TestResultRecord> = results.iter().filter(|r| !r.is_subtest).collect();
     let total = parent_results.len();
     let failures = parent_results
         .iter()
@@ -48,9 +47,8 @@ pub fn write_junit_xml(path: &Path, results: &[TestResultRecord], elapsed: Durat
             time_s
         ));
 
-        let has_children = rec.outcome != TestOutcome::Passed
-            || !rec.stdout.is_empty()
-            || !rec.stderr.is_empty();
+        let has_children =
+            rec.outcome != TestOutcome::Passed || !rec.stdout.is_empty() || !rec.stderr.is_empty();
 
         if !has_children {
             xml.push_str(" />\n");

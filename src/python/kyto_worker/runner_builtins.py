@@ -271,6 +271,10 @@ class _RunnerBuiltinFixturesMixin:
                 "doctest_namespace", fx_doctest_namespace, scope="session", is_builtin=True
             )
 
+        django_plugin = getattr(self, "_django_plugin", None)
+        if django_plugin is not None:
+            builtins.update(django_plugin.make_fixtures())
+
         return builtins
 
     def _register_builtin_filter_plugin(self) -> None:

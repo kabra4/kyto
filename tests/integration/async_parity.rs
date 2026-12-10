@@ -89,7 +89,10 @@ async def test_async_gen_xfails():
             && so.contains("requested an async fixture 'plain_async_fx'"),
         "STDOUT:\n{so}"
     );
-    assert!(so.contains("test_sync_marked_warns PASSED"), "STDOUT:\n{so}");
+    assert!(
+        so.contains("test_sync_marked_warns PASSED"),
+        "STDOUT:\n{so}"
+    );
     assert!(so.contains("test_async_gen_xfails XFAIL"), "STDOUT:\n{so}");
     assert!(
         so.contains("1 failed, 1 error, 2 passed, 1 xfailed"),
@@ -151,7 +154,11 @@ def test_sync_not_selected_by_asyncio_mark():
     );
 
     let (out_m, so_m, se_m) = run_kyto(da, &["-m", "asyncio", "-v"]);
-    assert_eq!(out_m.status.code(), Some(0), "STDOUT:\n{so_m}\nSTDERR:\n{se_m}");
+    assert_eq!(
+        out_m.status.code(),
+        Some(0),
+        "STDOUT:\n{so_m}\nSTDERR:\n{se_m}"
+    );
     assert!(
         so_m.contains("2 passed, 1 deselected"),
         "expected -m asyncio to select both auto async tests:\n{so_m}"
@@ -406,7 +413,10 @@ async def test_policy():
     // Invalid CLI/config values return exit code 4 (USAGE_ERROR)
     let (out_bad_cli, _, se_bad_cli) = run_kyto(d, &["--asyncio-mode=bogus"]);
     assert_eq!(out_bad_cli.status.code(), Some(4), "STDERR:\n{se_bad_cli}");
-    assert!(se_bad_cli.contains("not a valid asyncio_mode"), "STDERR:\n{se_bad_cli}");
+    assert!(
+        se_bad_cli.contains("not a valid asyncio_mode"),
+        "STDERR:\n{se_bad_cli}"
+    );
 
     let (out_bad_anyio, _, se_bad_anyio) = run_kyto(d, &["--anyio-mode=bogus"]);
     assert_eq!(
@@ -536,9 +546,18 @@ async def test_unmarked_fails_when_anyio_active():
 
     let (out, so, se) = run_kyto(d, &["--strict-markers", "-v"]);
     assert_eq!(out.status.code(), Some(1), "STDOUT:\n{so}\nSTDERR:\n{se}");
-    assert!(so.contains("test_anyio_param[asyncio-1] PASSED"), "STDOUT:\n{so}");
-    assert!(so.contains("test_anyio_param[asyncio-2] PASSED"), "STDOUT:\n{so}");
-    assert!(so.contains("test_sync_with_anyio_mark PASSED"), "STDOUT:\n{so}");
+    assert!(
+        so.contains("test_anyio_param[asyncio-1] PASSED"),
+        "STDOUT:\n{so}"
+    );
+    assert!(
+        so.contains("test_anyio_param[asyncio-2] PASSED"),
+        "STDOUT:\n{so}"
+    );
+    assert!(
+        so.contains("test_sync_with_anyio_mark PASSED"),
+        "STDOUT:\n{so}"
+    );
     assert!(
         so.contains("test_unmarked_fails_when_anyio_active FAILED")
             && so.contains("async def functions are not natively supported."),
@@ -548,7 +567,11 @@ async def test_unmarked_fails_when_anyio_active():
 
     // `--collect-only -q` expands `[asyncio]` nodeids accurately!
     let (out_co, so_co, se_co) = run_kyto(d, &["--collect-only", "-q"]);
-    assert_eq!(out_co.status.code(), Some(0), "STDOUT:\n{so_co}\nSTDERR:\n{se_co}");
+    assert_eq!(
+        out_co.status.code(),
+        Some(0),
+        "STDOUT:\n{so_co}\nSTDERR:\n{se_co}"
+    );
     assert!(
         so_co.contains("test_anyio_default.py::test_anyio_param[asyncio-1]")
             && so_co.contains("test_anyio_default.py::test_anyio_param[asyncio-2]")
@@ -602,7 +625,11 @@ async def test_m2(sess_anyio_loop):
 "#,
     );
     let (out_a, so_a, se_a) = run_kyto(da, &["-v"]);
-    assert_eq!(out_a.status.code(), Some(0), "STDOUT:\n{so_a}\nSTDERR:\n{se_a}");
+    assert_eq!(
+        out_a.status.code(),
+        Some(0),
+        "STDOUT:\n{so_a}\nSTDERR:\n{se_a}"
+    );
     assert!(so_a.contains("2 passed"), "STDOUT:\n{so_a}");
 
     // 3. Coexistence + `-p no:asyncio` / `-p no:anyio` + dynamic `item.add_marker(pytest.mark.anyio)`
@@ -707,7 +734,11 @@ fn async_plugins_are_native_in_doctor_fallback_and_parallel_runs() {
     ] {
         let di = site.join(dist);
         fs::create_dir_all(&di).unwrap();
-        fs::write(di.join("entry_points.txt"), format!("[pytest11]\n{ep} = {val}\n")).unwrap();
+        fs::write(
+            di.join("entry_points.txt"),
+            format!("[pytest11]\n{ep} = {val}\n"),
+        )
+        .unwrap();
     }
 
     write(
@@ -752,7 +783,12 @@ async def test_b(anyio_backend_name):
 
     // `kyto doctor` reports native with both plugins built into kyto!
     let doc = Command::new(kyto_bin())
-        .args(["doctor", "--no-cache", "--asyncio-mode=auto", "--anyio-mode=strict"])
+        .args([
+            "doctor",
+            "--no-cache",
+            "--asyncio-mode=auto",
+            "--anyio-mode=strict",
+        ])
         .arg(&proj)
         .env("PYTHONPATH", &site)
         .env_remove("PYTEST_DISABLE_PLUGIN_AUTOLOAD")

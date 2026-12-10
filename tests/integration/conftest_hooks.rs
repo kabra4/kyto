@@ -71,9 +71,7 @@ def pytest_unconfigure(config):
         "kyto failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     );
 
-    let log = fs::read_to_string(&log_file)
-        .unwrap()
-        .replace("\r\n", "\n");
+    let log = fs::read_to_string(&log_file).unwrap().replace("\r\n", "\n");
     let expected = [
         "addoption",
         "configure:True",
@@ -199,7 +197,11 @@ addopts = "--from-addopts"
 
     // Also verify unknown flag when NO conftest exists returns exit code 4 without spawning Python
     let tmp_nocf = temp_dir();
-    fs::write(tmp_nocf.path().join("test_plain.py"), "def test_a(): assert True\n").unwrap();
+    fs::write(
+        tmp_nocf.path().join("test_plain.py"),
+        "def test_a(): assert True\n",
+    )
+    .unwrap();
     let out_bad2 = Command::new(kyto_bin())
         .args(["--bogus-flag", "--no-cache"])
         .arg(tmp_nocf.path())
@@ -291,10 +293,16 @@ def test_beta_slow():
         .unwrap();
     let stdout = String::from_utf8_lossy(&out_run.stdout);
     assert!(out_run.status.success(), "stdout:\n{stdout}");
-    assert!(stdout.contains("1 passed, 1 skipped, 1 deselected"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("1 passed, 1 skipped, 1 deselected"),
+        "stdout:\n{stdout}"
+    );
     let pos_b = stdout.find("test_beta_slow SKIPPED").expect("beta skipped");
     let pos_a = stdout.find("test_alpha PASSED").expect("alpha passed");
-    assert!(pos_b < pos_a, "expected reversed execution order!\n{stdout}");
+    assert!(
+        pos_b < pos_a,
+        "expected reversed execution order!\n{stdout}"
+    );
 
     // 3. Run with `-m special`: dynamically added marker selects ONLY test_alpha!
     let out_m = Command::new(kyto_bin())
@@ -305,7 +313,10 @@ def test_beta_slow():
     let stdout_m = String::from_utf8_lossy(&out_m.stdout);
     assert!(out_m.status.success(), "stdout:\n{stdout_m}");
     assert!(stdout_m.contains("1 passed"), "stdout:\n{stdout_m}");
-    assert!(stdout_m.contains("test_alpha PASSED"), "stdout:\n{stdout_m}");
+    assert!(
+        stdout_m.contains("test_alpha PASSED"),
+        "stdout:\n{stdout_m}"
+    );
     assert!(!stdout_m.contains("test_beta_slow"), "stdout:\n{stdout_m}");
 }
 

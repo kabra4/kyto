@@ -64,8 +64,8 @@ impl IpcListener {
             #[cfg(unix)]
             IpcTransportKind::Unix => {
                 let seq = IPC_COUNTER.fetch_add(1, Ordering::Relaxed);
-                let sock_path = std::env::temp_dir()
-                    .join(format!("kyto_{}_{}.sock", std::process::id(), seq));
+                let sock_path =
+                    std::env::temp_dir().join(format!("kyto_{}_{}.sock", std::process::id(), seq));
                 let _ = fs::remove_file(&sock_path);
                 let listener = UnixListener::bind(&sock_path).with_context(|| {
                     format!("failed to bind Unix socket {}", sock_path.display())

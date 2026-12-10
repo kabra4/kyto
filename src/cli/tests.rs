@@ -66,7 +66,10 @@ fn doctor_subcommand_sets_flag_and_keeps_args() {
     assert_eq!(cli.targets, vec!["./doctor"]);
 
     // `kyto doctor doctor` checks the `doctor` dir.
-    let argv: Vec<String> = ["kyto", "doctor", "doctor"].iter().map(|s| s.to_string()).collect();
+    let argv: Vec<String> = ["kyto", "doctor", "doctor"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
     assert!(cli.doctor);
     assert_eq!(cli.targets, vec!["doctor"]);
@@ -227,9 +230,17 @@ fn parses_and_validates_xdist_scheduling_flags() {
     assert_eq!(p_dis.dist_mode, DistMode::No);
 
     // Invalid values return descriptive errors
-    assert!(parse(&["-n", "4", "--dist=bogus"]).resolve_xdist_plan(false).is_err());
+    assert!(
+        parse(&["-n", "4", "--dist=bogus"])
+            .resolve_xdist_plan(false)
+            .is_err()
+    );
     assert!(parse(&["-n", "bogus"]).resolve_xdist_plan(false).is_err());
-    assert!(parse(&["-n", "4", "--maxprocesses=0"]).resolve_xdist_plan(false).is_err());
+    assert!(
+        parse(&["-n", "4", "--maxprocesses=0"])
+            .resolve_xdist_plan(false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -258,12 +269,19 @@ fn parses_and_validates_doctest_flags() {
     assert_eq!(cli.resolve_doctest_report().unwrap(), DoctestReport::Ndiff);
     assert!(cli.extra_args.is_empty());
 
-    assert_eq!(parse(&[]).resolve_doctest_report().unwrap(), DoctestReport::Udiff);
+    assert_eq!(
+        parse(&[]).resolve_doctest_report().unwrap(),
+        DoctestReport::Udiff
+    );
     assert_eq!(
         parse(&["--doctest-report=only_first_failure"])
             .resolve_doctest_report()
             .unwrap(),
         DoctestReport::OnlyFirstFailure
     );
-    assert!(parse(&["--doctest-report=bogus"]).resolve_doctest_report().is_err());
+    assert!(
+        parse(&["--doctest-report=bogus"])
+            .resolve_doctest_report()
+            .is_err()
+    );
 }

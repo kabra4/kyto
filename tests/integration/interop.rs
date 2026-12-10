@@ -199,5 +199,8 @@ def test_custom_assertrepr_failure():
     );
     assert!(stdout.contains("Differing items:"), "stdout:\n{stdout}");
     assert!(stdout.contains("'k': 1 != 2"), "stdout:\n{stdout}");
-    assert!(stdout.contains("assert Thing mismatch: 1 != 2"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("assert Thing mismatch: 1 != 2"),
+        "stdout:\n{stdout}"
+    );
 }

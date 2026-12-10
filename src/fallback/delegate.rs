@@ -236,7 +236,6 @@ pub fn delegate_to_pytest(
     Ok(exit_code::INTERRUPTED_OR_ERROR)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

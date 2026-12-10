@@ -58,6 +58,10 @@ class _KytoConfigObj:
             return default
         raise ValueError(f"no option named {name!r}")
 
+    def getvalue(self, name: str, path: Any = None) -> Any:
+        """Deprecated pytest alias of `getoption`."""
+        return self.getoption(name)
+
     def addinivalue_line(self, name: str, line: str) -> None:
         cur = self._ini_values.get(name)
         if cur is None:

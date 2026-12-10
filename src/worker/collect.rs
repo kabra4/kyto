@@ -11,7 +11,7 @@ use crate::cache::CacheStore;
 use crate::config::KytoConfig;
 use crate::discover::SelectedModule;
 use crate::ipc::IpcTransportKind;
-use crate::protocol::{ConftestPayload, HostCommand, WorkerEvent};
+use crate::protocol::{ConftestPayload, DjangoOptions, HostCommand, WorkerEvent};
 
 use super::config::WorkerRuntimeConfig;
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
@@ -27,6 +27,7 @@ pub fn parse_custom_options(
     config: &KytoConfig,
     conftest_paths: &[PathBuf],
     tokens: &[String],
+    django: &DjangoOptions,
     interrupted: &AtomicBool,
 ) -> Result<ParsedCustomOptions> {
     let worker_script = ensure_worker_script()?;
@@ -63,6 +64,7 @@ pub fn parse_custom_options(
             .import_mode
             .clone()
             .unwrap_or_else(|| "prepend".to_string()),
+        django: django.clone(),
     })?;
 
     let result = match worker.read_event(Some(Duration::from_secs(20)), interrupted)? {
@@ -103,7 +105,14 @@ pub fn collect_dynamic_modules(
     let worker_script = ensure_worker_script()?;
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
     let jobs = prepare_module_payloads(modules, false, cache);
-    let mut worker = WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
+    let mut worker = WorkerProcess::spawn(
+        cfg,
+        &worker_script,
+        &initial_conftests,
+        "collect",
+        false,
+        interrupted,
+    )?;
     let mut out = HashMap::new();
 
     for job in jobs {
@@ -184,8 +193,14 @@ pub fn collect_session_modules(
     let worker_script = ensure_worker_script()?;
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
     let payloads = prepare_module_payloads(modules, false, cache);
-    let mut worker =
-        WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
+    let mut worker = WorkerProcess::spawn(
+        cfg,
+        &worker_script,
+        &initial_conftests,
+        "collect",
+        false,
+        interrupted,
+    )?;
 
     worker.send_cmd(&HostCommand::CollectSession { modules: payloads })?;
 
@@ -246,8 +261,14 @@ pub fn list_fixtures(
     let worker_script = ensure_worker_script()?;
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, false, cache);
     let payloads = prepare_module_payloads(modules, false, cache);
-    let mut worker =
-        WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
+    let mut worker = WorkerProcess::spawn(
+        cfg,
+        &worker_script,
+        &initial_conftests,
+        "collect",
+        false,
+        interrupted,
+    )?;
     worker.send_cmd(&HostCommand::ShowFixtures { modules: payloads })?;
     let res = loop {
         match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {

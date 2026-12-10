@@ -116,7 +116,10 @@ def unused_branch(flag: bool) -> int:
 
     let json_val: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
-    assert_eq!(json_val["files"]["mypkg/calc.py"]["missing_lines"], serde_json::json!([28]));
+    assert_eq!(
+        json_val["files"]["mypkg/calc.py"]["missing_lines"],
+        serde_json::json!([28])
+    );
     assert!(json_val["totals"]["percent_covered"].as_f64().unwrap() > 90.0);
 
     let lcov = fs::read_to_string(&lcov_path).unwrap();

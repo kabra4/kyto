@@ -227,11 +227,12 @@ pub fn parse_file_discovery(
                         || dec_info.has_dynamic_xdist_group
                         || dec_info.has_dynamic_marks;
 
-                    let static_param_ids = if dec_info.has_parametrize && !dec_info.has_dynamic_parametrize {
-                        Some(combine_param_id_layers(&dec_info.param_id_layers))
-                    } else {
-                        None
-                    };
+                    let static_param_ids =
+                        if dec_info.has_parametrize && !dec_info.has_dynamic_parametrize {
+                            Some(combine_param_id_layers(&dec_info.param_id_layers))
+                        } else {
+                            None
+                        };
 
                     tests.push(DiscoveredTest {
                         file_rel: file_rel.to_string(),
@@ -365,10 +366,18 @@ pub fn parse_file_discovery(
     }
 }
 
-pub(super) fn extract_func_param_names(params: &ruff_python_ast::Parameters, is_method: bool) -> Vec<String> {
+pub(super) fn extract_func_param_names(
+    params: &ruff_python_ast::Parameters,
+    is_method: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     let mut first = true;
-    for p in params.posonlyargs.iter().chain(params.args.iter()).chain(params.kwonlyargs.iter()) {
+    for p in params
+        .posonlyargs
+        .iter()
+        .chain(params.args.iter())
+        .chain(params.kwonlyargs.iter())
+    {
         let name = p.parameter.name.as_str();
         if is_method && first && (name == "self" || name == "cls") {
             first = false;
@@ -494,7 +503,10 @@ class MyUnit(unittest.TestCase):
         assert_eq!(disc.fixtures[0].scope, "module");
 
         assert_eq!(disc.tests.len(), 4);
-        assert_eq!(disc.tests[0].base_nodeid, "tests/test_sample.py::test_basic");
+        assert_eq!(
+            disc.tests[0].base_nodeid,
+            "tests/test_sample.py::test_basic"
+        );
         assert!(disc.tests[0].markers.contains(&"unit".to_string()));
         assert!(disc.tests[0].markers.contains(&"slow".to_string()));
 
@@ -559,13 +571,38 @@ def pytest_custom_hook(arg):
         assert_eq!(cf_disc.pytest_plugins, vec!["my_pkg.plugin", "pytester"]);
         assert!(!cf_disc.has_dynamic_pytest_plugins);
         assert!(cf_disc.has_configure_hook);
-        assert!(cf_disc.unsupported_hooks.contains(&"pytest_report_teststatus".to_string()));
-        assert!(cf_disc.unsupported_hooks.contains(&"pytest_pycollect_makeitem".to_string()));
-        assert!(!cf_disc.unsupported_hooks.contains(&"pytest_terminal_summary".to_string()));
-        assert!(!cf_disc.unsupported_hooks.contains(&"pytest_ignore_collect".to_string()));
+        assert!(
+            cf_disc
+                .unsupported_hooks
+                .contains(&"pytest_report_teststatus".to_string())
+        );
+        assert!(
+            cf_disc
+                .unsupported_hooks
+                .contains(&"pytest_pycollect_makeitem".to_string())
+        );
+        assert!(
+            !cf_disc
+                .unsupported_hooks
+                .contains(&"pytest_terminal_summary".to_string())
+        );
+        assert!(
+            !cf_disc
+                .unsupported_hooks
+                .contains(&"pytest_ignore_collect".to_string())
+        );
         assert!(cf_disc.has_ignore_collect_hook);
-        assert!(cf_disc.unsupported_hooks.iter().any(|h| h.contains("pytest_custom_hook")));
-        assert!(!cf_disc.unsupported_hooks.contains(&"pytest_not_a_hook".to_string()));
+        assert!(
+            cf_disc
+                .unsupported_hooks
+                .iter()
+                .any(|h| h.contains("pytest_custom_hook"))
+        );
+        assert!(
+            !cf_disc
+                .unsupported_hooks
+                .contains(&"pytest_not_a_hook".to_string())
+        );
         assert_eq!(cf_disc.fixtures.len(), 1);
         assert_eq!(cf_disc.fixtures[0].argnames, vec!["anyio_backend"]);
 
@@ -631,17 +668,32 @@ class TestGrouped:
 "#;
         let disc = parse_file_discovery("tests/test_grp.py", "h4", src, &cg, &fg);
         assert_eq!(disc.tests.len(), 6);
-        assert_eq!(disc.tests[0].static_xdist_group().as_deref(), Some("alpha_mod_g"));
+        assert_eq!(
+            disc.tests[0].static_xdist_group().as_deref(),
+            Some("alpha_mod_g")
+        );
         assert!(!disc.tests[0].has_dynamic_xdist_group);
-        assert_eq!(disc.tests[1].static_xdist_group().as_deref(), Some("beta_mod_g"));
-        assert_eq!(disc.tests[2].static_xdist_group().as_deref(), Some("default_mod_g"));
-        assert_eq!(disc.tests[3].static_xdist_group().as_deref(), Some("default_mod_g"));
+        assert_eq!(
+            disc.tests[1].static_xdist_group().as_deref(),
+            Some("beta_mod_g")
+        );
+        assert_eq!(
+            disc.tests[2].static_xdist_group().as_deref(),
+            Some("default_mod_g")
+        );
+        assert_eq!(
+            disc.tests[3].static_xdist_group().as_deref(),
+            Some("default_mod_g")
+        );
         assert!(disc.tests[4].has_dynamic_xdist_group);
         assert_eq!(
             disc.tests[5].static_xdist_group().as_deref(),
             Some("a_first_cls_g_mod_g")
         );
-        assert_eq!(disc.tests[5].loadscope_key(), "tests/test_grp.py::TestGrouped");
+        assert_eq!(
+            disc.tests[5].loadscope_key(),
+            "tests/test_grp.py::TestGrouped"
+        );
         assert_eq!(disc.tests[0].loadscope_key(), "tests/test_grp.py");
     }
 }

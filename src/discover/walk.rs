@@ -121,8 +121,16 @@ impl DoctestWalkRules {
             enabled: true,
             modules,
             rootdir: canonicalize_lossy(rootdir),
-            basename_globs: if has_base { Some(base_b.build()?) } else { None },
-            path_globs: if has_path { Some(path_b.build()?) } else { None },
+            basename_globs: if has_base {
+                Some(base_b.build()?)
+            } else {
+                None
+            },
+            path_globs: if has_path {
+                Some(path_b.build()?)
+            } else {
+                None
+            },
         })
     }
 
@@ -171,7 +179,9 @@ pub(super) fn is_excluded_doctest_py(path: &Path) -> bool {
     }
     if name == "setup.py" {
         if let Ok(bytes) = fs::read(path) {
-            return bytes.windows(b"setuptools".len()).any(|w| w == b"setuptools")
+            return bytes
+                .windows(b"setuptools".len())
+                .any(|w| w == b"setuptools")
                 || bytes.windows(b"distutils".len()).any(|w| w == b"distutils");
         }
     }

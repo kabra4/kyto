@@ -112,7 +112,10 @@ def test_never_reached():
         stdout,
         stderr
     );
-    assert!(stdout.contains("test_fast_first PASSED"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("test_fast_first PASSED"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("KeyboardInterrupt"), "stdout:\n{stdout}");
     assert!(stdout.contains("(interrupted)"), "stdout:\n{stdout}");
     assert!(stdout.contains("1 passed"), "stdout:\n{stdout}");

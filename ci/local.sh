@@ -23,10 +23,12 @@ linux() {
 }
 
 macos() {
-  local venv=$ROOT/target/local-ci/venv
+  local venv=$ROOT/target/local-ci/venv dj=$ROOT/target/local-ci/pytest-django
   [ -x "$venv/bin/pytest" ] || { uv venv -q -p 3.13 "$venv" && uv pip install -q -p "$venv" pytest; }
+  "$venv/bin/python" -c "import django" 2>/dev/null || uv pip install -q -p "$venv" django
+  [ -d "$dj/pytest_django" ] || uv pip install -q --no-deps --target "$dj" pytest-django
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=$ROOT/target/local-ci/macos-target \
-    PATH="$venv/bin:$PATH" bash -c "$steps"
+    KYTO_TEST_PYTEST_DJANGO_DIR="$dj" PATH="$venv/bin:$PATH" bash -c "$steps"
 }
 
 run() { # name -> log file, prints PASS/FAIL

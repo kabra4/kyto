@@ -640,6 +640,8 @@ class _RunnerExecuteMixin:
         if not node.is_doctest:
             self._ensure_xunit_module_setup(node)
             if node.cls is not None:
+                if node.is_unittest and self._django_plugin is not None:
+                    self._django_plugin.setup_unittest_class(node)
                 self._ensure_xunit_class_setup(node)
 
         # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)

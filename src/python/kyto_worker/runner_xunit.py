@@ -6,6 +6,7 @@ import inspect
 import unittest
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 
+from kyto_worker.django_plugin import _is_django_test_class
 from kyto_worker.fixtures import _ActiveFixtureEntry
 
 if TYPE_CHECKING:
@@ -181,7 +182,12 @@ class _RunnerXunitMixin:
         # Plain unittest.TestCase with an `async def test_*` (non-IsolatedAsyncioTestCase):
         # keep native coroutine execution for backward compatibility.
         raw_method = getattr(inst, method_name)
-        if not is_isolated_async and inspect.iscoroutinefunction(raw_method):
+        # Django test classes run async methods themselves (in `_setup_and_call`).
+        if (
+            not is_isolated_async
+            and inspect.iscoroutinefunction(raw_method)
+            and not _is_django_test_class(cls)
+        ):
             inst.setUp()
             try:
                 self._get_event_loop().run_until_complete(raw_method(**call_kwargs))
@@ -206,7 +212,9 @@ class _RunnerXunitMixin:
                 setattr(inst, method_name, _bound_sync_wrapper)
 
         ut_res = _KytoUnittestResult()
-        inst.run(ut_res)
+        # `TestCase.__call__` (not `run`): Django's `SimpleTestCase.__call__` wraps the test in
+        # `_pre_setup` / `_post_teardown` (per-test transactions, fixtures, settings).
+        inst(ut_res)
         if ut_res.skip_reason is not None:
             raise unittest.SkipTest(ut_res.skip_reason)
         if ut_res.first_error is not None:

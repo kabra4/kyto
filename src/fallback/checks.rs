@@ -55,11 +55,12 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
             Some((&["xdist", "pytest-xdist"], "pytest-xdist scheduling"))
         }
         // Unsupported xdist / forked flags
-        "--tx" | "--rsyncdir" | "--looponfail" => {
-            Some((&["xdist", "pytest-xdist"], "unsupported pytest-xdist option"))
-        }
+        "--tx" | "--rsyncdir" | "--looponfail" => Some((
+            &["xdist", "pytest-xdist"],
+            "unsupported pytest-xdist option",
+        )),
         "--forked" | "--boxed" => Some((&["forked", "pytest-forked"], "pytest-forked")),
-        // Well-known third-party plugin flags
+        // Native pytest-django flags (parsed by clap/addopts; only arrive here from PYTEST_ADDOPTS)
         "--ds"
         | "--dc"
         | "--reuse-db"
@@ -69,13 +70,16 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         | "--migrations"
         | "--liveserver"
         | "--fail-on-template-vars" => Some((&["django", "pytest-django"], "pytest-django")),
-        "--asyncio-mode" | "--asyncio-debug" => Some((&["asyncio", "pytest-asyncio"], "pytest-asyncio")),
+        "--asyncio-mode" | "--asyncio-debug" => {
+            Some((&["asyncio", "pytest-asyncio"], "pytest-asyncio"))
+        }
         "--anyio-mode" | "--anyio-backends" => Some((&["anyio"], "anyio")),
         "--snapshot-update" => Some((&["syrupy", "snapshot"], "syrupy / snapshot plugin")),
         "--inline-snapshot" => Some((&["inline-snapshot"], "inline-snapshot")),
-        "--vcr-record" | "--record-mode" | "--block-network" | "--disable-recording" => {
-            Some((&["vcr", "recording", "pytest-recording"], "pytest-recording / pytest-vcr"))
-        }
+        "--vcr-record" | "--record-mode" | "--block-network" | "--disable-recording" => Some((
+            &["vcr", "recording", "pytest-recording"],
+            "pytest-recording / pytest-vcr",
+        )),
         "--html" | "--self-contained-html" => Some((&["html", "pytest-html"], "pytest-html")),
         "--json-report" | "--json-report-file" => {
             Some((&["json-report", "pytest-json-report"], "pytest-json-report"))
@@ -117,15 +121,23 @@ fn check_unsupported_config_options(
     pctx: &PluginContext,
 ) -> Option<FallbackReason> {
     const PLUGIN_INI_KEYS: &[(&str, &[&str], &str)] = &[
-        ("DJANGO_SETTINGS_MODULE", &["django", "pytest-django"], "pytest-django"),
-        ("django_find_project", &["django", "pytest-django"], "pytest-django"),
-        ("django_debug_mode", &["django", "pytest-django"], "pytest-django"),
-        ("django_db_setup", &["django", "pytest-django"], "pytest-django"),
-        ("bdd_features_base_dir", &["bdd", "pytest-bdd"], "pytest-bdd"),
+        (
+            "bdd_features_base_dir",
+            &["bdd", "pytest-bdd"],
+            "pytest-bdd",
+        ),
         ("qt_api", &["qt", "pytest-qt"], "pytest-qt"),
         ("qt_no_exception_capture", &["qt", "pytest-qt"], "pytest-qt"),
-        ("live_server_scope", &["django", "flask", "pytest-django", "pytest-flask"], "pytest-django / pytest-flask"),
-        ("vcr_record_mode", &["vcr", "recording", "pytest-vcr", "pytest-recording"], "pytest-vcr / pytest-recording"),
+        (
+            "live_server_scope",
+            &["flask", "pytest-flask"],
+            "pytest-flask",
+        ),
+        (
+            "vcr_record_mode",
+            &["vcr", "recording", "pytest-vcr", "pytest-recording"],
+            "pytest-vcr / pytest-recording",
+        ),
     ];
 
     for (key, plugin_ids, label) in PLUGIN_INI_KEYS {
@@ -543,24 +555,34 @@ mod tests {
             "native asyncio/anyio config keys should not trigger fallback"
         );
 
-        // Unsupported third-party plugin options in pytest 9 native config still trigger fallback.
+        // Native pytest-django config keys no longer trigger fallback.
         let mut cfg_django = KytoConfig::default();
-        cfg_django
-            .ini_values
-            .insert("minversion".into(), serde_json::json!("9.0"));
-        cfg_django
-            .ini_values
-            .insert("strict_xfail".into(), serde_json::json!(true));
         cfg_django.ini_values.insert(
             "DJANGO_SETTINGS_MODULE".into(),
             serde_json::json!("myproj.settings"),
         );
-        let reason = check_pre_discovery_fallback(&cli, &cfg_django, &[], &pctx, &scan)
-            .expect("DJANGO_SETTINGS_MODULE should still trigger fallback");
+        cfg_django
+            .ini_values
+            .insert("django_find_project".into(), serde_json::json!(false));
         assert!(
-            reason.detail.contains("DJANGO_SETTINGS_MODULE"),
-            "reason: {reason}"
+            check_pre_discovery_fallback(&cli, &cfg_django, &[], &pctx, &scan).is_none(),
+            "native pytest-django config keys should not trigger fallback"
         );
+
+        // Unsupported third-party plugin options in pytest 9 native config still trigger fallback.
+        let mut cfg_qt = KytoConfig::default();
+        cfg_qt
+            .ini_values
+            .insert("minversion".into(), serde_json::json!("9.0"));
+        cfg_qt
+            .ini_values
+            .insert("strict_xfail".into(), serde_json::json!(true));
+        cfg_qt
+            .ini_values
+            .insert("qt_api".into(), serde_json::json!("pyqt6"));
+        let reason = check_pre_discovery_fallback(&cli, &cfg_qt, &[], &pctx, &scan)
+            .expect("qt_api should still trigger fallback");
+        assert!(reason.detail.contains("qt_api"), "reason: {reason}");
     }
 
     #[test]
@@ -592,13 +614,17 @@ mod tests {
         assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
 
         // Post-discovery: requesting the `platformdirs_isolated` fixture DOES trigger fallback.
-        signals.requested_fixtures.insert("platformdirs_isolated".into());
+        signals
+            .requested_fixtures
+            .insert("platformdirs_isolated".into());
         let reason = check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan)
             .expect("should trigger fallback when platformdirs_isolated fixture is requested");
         assert!(reason.detail.contains("platformdirs"), "reason: {reason}");
 
         // Locally defined `platformdirs_isolated` fixture overrides the plugin fixture -> no fallback.
-        signals.defined_fixtures.insert("platformdirs_isolated".into());
+        signals
+            .defined_fixtures
+            .insert("platformdirs_isolated".into());
         assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
     }
 
@@ -608,7 +634,15 @@ mod tests {
         let pctx = PluginContext::default();
         let scan = PluginScanResult::default();
 
-        for mode in ["load", "loadscope", "loadfile", "loadgroup", "worksteal", "each", "no"] {
+        for mode in [
+            "load",
+            "loadscope",
+            "loadfile",
+            "loadgroup",
+            "worksteal",
+            "each",
+            "no",
+        ] {
             let cli = Cli::parse_from_with_extra_args(&[
                 "kyto".into(),
                 "-n".into(),
@@ -624,7 +658,8 @@ mod tests {
         }
 
         for unsupported in ["--tx=popen", "--rsyncdir=pkg", "--looponfail"] {
-            let cli = Cli::parse_from_with_extra_args(&["kyto".into(), unsupported.into()]).unwrap();
+            let cli =
+                Cli::parse_from_with_extra_args(&["kyto".into(), unsupported.into()]).unwrap();
             let reason = check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan)
                 .expect("unsupported xdist flag should trigger fallback");
             assert!(reason.detail.contains(unsupported), "reason: {reason}");
@@ -649,7 +684,9 @@ mod tests {
         assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
 
         let mut signals = DiscoveryFallbackSignals::default();
-        signals.requested_fixtures.insert("doctest_namespace".into());
+        signals
+            .requested_fixtures
+            .insert("doctest_namespace".into());
         assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
 
         for unsupported in ["--doctest-cython", "--doctest-plus"] {

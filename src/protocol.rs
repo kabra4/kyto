@@ -20,6 +20,31 @@ pub struct ScheduledItemInfo {
     pub xdist_group: Option<String>,
 }
 
+/// Built-in `pytest-django` options sent to the worker (flags; ini keys travel in `ini_values`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DjangoOptions {
+    /// `-p no:django`
+    #[serde(default)]
+    pub disabled: bool,
+    /// `-p django` / `-p pytest_django` (runs even when pytest-django is not installed)
+    #[serde(default)]
+    pub explicitly_enabled: bool,
+    #[serde(default)]
+    pub ds: Option<String>,
+    #[serde(default)]
+    pub dc: Option<String>,
+    #[serde(default)]
+    pub reuse_db: bool,
+    #[serde(default)]
+    pub create_db: bool,
+    #[serde(default)]
+    pub nomigrations: bool,
+    #[serde(default)]
+    pub liveserver: Option<String>,
+    #[serde(default)]
+    pub fail_on_template_vars: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleKind {
@@ -40,7 +65,10 @@ impl ModuleKind {
     }
 
     pub fn has_python_tests(self) -> bool {
-        matches!(self, ModuleKind::PythonTest | ModuleKind::PythonTestAndDoctest)
+        matches!(
+            self,
+            ModuleKind::PythonTest | ModuleKind::PythonTestAndDoctest
+        )
     }
 }
 
@@ -71,6 +99,8 @@ pub enum HostCommand {
         env_vars: Vec<EnvRule>,
         #[serde(default = "default_import_mode")]
         import_mode: String,
+        #[serde(default)]
+        django: DjangoOptions,
     },
     Init {
         rootdir: String,
@@ -198,6 +228,8 @@ pub enum HostCommand {
         doctest_encoding: String,
         #[serde(default)]
         doctest_disabled: bool,
+        #[serde(default)]
+        django: DjangoOptions,
     },
     CollectModule {
         rel_path: String,

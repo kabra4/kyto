@@ -49,8 +49,14 @@ def test_after_multiline_line_number():
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("4 failed"), "stdout:\n{stdout}");
     assert!(stdout.contains("Differing items:"), "stdout:\n{stdout}");
-    assert!(stdout.contains("Left contains more items:"), "stdout:\n{stdout}");
-    assert!(stdout.contains("At index 1 diff: 2 != 4"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("Left contains more items:"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("At index 1 diff: 2 != 4"),
+        "stdout:\n{stdout}"
+    );
     // Exact line number preservation AFTER a multiline assert!
     assert!(
         stdout.contains("test_diffs.py:24: in test_after_multiline_line_number"),
@@ -58,7 +64,10 @@ def test_after_multiline_line_number():
     );
     // Original source line shown in traceback (not rewritten internal helper)!
     assert!(stdout.contains("assert val == 99"), "stdout:\n{stdout}");
-    assert!(!stdout.contains("__kyto_rt__"), "internal runtime leaked into traceback!\n{stdout}");
+    assert!(
+        !stdout.contains("__kyto_rt__"),
+        "internal runtime leaked into traceback!\n{stdout}"
+    );
 }
 
 #[test]
@@ -189,7 +198,10 @@ def test_custom_assertrepr_compare():
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("3 failed, 2 passed"), "stdout:\n{stdout}");
     // Helper module `my_helpers.py` got rich dict diff + exact line number!
-    assert!(stdout.contains("my_helpers.py:2: in check_payload"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("my_helpers.py:2: in check_payload"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("Differing items:"), "stdout:\n{stdout}");
     assert!(stdout.contains("'b': 2 != 99"), "stdout:\n{stdout}");
     // Helper submodule `helper_pkg/checks.py` got nested `len([1, 2, 3])` capture!
@@ -198,8 +210,14 @@ def test_custom_assertrepr_compare():
         stdout_norm.contains("helper_pkg/checks.py:2: in check_len"),
         "stdout:\n{stdout}"
     );
-    assert!(stdout.contains("where 3 = len([1, 2, 3])"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("where 3 = len([1, 2, 3])"),
+        "stdout:\n{stdout}"
+    );
     // Custom `pytest_assertrepr_compare` hook output!
-    assert!(stdout.contains("assert Comparing Box instances:"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("assert Comparing Box instances:"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("box vals: 10 != 20"), "stdout:\n{stdout}");
 }

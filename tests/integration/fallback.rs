@@ -125,7 +125,14 @@ def pytest_terminal_summary(terminalreporter):
 
     // 3a. `-p no:acme` disables the plugin -> kyto runs NATIVELY!
     let out_no_p = Command::new(kyto_bin())
-        .args(["--python", &py_exe, "-p", "no:acme", "--no-cache", "--color=no"])
+        .args([
+            "--python",
+            &py_exe,
+            "-p",
+            "no:acme",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(&plain_dir)
         .env("PYTHONPATH", &plugin_site)
         .output()
@@ -155,7 +162,10 @@ def pytest_terminal_summary(terminalreporter):
         .unwrap();
     let stdout_no_auto = String::from_utf8_lossy(&out_no_auto.stdout);
     let stderr_no_auto = String::from_utf8_lossy(&out_no_auto.stderr);
-    assert!(out_no_auto.status.success(), "STDOUT:\n{stdout_no_auto}\nSTDERR:\n{stderr_no_auto}");
+    assert!(
+        out_no_auto.status.success(),
+        "STDOUT:\n{stdout_no_auto}\nSTDERR:\n{stderr_no_auto}"
+    );
     assert!(
         stdout_no_auto.contains("kyto test session"),
         "expected native kyto execution with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1:\nSTDOUT:\n{stdout_no_auto}"
@@ -163,7 +173,13 @@ def pytest_terminal_summary(terminalreporter):
 
     // 3c. `--no-fallback` (and `KYTO_FALLBACK=never`) -> kyto runs NATIVELY!
     let out_nofb = Command::new(kyto_bin())
-        .args(["--python", &py_exe, "--no-fallback", "--no-cache", "--color=no"])
+        .args([
+            "--python",
+            &py_exe,
+            "--no-fallback",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(&plain_dir)
         .env("PYTHONPATH", &plugin_site)
         .output()
@@ -337,7 +353,10 @@ def pytest_configure(config):
         !s4.contains("kyto test session"),
         "kyto header should NOT be printed before runtime init fallback:\nSTDOUT:\n{s4}"
     );
-    assert!(s4.contains("DYNAMIC_REGISTERED_PLUGIN_RAN"), "STDOUT:\n{s4}");
+    assert!(
+        s4.contains("DYNAMIC_REGISTERED_PLUGIN_RAN"),
+        "STDOUT:\n{s4}"
+    );
 }
 
 #[test]
@@ -381,7 +400,13 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     )
     .unwrap();
     let out_rxf = Command::new(kyto_bin())
-        .args(["--python", &py_exe, "--runxfail", "--no-cache", "--color=no"])
+        .args([
+            "--python",
+            &py_exe,
+            "--runxfail",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(tmp_rxf.path())
         .output()
         .unwrap();
@@ -407,7 +432,14 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     )
     .unwrap();
     let out_p = Command::new(kyto_bin())
-        .args(["--python", &py_exe, "-p", "explicit_plug", "--no-cache", "--color=no"])
+        .args([
+            "--python",
+            &py_exe,
+            "-p",
+            "explicit_plug",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(tmp_p.path())
         .env("PYTHONPATH", tmp_p.path())
         .output()
@@ -437,11 +469,11 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     );
     assert!(sep.contains("1 passed"), "STDOUT:\n{sep}");
 
-    // 2c. Config `DJANGO_SETTINGS_MODULE` triggers fallback, and `-p no:django` suppresses it!
+    // 2c. A third-party plugin config key (`qt_api`) triggers fallback, and `-p no:qt` suppresses it!
     let tmp_dj = temp_dir();
     fs::write(
         tmp_dj.path().join("pytest.ini"),
-        "[pytest]\nDJANGO_SETTINGS_MODULE = myproj.settings\n",
+        "[pytest]\nqt_api = pyqt6\n",
     )
     .unwrap();
     fs::write(
@@ -456,27 +488,37 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         .unwrap();
     let edj = String::from_utf8_lossy(&out_dj.stderr);
     assert!(
-        edj.contains("falling back to pytest") && edj.contains("DJANGO_SETTINGS_MODULE"),
-        "expected pytest-django config option to trigger fallback:\nSTDERR:\n{edj}"
+        edj.contains("falling back to pytest") && edj.contains("qt_api"),
+        "expected pytest-qt config option to trigger fallback:\nSTDERR:\n{edj}"
     );
     let out_no_dj = Command::new(kyto_bin())
-        .args(["--python", &py_exe, "-p", "no:django", "--no-cache", "--color=no"])
+        .args([
+            "--python",
+            &py_exe,
+            "-p",
+            "no:qt",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(tmp_dj.path())
         .output()
         .unwrap();
     let sndj = String::from_utf8_lossy(&out_no_dj.stdout);
     let endj = String::from_utf8_lossy(&out_no_dj.stderr);
-    assert!(out_no_dj.status.success(), "STDOUT:\n{sndj}\nSTDERR:\n{endj}");
+    assert!(
+        out_no_dj.status.success(),
+        "STDOUT:\n{sndj}\nSTDERR:\n{endj}"
+    );
     assert!(
         sndj.contains("kyto test session"),
-        "-p no:django should suppress django fallback and run natively:\nSTDOUT:\n{sndj}"
+        "-p no:qt should suppress the qt fallback and run natively:\nSTDOUT:\n{sndj}"
     );
 
-    // 2d. `required_plugins = ["pytest-django>=4.5"]` triggers fallback!
+    // 2d. `required_plugins = ["pytest-qt>=4"]` triggers fallback (pytest-django is built in)!
     let tmp_req = temp_dir();
     fs::write(
         tmp_req.path().join("pyproject.toml"),
-        "[tool.pytest.ini_options]\nrequired_plugins = [\"pytest-django>=4.5\"]\n",
+        "[tool.pytest.ini_options]\nrequired_plugins = [\"pytest-qt>=4\"]\n",
     )
     .unwrap();
     fs::write(
@@ -552,7 +594,10 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         .unwrap();
     let s_used = String::from_utf8_lossy(&out_used.stdout);
     let e_used = String::from_utf8_lossy(&out_used.stderr);
-    assert!(out_used.status.success(), "STDOUT:\n{s_used}\nSTDERR:\n{e_used}");
+    assert!(
+        out_used.status.success(),
+        "STDOUT:\n{s_used}\nSTDERR:\n{e_used}"
+    );
     assert!(
         e_used.contains("falling back to pytest") && e_used.contains("faker"),
         "STDERR:\n{e_used}"

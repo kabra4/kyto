@@ -79,4 +79,3 @@ pub(super) fn extract_fixture_def(
         line: line_index.line_number(f.range().start().to_usize()),
     })
 }
-

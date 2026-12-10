@@ -168,7 +168,10 @@ def test_scope_mismatch(narrow):
     assert_eq!(out_err.status.code(), Some(1));
     let s_err = String::from_utf8_lossy(&out_err.stdout);
     assert!(s_err.contains("2 errors"), "stdout:\n{s_err}");
-    assert!(s_err.contains("Recursive fixture dependency"), "stdout:\n{s_err}");
+    assert!(
+        s_err.contains("Recursive fixture dependency"),
+        "stdout:\n{s_err}"
+    );
     assert!(s_err.contains("ScopeMismatch"), "stdout:\n{s_err}");
 }
 
@@ -264,12 +267,18 @@ def test_plain(request):
         "events: {events:#?}"
     );
     assert_eq!(
-        events.iter().filter(|e| *e == "setup:client:sqlite").count(),
+        events
+            .iter()
+            .filter(|e| *e == "setup:client:sqlite")
+            .count(),
         1,
         "events: {events:#?}"
     );
     assert_eq!(
-        events.iter().filter(|e| *e == "setup:client:postgres").count(),
+        events
+            .iter()
+            .filter(|e| *e == "setup:client:postgres")
+            .count(),
         1,
         "events: {events:#?}"
     );
@@ -337,7 +346,10 @@ def test_plain(request):
                 .filter(|l| l.contains("::"))
                 .map(|l| l.trim().to_string())
                 .collect();
-            assert_eq!(ky_ids, pt_ids, "grouped collection order diverged from pytest!");
+            assert_eq!(
+                ky_ids, pt_ids,
+                "grouped collection order diverged from pytest!"
+            );
         }
     }
 }
@@ -559,6 +571,9 @@ def test_check_xunit_ordering(request):
         .unwrap();
     assert_eq!(out_sm.status.code(), Some(1));
     let s_sm = String::from_utf8_lossy(&out_sm.stdout);
-    assert!(s_sm.contains("1 error"), "setup_method failure should report ERROR:\n{s_sm}");
+    assert!(
+        s_sm.contains("1 error"),
+        "setup_method failure should report ERROR:\n{s_sm}"
+    );
     assert!(s_sm.contains("boom in setup_method"), "stdout:\n{s_sm}");
 }

@@ -44,9 +44,7 @@ impl TerminalReporter {
         let use_color = match color {
             ColorWhen::Yes => true,
             ColorWhen::No => false,
-            ColorWhen::Auto => {
-                std::env::var_os("NO_COLOR").is_none() && io::stdout().is_terminal()
-            }
+            ColorWhen::Auto => std::env::var_os("NO_COLOR").is_none() && io::stdout().is_terminal(),
         };
         Self {
             use_color,

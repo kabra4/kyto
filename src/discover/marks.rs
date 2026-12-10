@@ -248,4 +248,3 @@ pub(super) fn extract_pytestmark_expr(expr: &Expr) -> PytestmarkInfo {
     }
     info
 }
-

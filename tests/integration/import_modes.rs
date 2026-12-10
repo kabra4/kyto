@@ -87,8 +87,16 @@ def test_in_b(side):
     let tmp_dup = temp_dir();
     fs::create_dir_all(tmp_dup.path().join("a")).unwrap();
     fs::create_dir_all(tmp_dup.path().join("b")).unwrap();
-    fs::write(tmp_dup.path().join("a/test_same.py"), "def test_1(): assert True\n").unwrap();
-    fs::write(tmp_dup.path().join("b/test_same.py"), "def test_2(): assert True\n").unwrap();
+    fs::write(
+        tmp_dup.path().join("a/test_same.py"),
+        "def test_1(): assert True\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp_dup.path().join("b/test_same.py"),
+        "def test_2(): assert True\n",
+    )
+    .unwrap();
     let out_prep = Command::new(kyto_bin())
         .args(["--import-mode=prepend", "--color=no", "--no-cache"])
         .arg(tmp_dup.path())
@@ -102,7 +110,11 @@ def test_in_b(side):
     // Put a shadowing `shadowmod.py` both in an external PYTHONPATH dir and in rootdir!
     let tmp_app = temp_dir();
     let ext_site = temp_dir();
-    fs::write(ext_site.path().join("shadowmod.py"), "ORIGIN = 'installed'\n").unwrap();
+    fs::write(
+        ext_site.path().join("shadowmod.py"),
+        "ORIGIN = 'installed'\n",
+    )
+    .unwrap();
     fs::write(tmp_app.path().join("shadowmod.py"), "ORIGIN = 'local'\n").unwrap();
     fs::write(
         tmp_app.path().join("test_order.py"),

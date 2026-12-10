@@ -147,8 +147,7 @@ where
     }
 
     // 3. Sequential single worker OR `--dist=loadfile` fast path (no cross-module collection hooks).
-    if !cfg.is_xdist_worker
-        || (cfg.dist_mode == DistMode::LoadFile && !needs_session_collect(cfg))
+    if !cfg.is_xdist_worker || (cfg.dist_mode == DistMode::LoadFile && !needs_session_collect(cfg))
     {
         return run_module_queue_pool(
             cfg,
@@ -280,10 +279,8 @@ where
                 {
                     let mut info = runtime_info.lock().unwrap();
                     if info.is_none() {
-                        *info = Some((
-                            worker.python_version.clone(),
-                            worker.pytest_version.clone(),
-                        ));
+                        *info =
+                            Some((worker.python_version.clone(), worker.pytest_version.clone()));
                     }
                 }
 
@@ -312,9 +309,9 @@ where
                         if stop_flag.load(Ordering::SeqCst) || interrupted.load(Ordering::SeqCst) {
                             break;
                         }
-                        let maxfail_remaining = cfg.maxfail.map(|mf| {
-                            mf.saturating_sub(failures_count.load(Ordering::SeqCst))
-                        });
+                        let maxfail_remaining = cfg
+                            .maxfail
+                            .map(|mf| mf.saturating_sub(failures_count.load(Ordering::SeqCst)));
                         if maxfail_remaining == Some(0) {
                             stop_flag.store(true, Ordering::SeqCst);
                             break;
@@ -618,10 +615,8 @@ where
                 {
                     let mut info = runtime_info.lock().unwrap();
                     if info.is_none() {
-                        *info = Some((
-                            worker.python_version.clone(),
-                            worker.pytest_version.clone(),
-                        ));
+                        *info =
+                            Some((worker.python_version.clone(), worker.pytest_version.clone()));
                     }
                 }
 
@@ -642,9 +637,9 @@ where
                     if stop_flag.load(Ordering::SeqCst) || interrupted.load(Ordering::SeqCst) {
                         break;
                     }
-                    let maxfail_remaining = cfg.maxfail.map(|mf| {
-                        mf.saturating_sub(failures_count.load(Ordering::SeqCst))
-                    });
+                    let maxfail_remaining = cfg
+                        .maxfail
+                        .map(|mf| mf.saturating_sub(failures_count.load(Ordering::SeqCst)));
                     if maxfail_remaining == Some(0) {
                         stop_flag.store(true, Ordering::SeqCst);
                         break;
@@ -682,11 +677,8 @@ where
                     let mut worker_in_pdb = false;
 
                     loop {
-                        let read_timeout = compute_read_timeout(
-                            worker_in_pdb,
-                            active_test.as_ref(),
-                            timeout_dur,
-                        );
+                        let read_timeout =
+                            compute_read_timeout(worker_in_pdb, active_test.as_ref(), timeout_dur);
                         match worker.read_event(read_timeout, &interrupted) {
                             Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
                                 active_test = Some((nodeid, Instant::now()));
@@ -867,11 +859,14 @@ impl ScheduledDispatch {
         match self {
             ScheduledDispatch::Units(q) => q.lock().unwrap().pop_front(),
             ScheduledDispatch::WorkSteal(ws) => {
-                ws.lock().unwrap().pop_or_steal(worker_idx).map(|it| WorkUnit {
-                    label: it.nodeid.clone(),
-                    nodeids: vec![it.nodeid],
-                    rel_paths: vec![it.rel_path],
-                })
+                ws.lock()
+                    .unwrap()
+                    .pop_or_steal(worker_idx)
+                    .map(|it| WorkUnit {
+                        label: it.nodeid.clone(),
+                        nodeids: vec![it.nodeid],
+                        rel_paths: vec![it.rel_path],
+                    })
             }
         }
     }
@@ -1017,7 +1012,8 @@ where
             }
         }
         all_items = merged;
-        let sent_dyn: HashSet<String> = dynamic_rel_paths.iter().map(|s| (*s).to_string()).collect();
+        let sent_dyn: HashSet<String> =
+            dynamic_rel_paths.iter().map(|s| (*s).to_string()).collect();
         pre_gw0 = Some(PreSpawnedWorker {
             process: gw0,
             sent_modules: sent_dyn,
@@ -1123,7 +1119,10 @@ where
             cfg.randomly_reorganize,
         );
         let w = cfg.workers.min(units.len()).max(1);
-        (ScheduledDispatch::Units(Mutex::new(VecDeque::from(units))), w)
+        (
+            ScheduledDispatch::Units(Mutex::new(VecDeque::from(units))),
+            w,
+        )
     };
 
     let results_acc = Arc::new(Mutex::new(Vec::new()));
@@ -1236,10 +1235,8 @@ where
                 {
                     let mut info = runtime_info.lock().unwrap();
                     if info.is_none() {
-                        *info = Some((
-                            worker.python_version.clone(),
-                            worker.pytest_version.clone(),
-                        ));
+                        *info =
+                            Some((worker.python_version.clone(), worker.pytest_version.clone()));
                     }
                 }
 
@@ -1292,9 +1289,9 @@ where
                         {
                             break;
                         }
-                        let maxfail_remaining = cfg.maxfail.map(|mf| {
-                            mf.saturating_sub(failures_count.load(Ordering::SeqCst))
-                        });
+                        let maxfail_remaining = cfg
+                            .maxfail
+                            .map(|mf| mf.saturating_sub(failures_count.load(Ordering::SeqCst)));
                         if maxfail_remaining == Some(0) {
                             stop_flag.store(true, Ordering::SeqCst);
                             break;
@@ -1580,11 +1577,7 @@ fn compute_read_timeout(
     match (active_test, timeout_dur) {
         (Some((_, started)), Some(limit)) => {
             let elapsed = started.elapsed();
-            Some(
-                limit
-                    .saturating_sub(elapsed)
-                    .max(Duration::from_millis(1)),
-            )
+            Some(limit.saturating_sub(elapsed).max(Duration::from_millis(1)))
         }
         (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
         (_, None) => None,

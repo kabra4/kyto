@@ -49,10 +49,19 @@ def test_pytest_warns_still_catches_under_error():
         .unwrap();
     assert_eq!(out1.status.code(), Some(1));
     let s1 = String::from_utf8_lossy(&out1.stdout);
-    assert!(s1.contains("1 failed, 3 passed, 1 warning"), "stdout:\n{s1}");
+    assert!(
+        s1.contains("1 failed, 3 passed, 1 warning"),
+        "stdout:\n{s1}"
+    );
     assert!(s1.contains("warnings summary"), "stdout:\n{s1}");
-    assert!(s1.contains("UserWarning: recorded warning text"), "stdout:\n{s1}");
-    assert!(s1.contains("UserWarning: disallowed message"), "stdout:\n{s1}");
+    assert!(
+        s1.contains("UserWarning: recorded warning text"),
+        "stdout:\n{s1}"
+    );
+    assert!(
+        s1.contains("UserWarning: disallowed message"),
+        "stdout:\n{s1}"
+    );
 
     // 2. CLI `-W default::UserWarning` overrides config `error` -> all 4 pass, warnings shown!
     let out2 = Command::new(kyto_bin())
@@ -61,7 +70,10 @@ def test_pytest_warns_still_catches_under_error():
         .output()
         .unwrap();
     let s2 = String::from_utf8_lossy(&out2.stdout);
-    assert!(out2.status.success(), "CLI -W should override config error:\n{s2}");
+    assert!(
+        out2.status.success(),
+        "CLI -W should override config error:\n{s2}"
+    );
     assert!(s2.contains("4 passed"), "stdout:\n{s2}");
     assert!(s2.contains("warnings summary"), "stdout:\n{s2}");
 

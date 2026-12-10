@@ -29,7 +29,7 @@ No test rewrites. Works alongside installed `pytest` (7 / 8 / 9) or completely s
 - **Warm Python worker pool** — Ships an embedded zero-dependency Python runtime over Unix sockets (and authenticated loopback TCP on Windows) completely isolated from `stdin`/`stdout`/`stderr`, enabling native `-n auto` work-stealing, per-test `--timeout` watchdogs, graceful `Ctrl+C` (`SIGINT`), and `--reruns`.
 - **Deep pytest semantic parity** — Fixture shadowing (`def db(db):`), scoped parametrized fixture grouping, dynamic callable scopes, xunit module/class/function hooks, core `conftest.py` hooks, `--import-mode=importlib|prepend|append`, warnings control (`-W` / `filterwarnings`), `unittest.TestCase` & `IsolatedAsyncioTestCase`, and native `async def` tests/fixtures.
 - **Batteries included** — Built-in parallel coverage (`--cov` via PEP 669 + shard merging), `mocker`, `pytest-env`, `pytest-randomly`, `pytest-subtests`, JUnit XML, `--lf`/`--ff`, `-r` summary flags, `--log-cli-level`, `--show-capture`, and interactive `--pdb` / `--trace` / `breakpoint()` with TTY passthrough.
-- **Automatic pytest fallback** — Fast pure-Rust detection of unsupported third-party `pytest11` plugins (`pytest-django`, Hypothesis, custom `pluggy` plugins), `pytest_plugins`, unsupported `conftest.py` hooks, and unsupported flags/config, delegating cleanly to `pytest` with full TTY/exit-code passthrough (`--fallback=auto|always|never`, `--no-fallback`, `fallback_ignore_plugins`).
+- **Automatic pytest fallback** — Fast pure-Rust detection of unsupported third-party `pytest11` plugins (Hypothesis, `pytest-bdd`, custom `pluggy` plugins), `pytest_plugins`, unsupported `conftest.py` hooks, and unsupported flags/config, delegating cleanly to `pytest` with full TTY/exit-code passthrough (`--fallback=auto|always|never`, `--no-fallback`, `fallback_ignore_plugins`).
 
 ---
 
@@ -120,7 +120,8 @@ kyto --fixtures tests/                         # List available fixtures (with -
 kyto --setup-show tests/                       # Show fixture setup and teardown per test
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
-kyto -p no:django tests/unit/                  # Disable a plugin to run pure unit tests natively in kyto
+kyto --ds=myproj.settings --reuse-db tests/   # Django tests (built-in pytest-django)
+kyto -p no:django tests/unit/                  # Disable a built-in plugin for this run
 kyto doctor                                    # Does this project run natively or fall back to pytest, and why?
 kyto --verify tests/                           # Run with kyto, then with pytest, and compare every test outcome
 ```
@@ -151,6 +152,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |
 | Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
+| Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
 
 ---
 
@@ -236,7 +238,7 @@ python3 benches/compare_pytest.py
 
 The goal: switching from pytest never makes a suite fail, skip or pass differently.
 
-- [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. `pytest-django`, Hypothesis, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
+- [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. Hypothesis, `pytest-bdd`, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
 - [x] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
 - [x] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
@@ -246,6 +248,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes (`function`/`class`/`module`/`package`/`session`), `asyncio_mode` / `anyio_mode` (`auto` | `strict`), `asyncio_default_{fixture,test}_loop_scope`, `--asyncio-debug`, `contextvars`, `event_loop_policy`, `anyio_backend` (asyncio & Trio), and port fixtures
 - [x] **Doctests** — `--doctest-modules`, `--doctest-glob`, `--doctest-report`, `--doctest-ignore-import-errors`, `--doctest-continue-on-failure`, `doctest_optionflags`, `doctest_encoding`, `doctest_namespace`, and `getfixture`
 - [x] **Cosmetic terminal reporters** — `pytest-sugar` and `pytest-rich` no longer force a fallback; GitHub Actions failure/warning annotations are native
+- [x] **Django** — `pytest-django` is built in: settings setup, test databases, DB blocking, its marks and fixtures, and Django `TestCase` classes
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes
 - [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest -n auto`

@@ -34,8 +34,14 @@ where
     L: Fn(&str, &str, &str),
     P: Fn(),
 {
-    let mut worker =
-        WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", true, &interrupted)?;
+    let mut worker = WorkerProcess::spawn(
+        cfg,
+        worker_script,
+        initial_conftests,
+        "master",
+        true,
+        &interrupted,
+    )?;
     on_ready(&worker.report_header, 1);
     let mut results: Vec<TestResultRecord> = Vec::with_capacity(parse_error_records.len());
     for rec in parse_error_records {

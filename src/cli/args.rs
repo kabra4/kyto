@@ -3,9 +3,10 @@
 use clap::Parser;
 use std::path::PathBuf;
 
+use crate::protocol::DjangoOptions;
+
 use super::options::{
-    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
-    TbStyle,
+    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture, TbStyle,
 };
 
 /// Resolved pytest-xdist execution plan after validating `-n`, `--dist`, and `--maxprocesses`.
@@ -101,6 +102,42 @@ pub struct Cli {
     /// AnyIO plugin mode: auto or strict
     #[arg(long = "anyio-mode", value_name = "MODE")]
     pub anyio_mode: Option<String>,
+
+    /// pytest-django: re-use the test database if it exists, and keep it after the run
+    #[arg(long = "reuse-db")]
+    pub reuse_db: bool,
+
+    /// pytest-django: re-create the test database, even with --reuse-db
+    #[arg(long = "create-db")]
+    pub create_db: bool,
+
+    /// pytest-django: set DJANGO_SETTINGS_MODULE
+    #[arg(long = "ds", value_name = "SETTINGS")]
+    pub ds: Option<String>,
+
+    /// pytest-django: set DJANGO_CONFIGURATION (django-configurations)
+    #[arg(long = "dc", value_name = "CONFIGURATION")]
+    pub dc: Option<String>,
+
+    /// pytest-django: create test databases without running migrations
+    #[arg(
+        long = "nomigrations",
+        visible_alias = "no-migrations",
+        overrides_with = "migrations"
+    )]
+    pub nomigrations: bool,
+
+    /// pytest-django: run migrations to create test databases (default)
+    #[arg(long = "migrations", overrides_with = "nomigrations")]
+    pub migrations: bool,
+
+    /// pytest-django: address and port for the live_server fixture
+    #[arg(long = "liveserver", value_name = "ADDR")]
+    pub liveserver: Option<String>,
+
+    /// pytest-django: fail on invalid variables in templates
+    #[arg(long = "fail-on-template-vars")]
+    pub fail_on_template_vars: bool,
 
     /// Run doctests in all .py modules
     #[arg(long = "doctest-modules")]
@@ -379,6 +416,21 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Built-in `pytest-django` flags for the worker.
+    pub fn django_options(&self, disabled: bool, explicitly_enabled: bool) -> DjangoOptions {
+        DjangoOptions {
+            disabled,
+            explicitly_enabled,
+            ds: self.ds.clone(),
+            dc: self.dc.clone(),
+            reuse_db: self.reuse_db,
+            create_db: self.create_db,
+            nomigrations: self.nomigrations && !self.migrations,
+            liveserver: self.liveserver.clone(),
+            fail_on_template_vars: self.fail_on_template_vars,
+        }
+    }
+
     pub fn effective_maxfail(&self) -> Option<usize> {
         let user = if self.exitfirst {
             Some(1)
