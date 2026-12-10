@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from kyto_worker.fixtures import SCOPE_ORDER
+from kyto_worker.outcomes import _warning_cls
 
 VALID_LOOP_SCOPES = tuple(SCOPE_ORDER.keys())
 MATCH_FIXTURE_SCOPE = "fixture-scope"
@@ -54,12 +55,6 @@ class AsyncFailed(Exception):
     """Async plugin failure formatted without a Python traceback (like `pytest.fail(..., pytrace=False)`)."""
 
     pytrace = False
-
-
-def _warning_cls(name: str, fallback: type) -> type:
-    mod = sys.modules.get("pytest")
-    cls = getattr(mod, name, None) if mod is not None else None
-    return cls if isinstance(cls, type) and issubclass(cls, Warning) else fallback
 
 
 def _get_event_loop_policy() -> Any:

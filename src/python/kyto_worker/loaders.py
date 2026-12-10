@@ -10,10 +10,29 @@ import os
 import sys
 import types
 import warnings
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 from kyto_worker.assert_runtime import __kyto_rt__
-from kyto_worker.rewriter import _rewrite_python_ast_asserts
+
+
+class _PostImportHookLoader:
+    """Wraps a real module loader to fire a one-shot callback immediately after `exec_module`."""
+
+    def __init__(self, orig: Any, callback: Callable[[types.ModuleType], None]) -> None:
+        self._orig = orig
+        self._callback = callback
+
+    def create_module(self, spec: Any) -> Any:
+        if hasattr(self._orig, "create_module"):
+            return self._orig.create_module(spec)
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        self._orig.exec_module(module)
+        self._callback(module)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._orig, name)
 
 
 class _RewrittenLoader(importlib.abc.SourceLoader):
@@ -61,10 +80,14 @@ class _RewrittenMetaFinder(importlib.abc.MetaPathFinder):
         self.by_path: Dict[str, str] = {}
         self.registered_modules: List[str] = []
         self._rewritten_modnames: set = set()
+        self._import_hooks: Dict[str, Callable[[types.ModuleType], None]] = {}
         self._in_find: bool = False
 
     def register(self, abs_path: str, rewritten_source: str) -> None:
         self.by_path[os.path.realpath(abs_path)] = rewritten_source
+
+    def register_import_hook(self, fullname: str, callback: Callable[[types.ModuleType], None]) -> None:
+        self._import_hooks[fullname] = callback
 
     def register_module_names(self, *names: str) -> None:
         for name in names:
@@ -86,28 +109,61 @@ class _RewrittenMetaFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname: str, path: Any, target: Any = None):
         if self._in_find:
             return None
+        hook = self._import_hooks.get(fullname)
+        if hook is None and not self.by_path and not self.registered_modules:
+            return None
         self._in_find = True
         try:
+            if hook is not None:
+                spec = None
+                for finder in list(sys.meta_path):
+                    if finder is self or not hasattr(finder, "find_spec"):
+                        continue
+                    try:
+                        spec = finder.find_spec(fullname, path, target)
+                    except Exception:
+                        spec = None
+                    if spec is not None:
+                        break
+                if spec is None:
+                    return None
+                if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+                    def _once_callback(mod: types.ModuleType, fn: str = fullname, cb: Callable[[types.ModuleType], None] = hook) -> None:
+                        self._import_hooks.pop(fn, None)
+                        cb(mod)
+
+                    spec.loader = _PostImportHookLoader(spec.loader, _once_callback)
+                    return spec
+                return None
+
             spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
             if spec is None or not spec.origin:
                 return None
-            real = os.path.realpath(spec.origin)
-            src = self.by_path.get(real)
-            if src is not None:
-                self._rewritten_modnames.add(fullname)
-                spec.loader = _RewrittenLoader(fullname, spec.origin, src)
-                return spec
-            if self._matches_registered(fullname) and spec.origin.endswith(".py") and os.path.isfile(real):
-                try:
-                    with open(real, "r", encoding="utf-8") as fh:
-                        orig_src = fh.read()
-                    orig_lines = orig_src.splitlines(keepends=True)
-                    code = _rewrite_python_ast_asserts(orig_src, spec.origin)
+            if self.by_path:
+                real = os.path.realpath(spec.origin)
+                src = self.by_path.get(real)
+                if src is not None:
                     self._rewritten_modnames.add(fullname)
-                    spec.loader = _RewrittenASTLoader(fullname, spec.origin, code, orig_lines)
+                    spec.loader = _RewrittenLoader(fullname, spec.origin, src)
                     return spec
-                except Exception:
-                    return None
+            else:
+                real = ""
+            if self.registered_modules and self._matches_registered(fullname) and spec.origin.endswith(".py"):
+                if not real:
+                    real = os.path.realpath(spec.origin)
+                if os.path.isfile(real):
+                    try:
+                        from kyto_worker.rewriter import _rewrite_python_ast_asserts
+
+                        with open(real, "r", encoding="utf-8") as fh:
+                            orig_src = fh.read()
+                        orig_lines = orig_src.splitlines(keepends=True)
+                        code = _rewrite_python_ast_asserts(orig_src, spec.origin)
+                        self._rewritten_modnames.add(fullname)
+                        spec.loader = _RewrittenASTLoader(fullname, spec.origin, code, orig_lines)
+                        return spec
+                    except Exception:
+                        return None
             return None
         finally:
             self._in_find = False

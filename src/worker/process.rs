@@ -128,7 +128,7 @@ impl WorkerProcess {
                         let _ = child.wait();
                         bail!("timed out waiting for Python worker to connect");
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(e) => {
                     let _ = child.kill();
@@ -202,6 +202,30 @@ impl WorkerProcess {
             cfg.is_xdist_worker,
             cfg.cov_enabled,
             false,
+            false,
+            interrupted,
+        )
+    }
+
+    pub(super) fn spawn_strict(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        worker_id: &str,
+        inherit_tty: bool,
+        emit_logreports: bool,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
+        Self::spawn_with_role(
+            cfg,
+            worker_script,
+            initial_conftests,
+            worker_id,
+            inherit_tty,
+            cfg.is_xdist_worker,
+            cfg.cov_enabled,
+            emit_logreports,
+            true,
             interrupted,
         )
     }
@@ -224,6 +248,7 @@ impl WorkerProcess {
             cfg.is_xdist_worker,
             cfg.cov_enabled,
             emit_logreports,
+            false,
             interrupted,
         )
     }
@@ -245,6 +270,7 @@ impl WorkerProcess {
             false,
             false,
             false,
+            false,
             interrupted,
         )
     }
@@ -259,6 +285,7 @@ impl WorkerProcess {
         is_xdist_worker: bool,
         cov_enabled: bool,
         emit_logreports: bool,
+        strict_tracking: bool,
         interrupted: &AtomicBool,
     ) -> Result<Self> {
         let mut worker = Self::spawn_raw(
@@ -361,6 +388,8 @@ impl WorkerProcess {
             junit_family: cfg.junit_family.clone(),
             junitxml_disabled: cfg.junitxml_disabled,
             emit_logreports,
+            timeout_enabled: cfg.timeout.is_some() || strict_tracking,
+            batch_results: !strict_tracking && cfg.timeout.is_none() && cfg.verbose == 0,
         })?;
 
         loop {

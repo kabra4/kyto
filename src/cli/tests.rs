@@ -200,14 +200,25 @@ fn parses_and_validates_xdist_scheduling_flags() {
     // -n 1 runs distributed with 1 worker (gw0)
     let p_one = parse(&["-n", "1"]).resolve_xdist_plan(false).unwrap();
     assert!(p_one.distributed);
+    assert!(!p_one.is_auto);
     assert_eq!(p_one.workers, 1);
     assert_eq!(p_one.dist_mode, DistMode::Load);
+
+    // -n auto / -n logical mark is_auto = true (eligible for adaptive small-suite capping)
+    let p_auto = parse(&["-n", "auto"]).resolve_xdist_plan(false).unwrap();
+    assert!(p_auto.distributed);
+    assert!(p_auto.is_auto);
+    assert!(p_auto.workers >= 1);
+    let p_logical = parse(&["-n", "logical"]).resolve_xdist_plan(false).unwrap();
+    assert!(p_logical.distributed);
+    assert!(p_logical.is_auto);
 
     // -n 8 --maxprocesses=3 --dist=loadgroup caps to 3
     let p_cap = parse(&["-n", "8", "--maxprocesses=3", "--dist=loadgroup"])
         .resolve_xdist_plan(false)
         .unwrap();
     assert!(p_cap.distributed);
+    assert!(!p_cap.is_auto);
     assert_eq!(p_cap.workers, 3);
     assert_eq!(p_cap.dist_mode, DistMode::LoadGroup);
     assert_eq!(p_cap.numprocesses_opt, Some(3));

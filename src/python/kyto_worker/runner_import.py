@@ -7,16 +7,18 @@ import importlib.machinery
 import importlib.util
 import linecache
 import os
-import pathlib
 import re
 import sys
 import types
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kyto_worker.assert_runtime import __kyto_rt__
 from kyto_worker.capture import _CapSys
 from kyto_worker.fixtures import _FixtureDef, _extract_fixture_def
 from kyto_worker.hooks import _call_hook_fn
+
+if TYPE_CHECKING:
+    import pathlib
 
 
 class _RunnerImportMixin:
@@ -24,19 +26,21 @@ class _RunnerImportMixin:
 
     def _compute_module_name(self, abs_path: str) -> Tuple[str, str]:
         """Determine dotted module name respecting `__init__.py` packages, plus sys.path root."""
-        p = pathlib.Path(abs_path).resolve()
-        if p.name == "__init__.py":
-            parts: List[str] = []
-        else:
-            parts = [p.stem]
-        cur = p.parent
-        while (cur / "__init__.py").is_file():
-            parts.append(cur.name)
-            cur = cur.parent
+        real = self._cached_realpath(abs_path)
+        fname = os.path.basename(real)
+        stem = os.path.splitext(fname)[0]
+        parts: List[str] = [] if fname == "__init__.py" else [stem]
+        cur = os.path.dirname(real)
+        while os.path.isfile(os.path.join(cur, "__init__.py")):
+            parts.append(os.path.basename(cur))
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
         parts.reverse()
         if not parts:
-            parts = [p.stem]
-        return ".".join(parts), str(cur)
+            parts = [stem]
+        return ".".join(parts), cur
 
     @staticmethod
     def _sanitize_mod_part(part: str) -> str:
@@ -52,6 +56,8 @@ class _RunnerImportMixin:
         PEP 420 namespace packages, otherwise computes relative to `rootdir`.
         Returns `(dotted_name, anchor_dir)`.
         """
+        import pathlib
+
         p = pathlib.Path(abs_path).resolve()
         root = pathlib.Path(self.rootdir).resolve()
 
@@ -156,7 +162,7 @@ class _RunnerImportMixin:
         mod_name: str,
         importlib_anchor: Optional[pathlib.Path] = None,
     ) -> types.ModuleType:
-        real = os.path.realpath(abs_path)
+        real = self._cached_realpath(abs_path)
         if rewritten_source is not None:
             src = rewritten_source
             self.finder.register(real, src)
@@ -177,6 +183,8 @@ class _RunnerImportMixin:
         # Ensure parent packages exist in sys.modules if dotted name
         if "." in mod_name:
             if importlib_anchor is not None:
+                import pathlib
+
                 self._ensure_importlib_parents(mod_name, importlib_anchor, pathlib.Path(real))
             else:
                 parent_name = mod_name.rsplit(".", 1)[0]
@@ -243,7 +251,7 @@ class _RunnerImportMixin:
         mods: List[types.ModuleType] = []
         for idx, cf in enumerate(conftest_payloads):
             abs_p = cf["abs_path"]
-            real = os.path.realpath(abs_p)
+            real = self._cached_realpath(abs_p)
             if real in self.conftest_cache:
                 mods.append(self.conftest_cache[real])
                 continue
@@ -289,7 +297,7 @@ class _RunnerImportMixin:
         return mods
 
     def _load_test_module(self, abs_path: str, rewritten_source: Optional[str]) -> types.ModuleType:
-        real = os.path.realpath(abs_path)
+        real = self._cached_realpath(abs_path)
         if real in self.conftest_cache:
             return self.conftest_cache[real]
         if self.import_mode == "importlib":

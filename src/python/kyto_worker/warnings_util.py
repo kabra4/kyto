@@ -51,6 +51,11 @@ def _resolve_warning_category(cat_name: str) -> type:
         cand = getattr(builtins, cat_name, None)
         if cand is None:
             pt = sys.modules.get("pytest")
+            if pt is None:
+                try:
+                    import pytest as pt  # type: ignore
+                except ImportError:
+                    pt = None
             if pt is not None:
                 cand = getattr(pt, cat_name, None)
         if cand is None:

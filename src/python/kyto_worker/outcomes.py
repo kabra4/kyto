@@ -2,6 +2,22 @@
 
 from __future__ import annotations
 
+import sys
+
+
+def _warning_cls(name: str, fallback: type) -> type:
+    mod = sys.modules.get("pytest")
+    if mod is None:
+        try:
+            import pytest as mod  # type: ignore
+        except ImportError:
+            mod = None
+    if mod is not None:
+        cand = getattr(mod, name, None)
+        if isinstance(cand, type) and issubclass(cand, Warning):
+            return cand
+    return fallback
+
 
 class _KytoOutcome(BaseException):
     def __init__(self, msg: str = "") -> None:

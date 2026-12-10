@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import os
-import pathlib
 import types
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -13,6 +12,7 @@ from kyto_worker.marks import _normalize_mark
 from kyto_worker.shim_types import _ShimExceptionInfo, _ShimMark, _Stash
 
 if TYPE_CHECKING:
+    import pathlib
     from kyto_worker.config import _KytoConfigObj, _Session
     from kyto_worker.runner import _WorkerRunner
 
@@ -142,18 +142,19 @@ class _TestNode:
         )
         self.rel_path = rel_path
         self.abs_path = abs_path
-        self.path = pathlib.Path(abs_path)
+        self.pkg_dir = os.path.dirname(abs_path)
+        self._path: Optional[pathlib.Path] = None
         self.fspath = str(abs_path)
         self.module = module
         self.cls = cls
         self.function = func
         self.own_markers = list(marks)
         self.callspec_params = callspec_params
-        self.callspec_param_scopes: Dict[str, str] = dict(callspec_param_scopes or {})
+        self.callspec_param_scopes: Dict[str, str] = dict(callspec_param_scopes) if callspec_param_scopes else {}
         self.indirect_params = indirect_params
         self.fixture_param_choices = fixture_param_choices
-        self.scoped_param_keys: Dict[str, List[Any]] = dict(scoped_param_keys or {})
-        self.active_param_keys: Dict[Any, Any] = dict(active_param_keys or {})
+        self.scoped_param_keys: Dict[str, List[Any]] = dict(scoped_param_keys) if scoped_param_keys else {}
+        self.active_param_keys: Dict[Any, Any] = dict(active_param_keys) if active_param_keys else {}
         self.is_unittest = is_unittest
         self.is_doctest = bool(is_doctest)
         self._doctest_obj = doctest_obj
@@ -164,8 +165,8 @@ class _TestNode:
         self._is_asyncio_item = bool(is_asyncio_item)
         self.config = config
         self.session = session
-        self._conftests: List[Dict[str, Any]] = list(conftests or [])
-        self.fixturenames: List[str] = list(fixturenames or [])
+        self._conftests: List[Dict[str, Any]] = list(conftests) if conftests else []
+        self.fixturenames: List[str] = list(fixturenames) if fixturenames else []
         self.user_properties: List[Tuple[str, Any]] = []
         self._xml_attributes: List[Tuple[str, str]] = []
         self.stash = _Stash()
@@ -175,28 +176,51 @@ class _TestNode:
             lineno = doctest_obj.lineno
             domain = f"[doctest] {name}"
         else:
-            try:
-                _, raw_lineno = inspect.getsourcelines(func) if func is not None else (None, None)
-                lineno = raw_lineno - 1 if raw_lineno is not None and raw_lineno > 0 else raw_lineno
-            except Exception:
-                lineno = None
+            lineno = None
+            if func is not None:
+                target = func
+                if hasattr(func, "__wrapped__"):
+                    try:
+                        target = inspect.unwrap(func)
+                    except Exception:
+                        target = func
+                code = getattr(target, "__code__", None)
+                if code is not None:
+                    raw_lineno = code.co_firstlineno
+                    lineno = raw_lineno - 1 if raw_lineno > 0 else raw_lineno
+                else:
+                    try:
+                        _, raw_lineno = inspect.getsourcelines(target)
+                        lineno = raw_lineno - 1 if raw_lineno is not None and raw_lineno > 0 else raw_lineno
+                    except Exception:
+                        lineno = None
             domain = f"{cls.__name__}.{name}" if cls is not None else name
         self.location: Tuple[str, Optional[int], str] = (rel_path, lineno, domain)
 
-        merged_params = dict(callspec_params)
-        merged_params.update(indirect_params)
-        for k, (_, v) in fixture_param_choices.items():
-            if isinstance(k, str):
-                merged_params.setdefault(k, v)
-        if merged_params:
-            id_part = name[name.find("[") + 1 : -1] if "[" in name and name.endswith("]") else ""
-            self.callspec = _CallSpec(merged_params, id_part)
+        if callspec_params or indirect_params or fixture_param_choices:
+            merged_params = dict(callspec_params)
+            if indirect_params:
+                merged_params.update(indirect_params)
+            for k, (_, v) in fixture_param_choices.items():
+                if isinstance(k, str):
+                    merged_params.setdefault(k, v)
+            if merged_params:
+                id_part = name[name.find("[") + 1 : -1] if "[" in name and name.endswith("]") else ""
+                self.callspec = _CallSpec(merged_params, id_part)
 
         self.keywords: Dict[str, Any] = {m.name: m for m in self.own_markers}
         self.keywords[name] = 1
         if cls is not None:
             self.keywords[cls.__name__] = 1
         self.keywords[os.path.basename(rel_path)] = 1
+
+    @property
+    def path(self) -> pathlib.Path:
+        if self._path is None:
+            import pathlib
+
+            self._path = pathlib.Path(self.abs_path)
+        return self._path
 
     def repr_failure(self, excinfo: Any, style: Optional[str] = None) -> str:
         """The failure text for `excinfo` (any object with `type`, `value`, `tb`), as in reports."""

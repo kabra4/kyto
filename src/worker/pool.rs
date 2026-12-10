@@ -129,7 +129,7 @@ pub fn run_test_modules<R, F, L, P>(
 ) -> Result<RunOutcome>
 where
     R: Fn(&[String], usize) + Send + Sync,
-    F: Fn(&TestResultRecord) + Send + Sync,
+    F: Fn(&[TestResultRecord]) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
 {
@@ -195,7 +195,7 @@ where
             )?;
             on_ready(&ctrl.report_header, 1);
             for rec in parse_error_records {
-                on_result(&rec);
+                on_result(std::slice::from_ref(&rec));
                 initial_results.push(rec);
             }
             let was_interrupted = interrupted.load(Ordering::SeqCst);
@@ -217,7 +217,7 @@ where
                 &on_live_log,
             );
             for rec in out.errors {
-                on_result(&rec);
+                on_result(std::slice::from_ref(&rec));
                 initial_results.push(rec);
             }
             return Ok(RunOutcome {
@@ -235,7 +235,7 @@ where
         }
         on_ready(&[], 1);
         for rec in parse_error_records {
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             initial_results.push(rec);
         }
         return Ok(RunOutcome {
@@ -341,7 +341,7 @@ fn run_module_queue_pool<R, F, L, P>(
 ) -> Result<RunOutcome>
 where
     R: Fn(&[String], usize) + Send + Sync,
-    F: Fn(&TestResultRecord) + Send + Sync,
+    F: Fn(&[TestResultRecord]) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
 {
@@ -393,7 +393,7 @@ where
             if rec.outcome.is_failure() {
                 failures_count.fetch_add(1, Ordering::SeqCst);
             }
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
     }
@@ -463,12 +463,13 @@ where
                     on_ready_ref(&worker.report_header, num_workers);
                     let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
                     for rec in errs {
-                        on_result_ref(&rec);
+                        on_result_ref(std::slice::from_ref(&rec));
                         results_acc.lock().unwrap().push(rec);
                     }
                 }
 
                 let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
+                let mut strict_tracking = cfg.timeout.is_some();
 
                 while !stop_flag.load(Ordering::SeqCst) && !interrupted.load(Ordering::SeqCst) {
                     let job = {
@@ -587,8 +588,29 @@ where
                                             }
                                         }
                                     }
-                                    on_result_ref(&rec);
+                                    on_result_ref(std::slice::from_ref(&rec));
                                     results_acc.lock().unwrap().push(rec);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::TestResults {
+                                    results: batch,
+                                })) => {
+                                    active_test = None;
+                                    for rec in &batch {
+                                        if !rec.is_subtest {
+                                            completed_nodeids.push(rec.nodeid.clone());
+                                            if rec.outcome.is_failure() {
+                                                let new_f =
+                                                    failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                                if let Some(mf) = cfg.maxfail {
+                                                    if new_f >= mf {
+                                                        stop_flag.store(true, Ordering::SeqCst);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    on_result_ref(&batch);
+                                    results_acc.lock().unwrap().extend(batch);
                                 }
                                 Ok(ReadEventResult::Event(WorkerEvent::ModuleDone {
                                     deselected,
@@ -623,7 +645,7 @@ where
                                             &interrupted,
                                         );
                                     }
-                                    on_result_ref(&rec);
+                                    on_result_ref(std::slice::from_ref(&rec));
                                     results_acc.lock().unwrap().push(rec);
 
                                     worker.kill_and_wait();
@@ -651,6 +673,23 @@ where
                                         worker.kill_and_wait();
                                         break 'module_loop;
                                     }
+                                    if !strict_tracking && active_test.is_none() {
+                                        strict_tracking = true;
+                                        worker.kill_and_wait();
+                                        match WorkerProcess::spawn_strict(
+                                            cfg,
+                                            worker_script,
+                                            initial_conftests,
+                                            &worker_id,
+                                            inherit_tty,
+                                            emit_logreports,
+                                            &interrupted,
+                                        ) {
+                                            Ok(w) => worker = w,
+                                            Err(_) => break 'module_loop,
+                                        }
+                                        continue 'module_loop;
+                                    }
                                     let crashed_id = active_test
                                         .take()
                                         .map(|(id, _)| id)
@@ -671,7 +710,7 @@ where
                                             &interrupted,
                                         );
                                     }
-                                    on_result_ref(&rec);
+                                    on_result_ref(std::slice::from_ref(&rec));
                                     results_acc.lock().unwrap().push(rec);
 
                                     worker.kill_and_wait();
@@ -682,15 +721,28 @@ where
                                         break 'module_loop;
                                     }
                                     retries_for_crash += 1;
-                                    match WorkerProcess::spawn_xdist_worker(
-                                        cfg,
-                                        worker_script,
-                                        initial_conftests,
-                                        &worker_id,
-                                        inherit_tty,
-                                        emit_logreports,
-                                        &interrupted,
-                                    ) {
+                                    let respawn = if strict_tracking {
+                                        WorkerProcess::spawn_strict(
+                                            cfg,
+                                            worker_script,
+                                            initial_conftests,
+                                            &worker_id,
+                                            inherit_tty,
+                                            emit_logreports,
+                                            &interrupted,
+                                        )
+                                    } else {
+                                        WorkerProcess::spawn_xdist_worker(
+                                            cfg,
+                                            worker_script,
+                                            initial_conftests,
+                                            &worker_id,
+                                            inherit_tty,
+                                            emit_logreports,
+                                            &interrupted,
+                                        )
+                                    };
+                                    match respawn {
                                         Ok(w) => worker = w,
                                         Err(_) => break 'module_loop,
                                     }
@@ -755,7 +807,7 @@ fn run_each_pool<R, F, L, P>(
 ) -> Result<RunOutcome>
 where
     R: Fn(&[String], usize) + Send + Sync,
-    F: Fn(&TestResultRecord) + Send + Sync,
+    F: Fn(&[TestResultRecord]) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
 {
@@ -799,7 +851,7 @@ where
             if rec.outcome.is_failure() {
                 failures_count.fetch_add(1, Ordering::SeqCst);
             }
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
     }
@@ -864,12 +916,13 @@ where
                     on_ready_ref(&worker.report_header, num_workers);
                     let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
                     for rec in errs {
-                        on_result_ref(&rec);
+                        on_result_ref(std::slice::from_ref(&rec));
                         results_acc.lock().unwrap().push(rec);
                     }
                 }
 
                 let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
+                let mut strict_tracking = cfg.timeout.is_some();
                 let mut completed_nodeids: Vec<String> = Vec::new();
                 let mut retries_for_crash = 0usize;
 
@@ -970,8 +1023,29 @@ where
                                         }
                                     }
                                 }
-                                on_result_ref(&rec);
+                                on_result_ref(std::slice::from_ref(&rec));
                                 results_acc.lock().unwrap().push(rec);
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::TestResults {
+                                results: batch,
+                            })) => {
+                                active_test = None;
+                                for rec in &batch {
+                                    if !rec.is_subtest {
+                                        completed_nodeids.push(rec.nodeid.clone());
+                                        if rec.outcome.is_failure() {
+                                            let new_f =
+                                                failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                            if let Some(mf) = cfg.maxfail {
+                                                if new_f >= mf {
+                                                    stop_flag.store(true, Ordering::SeqCst);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                on_result_ref(&batch);
+                                results_acc.lock().unwrap().extend(batch);
                             }
                             Ok(ReadEventResult::Event(WorkerEvent::SessionRunDone {
                                 deselected,
@@ -1007,7 +1081,7 @@ where
                                         &interrupted,
                                     );
                                 }
-                                on_result_ref(&rec);
+                                on_result_ref(std::slice::from_ref(&rec));
                                 results_acc.lock().unwrap().push(rec);
 
                                 worker.kill_and_wait();
@@ -1035,6 +1109,23 @@ where
                                     worker.kill_and_wait();
                                     break 'session_loop;
                                 }
+                                if !strict_tracking && active_test.is_none() {
+                                    strict_tracking = true;
+                                    worker.kill_and_wait();
+                                    match WorkerProcess::spawn_strict(
+                                        cfg,
+                                        worker_script,
+                                        initial_conftests,
+                                        &worker_id,
+                                        false,
+                                        emit_logreports,
+                                        &interrupted,
+                                    ) {
+                                        Ok(w) => worker = w,
+                                        Err(_) => break 'session_loop,
+                                    }
+                                    continue 'session_loop;
+                                }
                                 let crashed_id = active_test
                                     .take()
                                     .map(|(id, _)| id)
@@ -1055,7 +1146,7 @@ where
                                         &interrupted,
                                     );
                                 }
-                                on_result_ref(&rec);
+                                on_result_ref(std::slice::from_ref(&rec));
                                 results_acc.lock().unwrap().push(rec);
 
                                 worker.kill_and_wait();
@@ -1066,15 +1157,28 @@ where
                                     break 'session_loop;
                                 }
                                 retries_for_crash += 1;
-                                match WorkerProcess::spawn_xdist_worker(
-                                    cfg,
-                                    worker_script,
-                                    initial_conftests,
-                                    &worker_id,
-                                    false,
-                                    emit_logreports,
-                                    &interrupted,
-                                ) {
+                                let respawn = if strict_tracking {
+                                    WorkerProcess::spawn_strict(
+                                        cfg,
+                                        worker_script,
+                                        initial_conftests,
+                                        &worker_id,
+                                        false,
+                                        emit_logreports,
+                                        &interrupted,
+                                    )
+                                } else {
+                                    WorkerProcess::spawn_xdist_worker(
+                                        cfg,
+                                        worker_script,
+                                        initial_conftests,
+                                        &worker_id,
+                                        false,
+                                        emit_logreports,
+                                        &interrupted,
+                                    )
+                                };
+                                match respawn {
                                     Ok(w) => worker = w,
                                     Err(_) => break 'session_loop,
                                 }
@@ -1175,7 +1279,7 @@ fn run_scheduled_items_pool<R, F, L, P>(
 ) -> Result<RunOutcome>
 where
     R: Fn(&[String], usize) + Send + Sync,
-    F: Fn(&TestResultRecord) + Send + Sync,
+    F: Fn(&[TestResultRecord]) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
 {
@@ -1483,11 +1587,11 @@ where
             on_ready(&[], 1);
         }
         for rec in parse_error_records {
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results.push(rec);
         }
         for rec in pre_collect_errors {
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results.push(rec);
         }
 
@@ -1517,7 +1621,7 @@ where
             });
             for out in extra_outs {
                 for rec in out.errors {
-                    on_result(&rec);
+                    on_result(std::slice::from_ref(&rec));
                     results.push(rec);
                 }
                 testsuite_properties.extend(out.testsuite_properties);
@@ -1534,7 +1638,7 @@ where
                 &on_live_log,
             );
             for rec in out.errors {
-                on_result(&rec);
+                on_result(std::slice::from_ref(&rec));
                 results.push(rec);
             }
             if !has_controller {
@@ -1562,7 +1666,7 @@ where
                 &on_live_log,
             );
             for rec in out.errors {
-                on_result(&rec);
+                on_result(std::slice::from_ref(&rec));
                 results.push(rec);
             }
             terminal_summary = out.terminal_summary;
@@ -1636,7 +1740,7 @@ where
             if rec.outcome.is_failure() {
                 failures_count.fetch_add(1, Ordering::SeqCst);
             }
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
         for rec in pre_collect_errors {
@@ -1652,7 +1756,7 @@ where
                     }
                 }
             }
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
     } else if let Some(pre) = pre_workers.first().and_then(|s| s.as_ref()) {
@@ -1668,7 +1772,7 @@ where
             if rec.outcome.is_failure() {
                 failures_count.fetch_add(1, Ordering::SeqCst);
             }
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
         for rec in pre_collect_errors {
@@ -1684,7 +1788,7 @@ where
                     }
                 }
             }
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
     }
@@ -1781,12 +1885,13 @@ where
                     on_ready_ref(&worker.report_header, num_workers);
                     let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
                     for rec in errs {
-                        on_result_ref(&rec);
+                        on_result_ref(std::slice::from_ref(&rec));
                         results_acc.lock().unwrap().push(rec);
                     }
                 }
 
                 let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
+                let mut strict_tracking = cfg.timeout.is_some();
 
                 while !stop_flag.load(Ordering::SeqCst) && !interrupted.load(Ordering::SeqCst) {
                     let Some(unit) = dispatch_ref.next_unit(widx) else {
@@ -1966,8 +2071,29 @@ where
                                             }
                                         }
                                     }
-                                    on_result_ref(&rec);
+                                    on_result_ref(std::slice::from_ref(&rec));
                                     results_acc.lock().unwrap().push(rec);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::TestResults {
+                                    results: batch,
+                                })) => {
+                                    active_test = None;
+                                    for rec in &batch {
+                                        if !rec.is_subtest {
+                                            completed_nodeids.push(rec.nodeid.clone());
+                                            if rec.outcome.is_failure() {
+                                                let new_f =
+                                                    failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                                if let Some(mf) = cfg.maxfail {
+                                                    if new_f >= mf {
+                                                        stop_flag.store(true, Ordering::SeqCst);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    on_result_ref(&batch);
+                                    results_acc.lock().unwrap().extend(batch);
                                 }
                                 Ok(ReadEventResult::Event(WorkerEvent::ItemsDone {
                                     deselected,
@@ -2013,7 +2139,7 @@ where
                                             &interrupted,
                                         );
                                     }
-                                    on_result_ref(&rec);
+                                    on_result_ref(std::slice::from_ref(&rec));
                                     results_acc.lock().unwrap().push(rec);
 
                                     worker.kill_and_wait();
@@ -2046,6 +2172,25 @@ where
                                         worker.kill_and_wait();
                                         break 'unit_loop;
                                     }
+                                    if !strict_tracking && active_test.is_none() {
+                                        strict_tracking = true;
+                                        worker.kill_and_wait();
+                                        sent_modules.clear();
+                                        session_loaded = false;
+                                        match WorkerProcess::spawn_strict(
+                                            cfg,
+                                            worker_script,
+                                            initial_conftests,
+                                            &worker_id,
+                                            false,
+                                            emit_logreports,
+                                            &interrupted,
+                                        ) {
+                                            Ok(w) => worker = w,
+                                            Err(_) => break 'unit_loop,
+                                        }
+                                        continue 'unit_loop;
+                                    }
                                     let crashed_id = active_test
                                         .take()
                                         .map(|(id, _)| id)
@@ -2066,7 +2211,7 @@ where
                                             &interrupted,
                                         );
                                     }
-                                    on_result_ref(&rec);
+                                    on_result_ref(std::slice::from_ref(&rec));
                                     results_acc.lock().unwrap().push(rec);
 
                                     worker.kill_and_wait();
@@ -2079,15 +2224,28 @@ where
                                         break 'unit_loop;
                                     }
                                     retries_for_crash += 1;
-                                    match WorkerProcess::spawn_xdist_worker(
-                                        cfg,
-                                        worker_script,
-                                        initial_conftests,
-                                        &worker_id,
-                                        false,
-                                        emit_logreports,
-                                        &interrupted,
-                                    ) {
+                                    let respawn = if strict_tracking {
+                                        WorkerProcess::spawn_strict(
+                                            cfg,
+                                            worker_script,
+                                            initial_conftests,
+                                            &worker_id,
+                                            false,
+                                            emit_logreports,
+                                            &interrupted,
+                                        )
+                                    } else {
+                                        WorkerProcess::spawn_xdist_worker(
+                                            cfg,
+                                            worker_script,
+                                            initial_conftests,
+                                            &worker_id,
+                                            false,
+                                            emit_logreports,
+                                            &interrupted,
+                                        )
+                                    };
+                                    match respawn {
                                         Ok(w) => worker = w,
                                         Err(_) => break 'unit_loop,
                                     }
@@ -2163,7 +2321,7 @@ fn finish_worker_thread(
     failures_count: &AtomicUsize,
     interrupted: &AtomicBool,
     on_live_log: &dyn Fn(&str, &str, &str),
-    on_result: &dyn Fn(&TestResultRecord),
+    on_result: &dyn Fn(&[TestResultRecord]),
     results_acc: &Mutex<Vec<TestResultRecord>>,
     testsuite_props_acc: &Mutex<Vec<(String, String)>>,
 ) -> Option<WorkerProcess> {
@@ -2181,7 +2339,7 @@ fn finish_worker_thread(
     };
     let out = worker.shutdown_with_summary(exitstatus, None, interrupted, on_live_log);
     for rec in out.errors {
-        on_result(&rec);
+        on_result(std::slice::from_ref(&rec));
         results_acc.lock().unwrap().push(rec);
     }
     if !out.testsuite_properties.is_empty() {
@@ -2206,7 +2364,7 @@ fn finalize_pool_outcome(
     interrupted: Arc<AtomicBool>,
     runtime_info: RuntimeInfoSlot,
     first_err: Arc<Mutex<Option<anyhow::Error>>>,
-    on_result: &dyn Fn(&TestResultRecord),
+    on_result: &dyn Fn(&[TestResultRecord]),
     on_live_log: &dyn Fn(&str, &str, &str),
 ) -> Result<RunOutcome> {
     let was_interrupted = interrupted.load(Ordering::SeqCst);
@@ -2240,7 +2398,7 @@ fn finalize_pool_outcome(
             on_live_log,
         );
         for rec in out.errors {
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
         if !out.testsuite_properties.is_empty() {
@@ -2260,7 +2418,7 @@ fn finalize_pool_outcome(
         };
         let out = worker.shutdown_with_summary(exitstatus, input, &interrupted, on_live_log);
         for rec in out.errors {
-            on_result(&rec);
+            on_result(std::slice::from_ref(&rec));
             results_acc.lock().unwrap().push(rec);
         }
         if !out.testsuite_properties.is_empty() {

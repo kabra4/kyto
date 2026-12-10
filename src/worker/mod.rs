@@ -26,3 +26,4 @@ pub use results::{
     DynamicCollectionResult, FixtureListing, ParsedCustomOptions, RunOutcome,
     SessionCollectionResult,
 };
+pub use schedule::cap_auto_workers;

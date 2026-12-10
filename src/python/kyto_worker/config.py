@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import argparse
-import pathlib
-import shlex
+import types
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from kyto_worker.hooks import _HookManager, _PluginManager
@@ -13,6 +11,7 @@ from kyto_worker.outcomes import _KytoSkipped
 from kyto_worker.shim_types import _Stash
 
 if TYPE_CHECKING:
+    import pathlib
     from kyto_worker.nodes import _TestNode
     from kyto_worker.tmp_cache import _UserCache
 
@@ -71,21 +70,41 @@ class _KytoConfigObj:
         config_file: Optional[str] = None,
         raw_args: Optional[Sequence[str]] = None,
     ) -> None:
-        self.rootpath = pathlib.Path(rootdir)
+        self._rootpath: Optional[pathlib.Path] = None
         self.rootdir = rootdir
-        self.inipath = pathlib.Path(config_file) if config_file else None
+        self._config_file = config_file
+        self._inipath_resolved = False
+        self._inipath: Optional[pathlib.Path] = None
         self.cache = cache
         self._parser = parser
         self._hook_manager = hook_manager
         self.hook = hook_manager.proxy
         self.pluginmanager = _PluginManager(hook_manager)
         self.stash = _Stash()
-        self.option = argparse.Namespace()
+        self.option: Any = types.SimpleNamespace()
         self._ini_values: Dict[str, Any] = dict(ini_values or {})
         self.invocation_params = _InvocationParams(raw_args or [], rootdir)
         self.args: List[str] = list(raw_args or [])
 
-    def set_parsed_options(self, ns: argparse.Namespace) -> None:
+    @property
+    def rootpath(self) -> pathlib.Path:
+        if self._rootpath is None:
+            import pathlib
+
+            self._rootpath = pathlib.Path(self.rootdir)
+        return self._rootpath
+
+    @property
+    def inipath(self) -> Optional[pathlib.Path]:
+        if not self._inipath_resolved:
+            self._inipath_resolved = True
+            if self._config_file:
+                import pathlib
+
+                self._inipath = pathlib.Path(self._config_file)
+        return self._inipath
+
+    def set_parsed_options(self, ns: Any) -> None:
         self.option = ns
 
     def getoption(self, name: str, default: Any = _OPTION_NOTSET, skip: bool = False) -> Any:
@@ -148,6 +167,8 @@ class _KytoConfigObj:
                 return [str(x) for x in raw]
             text = str(raw)
             try:
+                import shlex
+
                 return shlex.split(text)
             except ValueError:
                 return text.split()

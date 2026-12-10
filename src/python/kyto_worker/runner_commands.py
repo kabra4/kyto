@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import inspect
-import logging
 import os
 import sys
-import traceback
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kyto_worker.fixtures import _extract_fixture_def
 from kyto_worker.nodes import _TestReport
 from kyto_worker.outcomes import _MODULE_LEVEL_SKIP_ERROR
-from kyto_worker.terminal import _TerminalReporter, build_stats
 from kyto_worker.tracebacks import _format_traceback
 
 if TYPE_CHECKING:
@@ -179,44 +176,66 @@ class _RunnerCommandsMixin:
         failures_seen = 0
 
         # Pre-filter skipped nodeids (e.g. already completed before a timeout respawn)
-        runnable_nodes = [n for n in nodes if n.nodeid not in skip_set]
+        runnable_nodes = [n for n in nodes if n.nodeid not in skip_set] if skip_set else nodes
         total = len(runnable_nodes)
+        if not total:
+            return
 
-        for idx, node in enumerate(runnable_nodes):
-            if maxfail_rem is not None and failures_seen >= maxfail_rem:
-                break
-            if self._pdb_quit_requested:
-                break
-            if self.session is not None and (self.session.shouldstop or self.session.shouldfail):
-                break
+        if (
+            self._persistent_caplog is not None
+            or self._log_level is not None
+            or self._log_cli_level is not None
+            or "logging" in sys.modules
+        ):
+            self._ensure_persistent_caplog().attach()
 
-            next_node = runnable_nodes[idx + 1] if idx + 1 < total else None
-            is_last = whole_session and (idx == total - 1)
+        self._in_test_execution = True
+        timeout_enabled = self.timeout_enabled
+        try:
+            for idx, node in enumerate(runnable_nodes):
+                if maxfail_rem is not None and failures_seen >= maxfail_rem:
+                    break
+                if self._pdb_quit_requested:
+                    break
+                if self.session is not None and (self.session.shouldstop or self.session.shouldfail):
+                    break
 
-            self.send({"event": "test_start", "nodeid": node.nodeid})
-            self._log_item_hook("pytest_runtest_logstart", node)
+                next_node = runnable_nodes[idx + 1] if idx + 1 < total else None
+                is_last = whole_session and (idx == total - 1)
 
-            attempts = 0
-            while True:
-                res, sub_recs = self._run_single_node(
-                    node,
-                    node._conftests,
-                    ut_class_setup_done,
-                    next_node=next_node,
-                    is_last_in_session=is_last,
-                )
-                if res["outcome"] in ("failed", "error") and attempts < reruns:
-                    attempts += 1
-                    continue
-                res["reruns"] = attempts
-                break
-            self._log_item_hook("pytest_runtest_logfinish", node)
+                if timeout_enabled:
+                    self.send({"event": "test_start", "nodeid": node.nodeid})
+                if self.hook_manager._has_any_runtest_hook:
+                    self._log_item_hook("pytest_runtest_logstart", node)
 
-            for srec in sub_recs:
-                self.send(srec)
-            if res["outcome"] in ("failed", "error"):
-                failures_seen += 1
-            self.send(res)
+                attempts = 0
+                while True:
+                    res, sub_recs = self._run_single_node(
+                        node,
+                        node._conftests,
+                        ut_class_setup_done,
+                        next_node=next_node,
+                        is_last_in_session=is_last,
+                    )
+                    if res["outcome"] in ("failed", "error") and attempts < reruns:
+                        attempts += 1
+                        continue
+                    res["reruns"] = attempts
+                    break
+                if self.hook_manager._has_any_runtest_hook:
+                    self._log_item_hook("pytest_runtest_logfinish", node)
+
+                if sub_recs:
+                    for srec in sub_recs:
+                        self.send(srec)
+                if res["outcome"] in ("failed", "error"):
+                    failures_seen += 1
+                self._send_test_result(res)
+        finally:
+            self._in_test_execution = False
+            self._flush_result_batch()
+            if self._persistent_caplog is not None:
+                self._persistent_caplog.detach()
 
     def handle_run_module(self, cmd: Dict[str, Any]) -> None:
         rel_path = cmd["rel_path"]
@@ -650,6 +669,8 @@ class _RunnerCommandsMixin:
                     allowed_conftest_ids=self._conftest_ids_for_nodeid(nodeid),
                 )
             except Exception:
+                import traceback
+
                 traceback.print_exc(file=sys.__stderr__)
         self.send({"event": "log_report_done"})
 
@@ -691,7 +712,12 @@ class _RunnerCommandsMixin:
         if errors and exitstatus == 0:
             exitstatus = 1
 
-        exit_code_val = _coerce_exit_code(exitstatus)
+        need_exit_enum = (
+            "pytest" in sys.modules
+            or self.hook_manager.has_hooks("pytest_sessionfinish")
+            or self.hook_manager.has_hooks("pytest_terminal_summary")
+        )
+        exit_code_val = _coerce_exit_code(exitstatus) if need_exit_enum else exitstatus
         session_exitstatus: Optional[int] = None
 
         # Run `pytest_sessionfinish(session, exitstatus)` then `pytest_unconfigure(config)`
@@ -746,6 +772,8 @@ class _RunnerCommandsMixin:
         terminal_summary = ""
         summary_results = cmd_dict.get("summary_results")
         if summary_results is not None and self.hook_manager.has_hooks("pytest_terminal_summary"):
+            from kyto_worker.terminal import _TerminalReporter, build_stats
+
             reporter = _TerminalReporter(self.config_obj, build_stats(summary_results))
             try:
                 self.hook_manager.call_hook(
@@ -801,10 +829,18 @@ class _RunnerCommandsMixin:
             sys.breakpointhook = self._orig_breakpointhook
             self._orig_breakpointhook = None
 
+        if self._persistent_caplog is not None:
+            self._persistent_caplog.detach()
+            self._persistent_caplog = None
+
         if self._live_log_handler is not None:
+            import logging
+
             logging.getLogger().removeHandler(self._live_log_handler)
             self._live_log_handler = None
         if self._saved_root_log_level is not None:
+            import logging
+
             logging.getLogger().setLevel(self._saved_root_log_level)
             self._saved_root_log_level = None
 
@@ -812,10 +848,12 @@ class _RunnerCommandsMixin:
             self.cov_tracer.stop()
             self.cov_tracer = None
 
-        self._anyio_manager.close_all()
+        if self._anyio_manager is not None:
+            self._anyio_manager.close_all()
         if self._active_loop is not None and not self._active_loop.is_closed():
             self._active_loop.close()
-        self.tmp_path_factory.cleanup()
+        if self._tmp_path_factory is not None:
+            self._tmp_path_factory.cleanup()
         done_payload: Dict[str, Any] = {
             "event": "session_done",
             "errors": errors,

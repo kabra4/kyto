@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
-import argparse
-import pathlib
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from kyto_worker.outcomes import _KytoUsageError
+
+if TYPE_CHECKING:
+    import argparse
+    import pathlib
 
 
 _OPTION_NOTSET = object()
 
 
-class _SilentArgParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:  # type: ignore[override]
-        raise _KytoUsageError(message)
+def _make_silent_arg_parser() -> Any:
+    import argparse
 
-    def exit(self, status: int = 0, message: Optional[str] = None) -> None:  # type: ignore[override]
-        raise _KytoUsageError(message or f"argument parsing failed (status {status})")
+    class _SilentArgParser(argparse.ArgumentParser):
+        def error(self, message: str) -> None:  # type: ignore[override]
+            raise _KytoUsageError(message)
+
+        def exit(self, status: int = 0, message: Optional[str] = None) -> None:  # type: ignore[override]
+            raise _KytoUsageError(message or f"argument parsing failed (status {status})")
+
+    return _SilentArgParser(prog="kyto", add_help=False, conflict_handler="resolve")
 
 
 class _OptionGroup:
@@ -42,7 +49,7 @@ class _Parser:
     }
 
     def __init__(self) -> None:
-        self._ap = _SilentArgParser(prog="kyto", add_help=False, conflict_handler="resolve")
+        self._ap: Any = None
         self._groups: Dict[str, _OptionGroup] = {}
         self._opt_to_dest: Dict[str, str] = {}
         self._registered_opts: List[Tuple[Tuple[str, ...], Dict[str, Any]]] = []
@@ -54,6 +61,8 @@ class _Parser:
         return self._groups[name]
 
     def addoption(self, *opts: str, **attrs: Any) -> None:
+        if self._ap is None:
+            self._ap = _make_silent_arg_parser()
         kw = dict(attrs)
         t = kw.get("type")
         if isinstance(t, str) and t in self._TYPE_ALIASES:
@@ -91,9 +100,9 @@ class _Parser:
                 default = ""
         self._ini_specs[name] = (ini_type, default)
 
-    def parse_options(self, tokens: Sequence[str], strict_unknown: bool = True) -> Tuple[argparse.Namespace, List[str]]:
+    def parse_options(self, tokens: Sequence[str], strict_unknown: bool = True) -> Tuple[Any, List[str]]:
         """Parse CLI tokens using registered options, returning `(namespace, remaining_positionals)`."""
-        ap = _SilentArgParser(prog="kyto", add_help=False, conflict_handler="resolve")
+        ap = _make_silent_arg_parser()
         for opts, kw in self._registered_opts:
             ap.add_argument(*opts, **kw)
         ap.add_argument("__kyto_targets__", nargs="*")
@@ -116,4 +125,13 @@ class _Parser:
 class _InvocationParams:
     def __init__(self, args: Sequence[str], rootdir: str) -> None:
         self.args = tuple(args)
-        self.dir = pathlib.Path(rootdir)
+        self._rootdir = rootdir
+        self._dir: Optional[pathlib.Path] = None
+
+    @property
+    def dir(self) -> pathlib.Path:
+        if self._dir is None:
+            import pathlib
+
+            self._dir = pathlib.Path(self._rootdir)
+        return self._dir

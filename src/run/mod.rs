@@ -425,7 +425,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     // pytest-shard: a bad value is a usage error; `id >= total` raises inside its
     // `pytest_collection_modifyitems`, which pytest reports as an internal error.
-    let sharded = match cli.resolve_shard() {
+    let num_shards = match cli.resolve_shard() {
         Ok(s) if s.id >= s.total => {
             eprintln!(
                 "kyto: error: --shard-id ({}) must be less than --num-shards ({})",
@@ -433,12 +433,13 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             );
             return Ok(exit_code::INTERNAL_ERROR);
         }
-        Ok(s) => s.total > 1,
+        Ok(s) => s.total,
         Err(err_msg) => {
             eprintln!("kyto: error: {err_msg}");
             return Ok(exit_code::USAGE_ERROR);
         }
     };
+    let sharded = num_shards > 1;
     if let Err(err_msg) = resolve_random_order(&mut cli, pctx.is_disabled("random_order")) {
         eprintln!("kyto: error: {err_msg}");
         return Ok(exit_code::USAGE_ERROR);
@@ -846,6 +847,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
     };
 
+    let xdist_plan = worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards);
+
     let mut runtime_cfg = build_worker_runtime_config(
         &cli,
         &config,
@@ -928,8 +931,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 println!("stepwise: {}", plan.status);
             }
         },
-        |rec| {
-            reporter.on_test_result(rec);
+        |recs| {
+            reporter.on_test_results(recs);
         },
         |nodeid, phase, line| {
             reporter.on_live_log(nodeid, phase, line);
