@@ -1,0 +1,14 @@
+docs/plugin-roadmap.md
+  h_6181359c4b34ed 1-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8a1f746812efdff459a4a7e9e29ae1b985bc2af3",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
