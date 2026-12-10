@@ -11,6 +11,7 @@ mod django;
 mod doctests;
 mod doctor;
 mod fail_slow;
+mod dotenv;
 mod fallback;
 mod fixtures;
 mod import_modes;

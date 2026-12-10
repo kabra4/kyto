@@ -104,6 +104,8 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             // `pytest-fail-slow` (entry point `fail-slow`, module `pytest_fail_slow`)
             | "pytest-fail-slow"
             | "fail-slow"
+            | "pytest-dotenv"
+            | "dotenv"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"

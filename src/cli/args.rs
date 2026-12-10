@@ -425,6 +425,9 @@ pub struct Cli {
     /// Total number of shards (pytest-shard)
     #[arg(long = "num-shards", value_name = "N", allow_negative_numbers = true)]
     pub num_shards: Option<String>,
+    /// Load this .env file, overriding existing environment variables (pytest-dotenv)
+    #[arg(long = "envfile", value_name = "PATH")]
+    pub envfile: Option<String>,
 
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]

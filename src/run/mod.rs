@@ -148,6 +148,18 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         PluginScanResult::default()
     };
 
+    // Native pytest-dotenv: its `.env` rules join the pytest-env rules that workers apply.
+    let dotenv_active = native_plugin_active(
+        "pytest-dotenv",
+        &config,
+        &pctx,
+        check_fallback.then_some(&plugin_scan),
+        resolved_py.as_ref(),
+    );
+    if dotenv_active {
+        config.apply_dotenv(cli.envfile.as_deref());
+    }
+
     let facts = doctor::Facts {
         config: &config,
         python: resolved_py.as_ref(),
@@ -170,6 +182,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         {
             return fall_back(&cli, &facts, &reason, &in_pdb);
         }
+    }
+
+    // `--envfile` needs pytest-dotenv (newer pytest-env has its own); without it, pytest decides.
+    if cli.envfile.is_some() && !dotenv_active {
+        if check_fallback {
+            let reason = FallbackReason::new("--envfile without pytest-dotenv");
+            return fall_back(&cli, &facts, &reason, &in_pdb);
+        }
+        eprintln!("kyto: error: unrecognized arguments: --envfile");
+        return Ok(exit_code::USAGE_ERROR);
     }
 
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
@@ -1038,4 +1060,32 @@ fn django_may_be_active(
                 .iter()
                 .any(|p| p.dist_name.eq_ignore_ascii_case("pytest-django")));
     configured || installed
+}
+
+/// True when the `pytest11` plugin `dist` is installed and not disabled (`-p no:...`), so pytest
+/// would load it. `scan` is `None` when the fallback scan was skipped (`--fallback=never`).
+fn native_plugin_active(
+    dist: &str,
+    config: &KytoConfig,
+    pctx: &PluginContext,
+    scan: Option<&PluginScanResult>,
+    python: Option<&worker::ResolvedPython>,
+) -> bool {
+    if pctx.autoload_disabled {
+        return pctx.is_explicitly_enabled(dist);
+    }
+    let rescan;
+    let scan = match scan {
+        Some(scan) => scan,
+        None => {
+            let Some(py) = python else { return false };
+            rescan =
+                scan_installed_pytest_plugins(&py.path, &config.rootdir, &config.pythonpath, false);
+            &rescan
+        }
+    };
+    scan.installed.iter().any(|p| {
+        crate::fallback::normalize_plugin_name(&p.dist_name) == dist
+            && !pctx.is_suppressed(&p.entry_point, &p.dist_name)
+    })
 }
