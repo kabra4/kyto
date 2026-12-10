@@ -1,0 +1,81 @@
+src/python/kyto_worker/hypothesis_plugin.py
+  s_a041e326f87a4b::t_664f5999526dd5 1-385
+  s_a041e326f87a4b::t_5dadcfa357a76e 386-419
+tests/integration/hypothesis.rs
+  s_a041e326f87a4b::t_8eb37aab0c292a 1-287
+  s_a041e326f87a4b::t_4184c239f6c62b 288-350
+.github/workflows/ci.yml
+  s_a041e326f87a4b::t_3861afd6e402cd 42-43,57-58
+README.md
+  s_a041e326f87a4b::t_b7874d5df762b4 32,158,251
+ci/Dockerfile
+  s_a041e326f87a4b::t_1c906d532645ca 2-3,12,18
+ci/local.sh
+  s_a041e326f87a4b::t_e572caf5a277d8 28,40,43
+docs/plugin-roadmap.md
+  s_a041e326f87a4b::t_5c16b608a62bdf 5,57
+src/cli/args.rs
+  s_a041e326f87a4b::t_b276a0df469e87 6,485-508,556-589
+src/discover/mod.rs
+  s_a041e326f87a4b::t_ca82a822ff19ad 68-70,509-514,530,572-573,578-581
+src/fallback/checks.rs
+  s_a041e326f87a4b::t_86994dfd6fc731 102-103
+src/fallback/plugins.rs
+  s_a041e326f87a4b::t_06d337d2a9e05e 125-127,345-348
+src/protocol.rs
+  s_a041e326f87a4b::t_80340fa0e50f1c 72-92,298-299,458-465
+src/python/kyto_worker/nodes.py
+  s_a041e326f87a4b::t_95aa4893612dff 187-194
+src/python/kyto_worker/plugins.py
+  s_a041e326f87a4b::t_df18d71725ee09 39
+src/python/kyto_worker/runner.py
+  s_a041e326f87a4b::t_d0234ffba85b88 216-217
+src/python/kyto_worker/runner_execute.py
+  s_a041e326f87a4b::t_a7eb1135b466dd 567,570,608,639-644,892-924
+src/python/kyto_worker/runner_init.py
+  s_a041e326f87a4b::t_ac459b05ffb716 20,207-208,275-277,296-297,347-348,434-437
+src/python/kyto_worker/terminal.py
+  s_a041e326f87a4b::t_4533f7bad592b3 120,122-123
+src/python/kyto_worker/tracebacks.py
+  s_a041e326f87a4b::t_2f952c2c673d7e 25,31-35,38-43,89,103-118
+src/reporter/github.rs
+  s_a041e326f87a4b::t_f12c57b106c248 260-261
+src/reporter/junit.rs
+  s_a041e326f87a4b::t_817cdd30b7cbf2 572-573
+src/reporter/summary.rs
+  s_a041e326f87a4b::t_551ddad2388aeb 118-133
+src/run/addopts.rs
+  s_a041e326f87a4b::t_a8b659d572cd2f 54-71,394-413,1182-1215
+src/run/mod.rs
+  s_a041e326f87a4b::t_7e91206e784c95 296-328,535,581-586,1081,1084-1086,1252-1254
+src/worker/config.rs
+  s_a041e326f87a4b::t_5c4e5cb6c10c4e 13,115,274
+src/worker/pool.rs
+  s_a041e326f87a4b::t_64656bc4221ce7 94-95
+src/worker/process.rs
+  s_a041e326f87a4b::t_5c1f8c0ce9e533 283
+src/worker/results.rs
+  s_a041e326f87a4b::t_0a5a00faa18c03 78-79,107-108
+src/worker/script.rs
+  s_a041e326f87a4b::t_8093f1d0c5bc17 43
+tests/integration/conftest_hooks.rs
+  s_a041e326f87a4b::t_8a3284148ae08a 713-809
+tests/integration/main.rs
+  s_a041e326f87a4b::t_49f26ab05698d2 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4d31c6e8b8178003dfa099dfc683d8b5653678ff",
+  "prompts": {},
+  "sessions": {
+    "s_a041e326f87a4b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98f26ce8-65e9-4f9f-9149-294ec69325a2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
