@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 import pathlib
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
+import shlex
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from kyto_worker.hooks import _HookManager, _PluginManager
 from kyto_worker.options import _InvocationParams, _OPTION_NOTSET, _Parser
@@ -14,6 +15,49 @@ from kyto_worker.shim_types import _Stash
 if TYPE_CHECKING:
     from kyto_worker.nodes import _TestNode
     from kyto_worker.tmp_cache import _UserCache
+
+
+_BUILTIN_INI_SPECS: Dict[str, Tuple[str, Any]] = {
+    "markers": ("linelist", []),
+    "filterwarnings": ("linelist", []),
+    "env": ("linelist", []),
+    "testpaths": ("args", []),
+    "python_files": ("args", ["test_*.py", "*_test.py"]),
+    "python_classes": ("args", ["Test*"]),
+    "python_functions": ("args", ["test_*"]),
+    "norecursedirs": ("args", []),
+    "pythonpath": ("args", []),
+    "addopts": ("args", []),
+    "required_plugins": ("args", []),
+    "xfail_strict": ("bool", False),
+    "strict_xfail": ("bool", False),
+    "strict_markers": ("bool", False),
+    "strict_config": ("bool", False),
+    "strict": ("bool", False),
+    "asyncio_debug": ("bool", False),
+    "asyncio_mode": ("string", "strict"),
+    "anyio_mode": ("string", "strict"),
+    "asyncio_default_fixture_loop_scope": ("string", None),
+    "asyncio_default_test_loop_scope": ("string", "function"),
+    "log_cli": ("bool", False),
+    "log_cli_level": ("string", None),
+    "log_cli_format": ("string", None),
+    "log_cli_date_format": ("string", None),
+    "log_level": ("string", None),
+    "log_format": ("string", None),
+    "log_date_format": ("string", None),
+    "junit_family": ("string", "xunit2"),
+    "junit_suite_name": ("string", "pytest"),
+    "junit_logging": ("string", "no"),
+    "junit_log_passing_tests": ("bool", True),
+    "junit_duration_report": ("string", "total"),
+    "minversion": ("string", None),
+    "cache_dir": ("string", ".pytest_cache"),
+    "console_output_style": ("string", "progress"),
+    "empty_parameter_set_mark": ("string", "xfail"),
+    "tmp_path_retention_count": ("string", "3"),
+    "tmp_path_retention_policy": ("string", "all"),
+}
 
 
 class _KytoConfigObj:
@@ -74,7 +118,7 @@ class _KytoConfigObj:
             self._ini_values[name] = [str(cur), line]
 
     def getini(self, name: str) -> Any:
-        spec = self._parser._ini_specs.get(name)
+        spec = self._parser._ini_specs.get(name) or _BUILTIN_INI_SPECS.get(name)
         if name in self._ini_values:
             raw = self._ini_values[name]
             if spec is None:
@@ -82,18 +126,8 @@ class _KytoConfigObj:
             ini_type, _ = spec
             return self._coerce_ini(raw, ini_type)
         if spec is not None:
-            return spec[1]
-        # Standard pytest & built-in plugin ini defaults
-        if name in ("markers", "testpaths", "python_files", "python_classes", "python_functions", "norecursedirs", "pythonpath", "addopts", "filterwarnings", "env"):
-            return []
-        if name in ("xfail_strict", "asyncio_debug"):
-            return False
-        if name in ("asyncio_mode", "anyio_mode"):
-            return "strict"
-        if name == "asyncio_default_fixture_loop_scope":
-            return None
-        if name == "asyncio_default_test_loop_scope":
-            return "function"
+            default = spec[1]
+            return list(default) if isinstance(default, list) else default
         raise ValueError(f"unknown configuration value: {name!r}")
 
     def _coerce_ini(self, raw: Any, ini_type: str) -> Any:
@@ -112,7 +146,11 @@ class _KytoConfigObj:
         if ini_type == "args":
             if isinstance(raw, list):
                 return [str(x) for x in raw]
-            return str(raw).split()
+            text = str(raw)
+            try:
+                return shlex.split(text)
+            except ValueError:
+                return text.split()
         if ini_type == "paths":
             items = raw if isinstance(raw, list) else str(raw).split()
             return [self.rootpath / str(p) for p in items]

@@ -255,6 +255,8 @@ mod tests {
             is_subtest: false,
             subtest_context: None,
             subtest_passed_count: 0,
+            user_properties: Vec::new(),
+            xml_attributes: Vec::new(),
         }
     }
 

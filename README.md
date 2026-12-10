@@ -99,6 +99,7 @@ kyto -n auto tests/                            # Parallel execution across all C
 kyto -n auto --dist=loadscope --maxprocesses=4 # Group by class/module; also loadfile|loadgroup|worksteal|each|no
 kyto --timeout 5 --reruns 2 tests/             # Kill/respawn hung tests & retry flakes
 kyto --junitxml report.xml --durations 10      # JUnit XML & slowest test timings
+kyto -o junit_family=legacy --junitxml out.xml # Override INI options & legacy/xunit1 JUnit XML
 ```
 
 **Coverage & randomization**

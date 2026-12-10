@@ -128,6 +128,12 @@ class _WorkerRunner(
         self.doctest_optionflags: List[str] = ["ELLIPSIS"]
         self.doctest_encoding: str = "utf-8"
         self.doctest_disabled: bool = False
+        self.override_ini: List[str] = []
+        self.junitxml: Optional[str] = None
+        self.junit_prefix: Optional[str] = None
+        self.junit_family: str = "xunit2"
+        self.junitxml_disabled: bool = False
+        self._testsuite_properties: List[Tuple[str, str]] = []
 
         # Per-worker collection caches for scheduled `RunItems` execution
         self._collected_modules_cache: Dict[str, Dict[str, Any]] = {}

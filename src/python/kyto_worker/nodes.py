@@ -153,6 +153,7 @@ class _TestNode:
         self._conftests: List[Dict[str, Any]] = list(conftests or [])
         self.fixturenames: List[str] = list(fixturenames or [])
         self.user_properties: List[Tuple[str, Any]] = []
+        self._xml_attributes: List[Tuple[str, str]] = []
         self.stash = _Stash()
         self._instance: Any = None
 
@@ -161,7 +162,8 @@ class _TestNode:
             domain = f"[doctest] {name}"
         else:
             try:
-                _, lineno = inspect.getsourcelines(func) if func is not None else (None, None)
+                _, raw_lineno = inspect.getsourcelines(func) if func is not None else (None, None)
+                lineno = raw_lineno - 1 if raw_lineno is not None and raw_lineno > 0 else raw_lineno
             except Exception:
                 lineno = None
             domain = f"{cls.__name__}.{name}" if cls is not None else name

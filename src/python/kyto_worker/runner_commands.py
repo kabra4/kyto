@@ -750,7 +750,14 @@ class _RunnerCommandsMixin:
         if self._active_loop is not None and not self._active_loop.is_closed():
             self._active_loop.close()
         self.tmp_path_factory.cleanup()
-        self.send({"event": "session_done", "errors": errors, "terminal_summary": terminal_summary})
+        self.send(
+            {
+                "event": "session_done",
+                "errors": errors,
+                "terminal_summary": terminal_summary,
+                "testsuite_properties": list(self._testsuite_properties),
+            }
+        )
 
 
 def _fixture_info(fd: Any, baseid: str, builtin: bool, config: Any, rootdir: str) -> Dict[str, Any]:

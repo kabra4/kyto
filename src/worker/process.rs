@@ -54,6 +54,7 @@ pub(super) struct ScheduleCollectionOutput {
 pub(super) struct ShutdownOutput {
     pub(super) errors: Vec<TestResultRecord>,
     pub(super) terminal_summary: String,
+    pub(super) testsuite_properties: Vec<(String, String)>,
 }
 
 impl WorkerProcess {
@@ -279,6 +280,11 @@ impl WorkerProcess {
             django: cfg.django.clone(),
             vcr: cfg.vcr.clone(),
             mock_plugins: cfg.mock_plugins.clone(),
+            override_ini: cfg.override_ini.clone(),
+            junitxml: cfg.junitxml.clone(),
+            junit_prefix: cfg.junit_prefix.clone(),
+            junit_family: cfg.junit_family.clone(),
+            junitxml_disabled: cfg.junitxml_disabled,
         })?;
 
         loop {
@@ -517,10 +523,12 @@ impl WorkerProcess {
                     Ok(ReadEventResult::Event(WorkerEvent::SessionDone {
                         errors,
                         terminal_summary,
+                        testsuite_properties,
                     })) => {
                         out = ShutdownOutput {
                             errors,
                             terminal_summary,
+                            testsuite_properties,
                         };
                         break;
                     }

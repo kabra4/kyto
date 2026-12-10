@@ -136,6 +136,12 @@ class _RunnerInitMixin:
             raw_dt_flags = cmd.get("doctest_optionflags")
             self.doctest_optionflags = list(raw_dt_flags) if raw_dt_flags is not None else ["ELLIPSIS"]
             self.doctest_encoding = str(cmd.get("doctest_encoding") or "utf-8")
+            self.override_ini = list(cmd.get("override_ini") or [])
+            self.junitxml = cmd.get("junitxml")
+            self.junit_prefix = cmd.get("junit_prefix")
+            self.junit_family = str(cmd.get("junit_family") or "xunit2")
+            self.junitxml_disabled = bool(cmd.get("junitxml_disabled", False))
+            self._testsuite_properties = []
             self.is_xdist_worker = bool(cmd.get("is_xdist_worker", False)) and not self.xdist_disabled
             self.worker_count = int(cmd.get("worker_count") or 0)
             self.testrun_uid = str(cmd.get("testrun_uid") or "") or uuid.uuid4().hex
@@ -272,6 +278,7 @@ class _RunnerInitMixin:
                 config_file=cmd.get("config_file"),
                 raw_args=cmd.get("raw_args"),
             )
+            self._seed_core_config_options()
             self._seed_async_config_options()
             self._seed_xdist_config_options(cmd.get("raw_args") or [])
             self._seed_doctest_config_options()
@@ -319,6 +326,7 @@ class _RunnerInitMixin:
                 )
                 ns, _ = self.parser.parse_options(self._extra_args, strict_unknown=True)
                 self.config_obj.set_parsed_options(ns)
+                self._seed_core_config_options()
                 self._seed_async_config_options()
                 self._seed_xdist_config_options(cmd.get("raw_args") or [])
                 self._seed_doctest_config_options()
@@ -403,6 +411,27 @@ class _RunnerInitMixin:
         except BaseException as exc:
             msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
             self.send({"event": "init_error", "message": lr or msg, "usage_error": False})
+
+    def _seed_core_config_options(self) -> None:
+        """Expose built-in core options (`-o/--override-ini`, `--junitxml`, `--junitprefix`) on `config.option`."""
+        assert self.config_obj is not None
+        opt = self.config_obj.option
+        if not hasattr(opt, "override_ini"):
+            opt.override_ini = list(self.override_ini) if self.override_ini else None
+        self.parser._opt_to_dest.setdefault("-o", "override_ini")
+        self.parser._opt_to_dest.setdefault("--override-ini", "override_ini")
+        self.parser._opt_to_dest.setdefault("override_ini", "override_ini")
+        if not self.junitxml_disabled:
+            if not hasattr(opt, "xmlpath"):
+                opt.xmlpath = self.junitxml
+            if not hasattr(opt, "junitprefix"):
+                opt.junitprefix = self.junit_prefix
+            self.parser._opt_to_dest.setdefault("--junitxml", "xmlpath")
+            self.parser._opt_to_dest.setdefault("--junit-xml", "xmlpath")
+            self.parser._opt_to_dest.setdefault("xmlpath", "xmlpath")
+            self.parser._opt_to_dest.setdefault("--junitprefix", "junitprefix")
+            self.parser._opt_to_dest.setdefault("--junit-prefix", "junitprefix")
+            self.parser._opt_to_dest.setdefault("junitprefix", "junitprefix")
 
     def _seed_async_config_options(self) -> None:
         """Expose built-in `pytest-asyncio` / `anyio` options on `config.option` and `pluginmanager`."""

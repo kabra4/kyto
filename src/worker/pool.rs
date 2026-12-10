@@ -89,6 +89,8 @@ where
                 is_subtest: false,
                 subtest_context: None,
                 subtest_passed_count: 0,
+                user_properties: Vec::new(),
+                xml_attributes: Vec::new(),
             };
             parse_error_records.push(rec);
         } else {
@@ -111,6 +113,7 @@ where
             hit_maxfail: false,
             interrupted: interrupted.load(Ordering::SeqCst),
             terminal_summary: String::new(),
+            testsuite_properties: Vec::new(),
         });
     }
 
@@ -221,6 +224,7 @@ where
     let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
     let ready_emitted = Arc::new(AtomicBool::new(false));
     let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let testsuite_props_acc: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let deselected_acc = Arc::new(AtomicUsize::new(0));
     let failures_count = Arc::new(AtomicUsize::new(0));
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -239,6 +243,7 @@ where
             let pending_parse_errors = Arc::clone(&pending_parse_errors);
             let ready_emitted = Arc::clone(&ready_emitted);
             let warnings_acc = Arc::clone(&warnings_acc);
+            let testsuite_props_acc = Arc::clone(&testsuite_props_acc);
             let deselected_acc = Arc::clone(&deselected_acc);
             let failures_count = Arc::clone(&failures_count);
             let stop_flag = Arc::clone(&stop_flag);
@@ -511,6 +516,7 @@ where
                     on_live_log_ref,
                     on_result_ref,
                     &results_acc,
+                    &testsuite_props_acc,
                 )
             }));
         }
@@ -525,6 +531,7 @@ where
         summary_worker,
         results_acc,
         warnings_acc,
+        testsuite_props_acc,
         deselected_acc,
         failures_count,
         stop_flag,
@@ -562,6 +569,7 @@ where
     let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
     let ready_emitted = Arc::new(AtomicBool::new(false));
     let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let testsuite_props_acc: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let deselected_acc = Arc::new(AtomicUsize::new(0));
     let failures_count = Arc::new(AtomicUsize::new(0));
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -579,6 +587,7 @@ where
             let pending_parse_errors = Arc::clone(&pending_parse_errors);
             let ready_emitted = Arc::clone(&ready_emitted);
             let warnings_acc = Arc::clone(&warnings_acc);
+            let testsuite_props_acc = Arc::clone(&testsuite_props_acc);
             let deselected_acc = Arc::clone(&deselected_acc);
             let failures_count = Arc::clone(&failures_count);
             let stop_flag = Arc::clone(&stop_flag);
@@ -829,6 +838,7 @@ where
                     on_live_log_ref,
                     on_result_ref,
                     &results_acc,
+                    &testsuite_props_acc,
                 )
             }));
         }
@@ -843,6 +853,7 @@ where
         summary_worker,
         results_acc,
         warnings_acc,
+        testsuite_props_acc,
         deselected_acc,
         failures_count,
         stop_flag,
@@ -1049,6 +1060,7 @@ where
         let mut python_version = detect_python_version_fallback(&cfg.python_exe);
         let mut pytest_version = None;
         let mut terminal_summary = String::new();
+        let mut testsuite_properties = Vec::new();
 
         if let Some(pre) = pre_gw0.as_ref() {
             python_version = pre.process.python_version.clone();
@@ -1092,6 +1104,7 @@ where
                 results.push(rec);
             }
             terminal_summary = out.terminal_summary;
+            testsuite_properties = out.testsuite_properties;
         }
 
         return Ok(RunOutcome {
@@ -1103,6 +1116,7 @@ where
             hit_maxfail: false,
             interrupted: interrupted.load(Ordering::SeqCst),
             terminal_summary,
+            testsuite_properties,
         });
     }
 
@@ -1136,6 +1150,7 @@ where
     let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
     let ready_emitted = Arc::new(AtomicBool::new(false));
     let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(pre_warnings));
+    let testsuite_props_acc: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let deselected_acc = Arc::new(AtomicUsize::new(pre_deselected));
     let counted_deselected_mods = Arc::new(Mutex::new(counted_deselected_init));
     let reported_collect_mods: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
@@ -1196,6 +1211,7 @@ where
             let pending_parse_errors = Arc::clone(&pending_parse_errors);
             let ready_emitted = Arc::clone(&ready_emitted);
             let warnings_acc = Arc::clone(&warnings_acc);
+            let testsuite_props_acc = Arc::clone(&testsuite_props_acc);
             let deselected_acc = Arc::clone(&deselected_acc);
             let counted_deselected_mods = Arc::clone(&counted_deselected_mods);
             let reported_collect_mods = Arc::clone(&reported_collect_mods);
@@ -1548,6 +1564,7 @@ where
                     on_live_log_ref,
                     on_result_ref,
                     &results_acc,
+                    &testsuite_props_acc,
                 )
             }));
         }
@@ -1562,6 +1579,7 @@ where
         summary_worker,
         results_acc,
         warnings_acc,
+        testsuite_props_acc,
         deselected_acc,
         failures_count,
         stop_flag,
@@ -1591,6 +1609,7 @@ fn compute_read_timeout(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_worker_thread(
     widx: usize,
     mut worker: WorkerProcess,
@@ -1599,6 +1618,7 @@ fn finish_worker_thread(
     on_live_log: &dyn Fn(&str, &str, &str),
     on_result: &dyn Fn(&TestResultRecord),
     results_acc: &Mutex<Vec<TestResultRecord>>,
+    testsuite_props_acc: &Mutex<Vec<(String, String)>>,
 ) -> Option<WorkerProcess> {
     let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
         1
@@ -1608,10 +1628,16 @@ fn finish_worker_thread(
     if widx == 0 && worker.has_terminal_summary && !interrupted.load(Ordering::SeqCst) {
         return Some(worker);
     }
-    let td_errors = worker.shutdown_gracefully_with_logs(exitstatus, interrupted, on_live_log);
-    for rec in td_errors {
+    let out = worker.shutdown_with_summary(exitstatus, None, interrupted, on_live_log);
+    for rec in out.errors {
         on_result(&rec);
         results_acc.lock().unwrap().push(rec);
+    }
+    if !out.testsuite_properties.is_empty() {
+        testsuite_props_acc
+            .lock()
+            .unwrap()
+            .extend(out.testsuite_properties);
     }
     None
 }
@@ -1622,6 +1648,7 @@ fn finalize_pool_outcome(
     summary_worker: Option<WorkerProcess>,
     results_acc: Arc<Mutex<Vec<TestResultRecord>>>,
     warnings_acc: Arc<Mutex<Vec<WarningRecord>>>,
+    testsuite_props_acc: Arc<Mutex<Vec<(String, String)>>>,
     deselected_acc: Arc<AtomicUsize>,
     failures_count: Arc<AtomicUsize>,
     stop_flag: Arc<AtomicBool>,
@@ -1644,6 +1671,12 @@ fn finalize_pool_outcome(
             on_result(&rec);
             results_acc.lock().unwrap().push(rec);
         }
+        if !out.testsuite_properties.is_empty() {
+            testsuite_props_acc
+                .lock()
+                .unwrap()
+                .extend(out.testsuite_properties);
+        }
         terminal_summary = out.terminal_summary;
     }
 
@@ -1662,6 +1695,10 @@ fn finalize_pool_outcome(
 
     let results = Arc::try_unwrap(results_acc).unwrap().into_inner().unwrap();
     let warnings = Arc::try_unwrap(warnings_acc).unwrap().into_inner().unwrap();
+    let testsuite_properties = Arc::try_unwrap(testsuite_props_acc)
+        .unwrap()
+        .into_inner()
+        .unwrap();
 
     Ok(RunOutcome {
         python_version,
@@ -1672,6 +1709,7 @@ fn finalize_pool_outcome(
         hit_maxfail: stop_flag.load(Ordering::SeqCst),
         interrupted: was_interrupted,
         terminal_summary,
+        testsuite_properties,
     })
 }
 

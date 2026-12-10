@@ -56,6 +56,11 @@ pub struct KytoConfig {
     pub anyio_mode: Option<String>,
     pub doctest_optionflags: Vec<String>,
     pub doctest_encoding: String,
+    pub junit_family: Option<String>,
+    pub junit_suite_name: Option<String>,
+    pub junit_logging: Option<String>,
+    pub junit_log_passing_tests: bool,
+    pub junit_duration_report: Option<String>,
     pub ini_values: HashMap<String, serde_json::Value>,
     pub coverage: CoverageFileConfig,
 }
@@ -117,6 +122,11 @@ impl Default for KytoConfig {
             anyio_mode: None,
             doctest_optionflags: vec!["ELLIPSIS".into()],
             doctest_encoding: "utf-8".into(),
+            junit_family: None,
+            junit_suite_name: None,
+            junit_logging: None,
+            junit_log_passing_tests: true,
+            junit_duration_report: None,
             ini_values: HashMap::new(),
             coverage: CoverageFileConfig::default(),
         }

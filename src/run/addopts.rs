@@ -192,7 +192,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     }
                 }
             }
-            "--junitxml" if i + 1 < addopts.len() => {
+            "--junitxml" | "--junit-xml" if i + 1 < addopts.len() => {
                 if cli.junitxml.is_none() {
                     cli.junitxml = Some(PathBuf::from(&addopts[i + 1]));
                 }
@@ -202,6 +202,38 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                 if cli.junitxml.is_none() {
                     cli.junitxml = Some(PathBuf::from(&tok["--junitxml=".len()..]));
                 }
+            }
+            _ if tok.starts_with("--junit-xml=") => {
+                if cli.junitxml.is_none() {
+                    cli.junitxml = Some(PathBuf::from(&tok["--junit-xml=".len()..]));
+                }
+            }
+            "--junitprefix" | "--junit-prefix" if i + 1 < addopts.len() => {
+                if cli.junit_prefix.is_none() {
+                    cli.junit_prefix = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--junitprefix=") => {
+                if cli.junit_prefix.is_none() {
+                    cli.junit_prefix = Some(tok["--junitprefix=".len()..].to_string());
+                }
+            }
+            _ if tok.starts_with("--junit-prefix=") => {
+                if cli.junit_prefix.is_none() {
+                    cli.junit_prefix = Some(tok["--junit-prefix=".len()..].to_string());
+                }
+            }
+            "-o" | "--override-ini" if i + 1 < addopts.len() => {
+                cli.override_ini.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("-o") && tok.len() > 2 => {
+                cli.override_ini.push(tok[2..].to_string());
+            }
+            _ if tok.starts_with("--override-ini=") => {
+                cli.override_ini
+                    .push(tok["--override-ini=".len()..].to_string());
             }
             "--ignore" if i + 1 < addopts.len() => {
                 cli.ignore.push(PathBuf::from(&addopts[i + 1]));
@@ -1107,5 +1139,34 @@ mod tests {
             to_strings(&["--record-mode", "sometimes", "--vcr-record=rewrite"])
         );
         assert!(cli_bad.record_mode.is_none() && cli_bad.vcr_record.is_none());
+    }
+
+    #[test]
+    fn applies_junit_and_override_ini_flags_from_addopts_with_cli_precedence() {
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--junit-xml=from_addopts.xml",
+                "--junit-prefix=suite_pfx",
+                "-o",
+                "a=1",
+                "-ob=2",
+                "--override-ini=c=3",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        assert_eq!(cli.junitxml, Some(PathBuf::from("from_addopts.xml")));
+        assert_eq!(cli.junit_prefix.as_deref(), Some("suite_pfx"));
+        assert_eq!(cli.override_ini, vec!["a=1", "b=2", "c=3"]);
+
+        let mut cli_ovr = parse_cli(&["--junitxml=cli.xml", "--junitprefix=cli_pfx"]);
+        let custom_ovr = apply_addopts(
+            &mut cli_ovr,
+            &to_strings(&["--junit-xml", "addopts.xml", "--junit-prefix=add_pfx"]),
+        );
+        assert!(custom_ovr.is_empty());
+        assert_eq!(cli_ovr.junitxml, Some(PathBuf::from("cli.xml")));
+        assert_eq!(cli_ovr.junit_prefix.as_deref(), Some("cli_pfx"));
     }
 }
