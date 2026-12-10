@@ -244,14 +244,13 @@ python3 benches/compare_pytest.py
 
 ## Roadmap
 
-### v1.0 — Safe drop-in for pytest *(Next)*
+### v1.0 — Safe, Fast Drop-in for pytest *(Next)*
 
-The goal: switching from pytest never makes a suite fail, skip or pass differently.
+The goal: switching from pytest never makes a suite fail, skip or pass differently — and delivers a clear wall-clock win out of the box (with and without `--cov`).
 
 - [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. `pytest-bdd`, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
 - [x] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
 - [x] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
-- [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [x] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
 - [x] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, `pytest_runtest_logstart`/`logfinish`/`logreport`, hook wrappers, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary` (`pytest_collect_file` still falls back to pytest: kyto collects only Python test files)
 - [x] **xdist scheduling parity** — `--dist load|loadscope|loadfile|loadgroup|worksteal|each|no`, `@pytest.mark.xdist_group`, `--maxprocesses`, `-n 0`/`-n 1`, `worker_id`/`testrun_uid`, `PYTEST_XDIST_*`, and `config.workerinput`
@@ -260,16 +259,31 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **Cosmetic terminal reporters** — `pytest-sugar` and `pytest-rich` no longer force a fallback; GitHub Actions failure/warning annotations are native
 - [x] **Django** — `pytest-django` is built in: settings setup, test databases, DB blocking, its marks and fixtures, and Django `TestCase` classes
 - [x] **CI sharding** — `pytest-shard`'s `--shard-id` / `--num-shards` are built in, with the same split
+- [ ] **Fast worker boot & low-overhead hot loop** — lazy-import optional worker stdlib/plugins, reuse persistent capture and log handles, add a zero-hook fast path, batch passing IPC results, and cap `-n auto` workers adaptively on small suites
+- [ ] **Near-zero-overhead PEP 669 coverage** — switch `sys.monitoring` tracing to `PY_START` + per-code-object `LINE` events (skipping `site-packages`/stdlib line callbacks) and exclude `.kyto_cache` from `--cov=.`
+- [ ] **Duration-guided LPT scheduling** — persist per-test/file timings in `.kyto_cache/timings.json`, schedule longest work units first to eliminate parallel straggler tails, and align work-stealing partitions with pre-collected shards
+- [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes
-- [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest -n auto`
+- [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest` and `pytest -n auto`, with and without `--cov`
 - [ ] **Docs** — "Known differences from pytest" page, CHANGELOG, CONTRIBUTING
 
-### v1.x — Faster than pytest-xdist
+### v1.1 — Django & Postgres Turbo
 
-- [ ] **Warm `fork()` pre-import pool (Unix)** — import heavy frameworks once in a parent worker and fork children to remove N× startup cost under `-n auto`
-- [ ] **Incremental affected-test runs (`--affected`)** — combine static import graphs with `git diff` to run only impacted tests
-- [ ] **Watch mode (`--watch`)** — sub-100ms edit → re-run loop backed by file watching, import graph filtering, and warm workers
+Real PostgreSQL parity with zero stale-DB bugs, eliminating durability, DDL duplication, full-table flush, and redundant transaction overhead.
+
+- [ ] **Schema-hash template DB cloning & zero-wait teardown** — hash migrations/models with `blake3`, run `setup_databases()` once on `gw0` and clone to `gw1..gwN` (`CREATE DATABASE ... WITH TEMPLATE` / SQLite file copy), auto-reuse on unchanged schemas, and reap stale DBs asynchronously
+- [ ] **Dirty-table transactional flush** — track tables actually written during `TransactionTestCase` / `django_db(transaction=True)` tests and `TRUNCATE` only dirty tables instead of flushing every table (falling back safely on DDL)
+- [ ] **Low-overhead Django test transactions** — cache `PytestDjangoTestCase` classes, defer `BEGIN` per DB alias until the first query executes, and reuse an outer transaction with pipelined savepoints across consecutive tests
+- [ ] **Managed ephemeral Postgres (`--fast-pg`) & `UNLOGGED` tables (`--fast-db`)** — optional in-RAM / Unix-socket tuned Postgres sidecar (`fsync=off`, `synchronous_commit=off`, `full_page_writes=off`, `jit=off`, `autovacuum=off`), per-session `synchronous_commit=off` / `jit=off`, and `UNLOGGED` test tables to remove multi-worker WAL contention
+- [ ] **Tighter static Django `@tag` discovery** — avoid forcing plain test classes without `SimpleTestCase` / `@tag` into Python runtime collection under `-m`
+
+### v1.2 — Instant Dev Loop (`fork()` Zygote, `--affected`, `--watch`)
+
+- [ ] **Warm `fork()` zygote pool (Unix)** — run `django.setup()` / heavy framework & `conftest.py` imports once in a single-threaded parent worker and `os.fork()` children in milliseconds with Copy-on-Write RAM
+- [ ] **Persistent local zygote daemon (`--daemon`)** — keep framework imports warm across targeted runs with sub-millisecond Rust `stat()` invalidation and isolated `fork()`ed children for sub-150 ms local feedback loops
+- [ ] **Hybrid affected-test runs (`--affected`) & result caching** — combine Rust static AST import graphs with near-zero-overhead PEP 669 `PY_START` executed-file dependency maps and `git diff` to run only impacted tests
+- [ ] **Watch mode (`--watch`)** — sub-100ms edit → re-run loop backed by file watching, `--affected` filtering, and the warm zygote pool
 
 <details>
 <summary><strong>v0.5 — Usable Beta (Completed)</strong></summary>

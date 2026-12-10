@@ -1424,16 +1424,12 @@ def test_broken(n):
         String::from_utf8_lossy(&out_to.stderr)
     );
 
-    // 4. Batched `--dist=worksteal` with `--maxfail=1` aborts early on a failing module.
+    // 4. Batched `--dist=worksteal` with `--maxfail=1` aborts mid-batch regardless of worker scheduling.
     let tmp_mf = temp_dir();
     let dm = tmp_mf.path();
     let mut mf_body = String::new();
     for i in 0..40 {
-        if i == 0 {
-            mf_body.push_str("def test_00_fail():\n    assert False\n\n");
-        } else {
-            mf_body.push_str(&format!("def test_{i:02}_ok():\n    assert True\n\n"));
-        }
+        mf_body.push_str(&format!("def test_{i:02}_fail():\n    assert False\n\n"));
     }
     write(dm, "test_batch_maxfail.py", &mf_body);
 
@@ -1452,8 +1448,9 @@ def test_broken(n):
     let stdout_mf = String::from_utf8_lossy(&out_mf.stdout);
     assert!(!out_mf.status.success(), "STDOUT:\n{stdout_mf}");
     assert!(
-        stdout_mf.contains("1 failed") && !stdout_mf.contains("39 passed"),
-        "expected early stop on maxfail=1:\nSTDOUT:\n{stdout_mf}"
+        (stdout_mf.contains("1 failed") || stdout_mf.contains("2 failed"))
+            && stdout_mf.contains("stopped early"),
+        "expected mid-batch early stop on maxfail=1 (<=2 failures across 2 workers):\nSTDOUT:\n{stdout_mf}"
     );
 }
 
