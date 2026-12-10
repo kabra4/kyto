@@ -412,6 +412,7 @@ class _DbState:
         self.serialized: Set[str] = set()
         self.configs: List[Any] = []
         self.fast_entries: List[Any] = []
+        self.ddl_dirty_aliases: Set[str] = set()
 
 
 class DjangoPlugin:
@@ -532,8 +533,16 @@ class DjangoPlugin:
         if not getattr(self, "_blocked", False):
             self.blocker.block()
             self._blocked = True
+        if self.fast_db:
+            from kyto_worker.django_dirty_flush import install_dirty_table_flush
+
+            install_dirty_table_flush(self)
 
     def pytest_unconfigure(self, config: Any) -> None:
+        if self.fast_db:
+            from kyto_worker.django_dirty_flush import uninstall_dirty_table_flush
+
+            uninstall_dirty_table_flush()
         if getattr(self, "_blocked", False):
             while self.blocker.is_active:
                 self.blocker.restore()
@@ -763,8 +772,13 @@ class DjangoPlugin:
             verbosity = int(getattr(request.config.option, "verbose", 0) or 0)
             aliases, serialized_aliases = _get_databases_for_setup(plugin.known_nodes(request.node))
             if plugin.fast_db:
+                from kyto_worker.django_dirty_flush import (
+                    install_dirty_table_flush,
+                    invalidate_metadata_cache,
+                )
                 from kyto_worker.django_fast_db import prepare_fast_db_aliases, teardown_fast_dbs
 
+                install_dirty_table_flush(plugin)
                 plugin._snapshot_base_db_names()
                 setup_kwargs["nomigrations"] = not django_db_use_migrations
                 has_custom_setup = (
@@ -790,6 +804,7 @@ class DjangoPlugin:
                 plugin.db_state = state
                 yield
                 plugin.db_state = None
+                invalidate_metadata_cache()
                 with django_db_blocker.unblock():
                     try:
                         teardown_fast_dbs(state)
