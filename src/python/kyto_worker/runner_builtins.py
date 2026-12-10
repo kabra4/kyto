@@ -244,6 +244,24 @@ class _RunnerBuiltinFixturesMixin:
             builtins["free_tcp_port"] = _FixtureDef("free_tcp_port", fx_free_tcp_port, scope="function", is_builtin=True)
             builtins["free_udp_port"] = _FixtureDef("free_udp_port", fx_free_udp_port, scope="function", is_builtin=True)
 
+        if not getattr(self, "xdist_disabled", False):
+            def fx_worker_id(request: _FixtureRequest):
+                """Return the original responses of xdist's worker_id fixture ('master' or 'gw0', ...)."""
+                wi = getattr(request.config, "workerinput", None)
+                if isinstance(wi, dict) and "workerid" in wi:
+                    return wi["workerid"]
+                return "master"
+
+            def fx_testrun_uid(request: _FixtureRequest):
+                """Return the unique id of the current test run (shared across xdist workers)."""
+                wi = getattr(request.config, "workerinput", None)
+                if isinstance(wi, dict) and "testrunuid" in wi:
+                    return wi["testrunuid"]
+                return self.testrun_uid
+
+            builtins["worker_id"] = _FixtureDef("worker_id", fx_worker_id, scope="session", is_builtin=True)
+            builtins["testrun_uid"] = _FixtureDef("testrun_uid", fx_testrun_uid, scope="session", is_builtin=True)
+
         return builtins
 
     def _register_builtin_filter_plugin(self) -> None:

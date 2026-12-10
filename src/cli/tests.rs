@@ -168,3 +168,66 @@ fn parses_fallback_and_plugin_flags() {
         FallbackMode::Never
     );
 }
+
+#[test]
+fn parses_and_validates_xdist_scheduling_flags() {
+    let parse = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once("kyto")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        Cli::parse_from_with_extra_args(&argv).unwrap()
+    };
+
+    // Default sequential (no -n)
+    let p_seq = parse(&[]).resolve_xdist_plan(false).unwrap();
+    assert!(!p_seq.distributed);
+    assert_eq!(p_seq.workers, 1);
+    assert_eq!(p_seq.dist_mode, DistMode::No);
+
+    // -n 0 disables distribution even when --dist is set
+    let p_zero = parse(&["-n", "0", "--dist=loadscope"])
+        .resolve_xdist_plan(false)
+        .unwrap();
+    assert!(!p_zero.distributed);
+    assert_eq!(p_zero.workers, 1);
+    assert_eq!(p_zero.dist_mode, DistMode::No);
+    assert_eq!(p_zero.numprocesses_opt, Some(0));
+
+    // -n 1 runs distributed with 1 worker (gw0)
+    let p_one = parse(&["-n", "1"]).resolve_xdist_plan(false).unwrap();
+    assert!(p_one.distributed);
+    assert_eq!(p_one.workers, 1);
+    assert_eq!(p_one.dist_mode, DistMode::Load);
+
+    // -n 8 --maxprocesses=3 --dist=loadgroup caps to 3
+    let p_cap = parse(&["-n", "8", "--maxprocesses=3", "--dist=loadgroup"])
+        .resolve_xdist_plan(false)
+        .unwrap();
+    assert!(p_cap.distributed);
+    assert_eq!(p_cap.workers, 3);
+    assert_eq!(p_cap.dist_mode, DistMode::LoadGroup);
+    assert_eq!(p_cap.numprocesses_opt, Some(3));
+    assert_eq!(p_cap.maxprocesses_opt, Some(3));
+
+    // --dist=no overrides -n 4
+    let p_no = parse(&["-n", "4", "--dist", "no"])
+        .resolve_xdist_plan(false)
+        .unwrap();
+    assert!(!p_no.distributed);
+    assert_eq!(p_no.workers, 1);
+    assert_eq!(p_no.dist_mode, DistMode::No);
+
+    // -p no:xdist disables distribution
+    let p_dis = parse(&["-n", "4", "--dist=loadscope"])
+        .resolve_xdist_plan(true)
+        .unwrap();
+    assert!(!p_dis.distributed);
+    assert_eq!(p_dis.workers, 1);
+    assert_eq!(p_dis.dist_mode, DistMode::No);
+
+    // Invalid values return descriptive errors
+    assert!(parse(&["-n", "4", "--dist=bogus"]).resolve_xdist_plan(false).is_err());
+    assert!(parse(&["-n", "bogus"]).resolve_xdist_plan(false).is_err());
+    assert!(parse(&["-n", "4", "--maxprocesses=0"]).resolve_xdist_plan(false).is_err());
+}

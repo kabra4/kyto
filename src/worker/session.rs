@@ -29,14 +29,14 @@ pub(super) fn run_single_session<R, F, L, P>(
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
-    R: Fn(&[String]),
+    R: Fn(&[String], usize),
     F: Fn(&TestResultRecord),
     L: Fn(&str, &str, &str),
     P: Fn(),
 {
     let mut worker =
         WorkerProcess::spawn(cfg, worker_script, initial_conftests, "master", true, &interrupted)?;
-    on_ready(&worker.report_header);
+    on_ready(&worker.report_header, 1);
     let mut results: Vec<TestResultRecord> = Vec::with_capacity(parse_error_records.len());
     for rec in parse_error_records {
         on_result(&rec);

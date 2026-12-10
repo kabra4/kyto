@@ -325,7 +325,32 @@ class _RunnerExecuteMixin:
             if node.cls is not None
             else (node.abs_path, "__fn__", node.nodeid)
         )
-        self._transition_scopes(pkg_key, node.abs_path, cls_key)
+        prev_keys = dict(self.active_scope_keys)
+        prev_td_errors = self._teardown_stale_param_fixtures(node)
+        prev_td_errors.extend(self._transition_scopes(pkg_key, node.abs_path, cls_key))
+        for sc, exc, tb in prev_td_errors:
+            msg, lr = _format_traceback(type(exc), exc, tb, self.tb_style, self.rootdir)
+            self.send(
+                {
+                    "event": "test_result",
+                    "nodeid": f"{sc}::{prev_keys.get(sc, sc)}",
+                    "outcome": "error",
+                    "duration_ms": 0.0,
+                    "setup_duration_ms": 0.0,
+                    "teardown_duration_ms": 0.0,
+                    "phase": "teardown",
+                    "message": msg,
+                    "longrepr": lr,
+                    "stdout": "",
+                    "stderr": "",
+                    "caplog": "",
+                    "reruns": 0,
+                    "reason": None,
+                    "is_subtest": False,
+                    "subtest_context": None,
+                    "subtest_passed_count": 0,
+                }
+            )
         self.active_scope_keys["function"] = node.nodeid
 
         self._current_fixture_map = self._collect_fixture_map(conftests, node.module, node.cls)

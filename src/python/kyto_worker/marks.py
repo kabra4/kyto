@@ -23,6 +23,7 @@ _BUILTIN_MARKERS = frozenset(
         "no_cover",
         "asyncio",
         "anyio",
+        "xdist_group",
     }
 )
 

@@ -6,6 +6,7 @@ import importlib.util
 import os
 import pathlib
 import sys
+import uuid
 import warnings
 from typing import Any, Dict, List, Sequence
 
@@ -111,6 +112,19 @@ class _RunnerInitMixin:
             self.xfail_strict = bool(cmd.get("xfail_strict", False))
             self.worker_id = str(cmd.get("worker_id") or "master")
             os.environ["KYTO_WORKER_ID"] = self.worker_id
+            self.xdist_disabled = bool(cmd.get("xdist_disabled", False))
+            self.is_xdist_worker = bool(cmd.get("is_xdist_worker", False)) and not self.xdist_disabled
+            self.worker_count = int(cmd.get("worker_count") or 0)
+            self.testrun_uid = str(cmd.get("testrun_uid") or "") or uuid.uuid4().hex
+            self.dist_mode = "no" if self.xdist_disabled else str(cmd.get("dist_mode") or "no")
+            raw_np = cmd.get("numprocesses_opt")
+            self.numprocesses_opt = int(raw_np) if raw_np is not None else None
+            raw_mp = cmd.get("maxprocesses_opt")
+            self.maxprocesses_opt = int(raw_mp) if raw_mp is not None else None
+            if self.is_xdist_worker:
+                os.environ["PYTEST_XDIST_WORKER"] = self.worker_id
+                os.environ["PYTEST_XDIST_WORKER_COUNT"] = str(max(1, self.worker_count))
+                os.environ["PYTEST_XDIST_TESTRUNUID"] = self.testrun_uid
             self._fallback_auto = bool(cmd.get("fallback_auto", False))
             self._suppressed_plugins = {_norm_plugin_name(p) for p in cmd.get("suppressed_plugins", [])}
 
@@ -216,6 +230,7 @@ class _RunnerInitMixin:
                 raw_args=cmd.get("raw_args"),
             )
             self._seed_async_config_options()
+            self._seed_xdist_config_options(cmd.get("raw_args") or [])
             self.session = _Session(self.config_obj)
             self._extra_args = list(cmd.get("extra_args", []))
             self._config_filterwarnings = list(cmd.get("filterwarnings", []))
@@ -253,6 +268,7 @@ class _RunnerInitMixin:
                 ns, _ = self.parser.parse_options(self._extra_args, strict_unknown=True)
                 self.config_obj.set_parsed_options(ns)
                 self._seed_async_config_options()
+                self._seed_xdist_config_options(cmd.get("raw_args") or [])
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]
@@ -348,6 +364,34 @@ class _RunnerInitMixin:
             self.parser._opt_to_dest.setdefault("anyio_mode", "anyio_mode")
             if self.anyio_installed or self.explicit_anyio_mode is not None or self.anyio_active_in_suite:
                 self.config_obj.pluginmanager._plugins.setdefault("anyio", object())
+
+    def _seed_xdist_config_options(self, raw_args: Sequence[str]) -> None:
+        """Expose built-in `pytest-xdist` options, `config.workerinput`, and plugin registration."""
+        assert self.config_obj is not None
+        if self.xdist_disabled:
+            return
+        opt = self.config_obj.option
+        if not hasattr(opt, "dist"):
+            opt.dist = self.dist_mode
+        if not hasattr(opt, "numprocesses"):
+            opt.numprocesses = self.numprocesses_opt
+        if not hasattr(opt, "maxprocesses"):
+            opt.maxprocesses = self.maxprocesses_opt
+        self.parser._opt_to_dest.setdefault("--dist", "dist")
+        self.parser._opt_to_dest.setdefault("dist", "dist")
+        self.parser._opt_to_dest.setdefault("-n", "numprocesses")
+        self.parser._opt_to_dest.setdefault("--numprocesses", "numprocesses")
+        self.parser._opt_to_dest.setdefault("numprocesses", "numprocesses")
+        self.parser._opt_to_dest.setdefault("--maxprocesses", "maxprocesses")
+        self.parser._opt_to_dest.setdefault("maxprocesses", "maxprocesses")
+        self.config_obj.pluginmanager._plugins.setdefault("xdist", object())
+        if self.is_xdist_worker:
+            self.config_obj.workerinput = {
+                "workerid": self.worker_id,
+                "workercount": max(1, self.worker_count),
+                "testrunuid": self.testrun_uid,
+                "mainargv": list(raw_args),
+            }
 
     def _report_header_lines(self) -> List[str]:
         """Lines from `pytest_report_header(config, start_path)`, shown under kyto's session header."""

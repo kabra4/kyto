@@ -227,8 +227,17 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     let asyncio_disabled = pctx.is_disabled("asyncio");
     let anyio_disabled = pctx.is_disabled("anyio");
+    let xdist_disabled = pctx.is_disabled("xdist");
     let asyncio_explicitly_enabled = pctx.is_explicitly_enabled("asyncio");
     let anyio_explicitly_enabled = pctx.is_explicitly_enabled("anyio");
+
+    let xdist_plan = match cli.resolve_xdist_plan(xdist_disabled) {
+        Ok(p) => p,
+        Err(err_msg) => {
+            eprintln!("kyto: error: {err_msg}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    };
 
     if let Err(err_msg) = validate_async_options(&cli, &config, asyncio_disabled, anyio_disabled) {
         eprintln!("kyto: error: {err_msg}");
@@ -440,6 +449,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             anyio_disabled,
             asyncio_explicitly_enabled,
             anyio_explicitly_enabled,
+            xdist_plan,
+            xdist_disabled,
             &discovery,
             &cache,
             &interrupted,
@@ -467,6 +478,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             anyio_disabled,
             asyncio_explicitly_enabled,
             anyio_explicitly_enabled,
+            xdist_plan,
+            xdist_disabled,
             &discovery,
             &cache,
             discovery_dur,
@@ -512,7 +525,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             &config.rootdir,
             config.config_source.as_deref(),
             &py,
-            cli.effective_workers(),
+            xdist_plan.workers,
+            xdist_plan.distributed.then(|| xdist_plan.dist_mode.as_str()),
             !cli.no_rewrite,
             discovery.total_files_scanned,
             discovery.cache_hits,
@@ -554,7 +568,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None
     };
 
-    let use_session_mode = cli.effective_workers() == 1
+    let use_session_mode = !xdist_plan.distributed
         && (discovery.has_collection_modifyitems_hook
             || discovery.has_session_hooks
             || discovery.has_configure_hook
@@ -593,32 +607,39 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         anyio_disabled,
         asyncio_explicitly_enabled,
         anyio_explicitly_enabled,
+        xdist_plan,
+        xdist_disabled,
     )?;
     runtime_cfg.stepwise_start = stepwise_plan.as_ref().and_then(|p| p.start.clone());
+    runtime_cfg.has_collection_modifyitems_hook = discovery.has_collection_modifyitems_hook;
+    runtime_cfg.has_ignore_collect_hook = discovery.has_ignore_collect_hook;
+    runtime_cfg.has_scoped_parametrized_fixture = discovery.has_scoped_parametrized_fixture;
 
-    let effective_workers = runtime_cfg.workers.min(discovery.modules.len()).max(1);
     let report_flags = ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
     let reporter = TerminalReporter::new(
         cli.color,
         cli.verbose,
         cli.quiet,
-        effective_workers > 1,
+        xdist_plan.distributed && xdist_plan.workers > 1,
         cli.effective_show_capture(),
         report_flags,
     );
 
+    let dist_label = xdist_plan.distributed.then(|| xdist_plan.dist_mode.as_str());
     let run_outcome = match run_test_modules(
         &runtime_cfg,
         &discovery.modules,
         &cache,
         Arc::clone(&interrupted),
         Arc::clone(&in_pdb),
-        |report_header| {
+        |report_header, actual_workers| {
+            reporter.set_parallel(actual_workers > 1);
             reporter.print_header(
                 &config.rootdir,
                 config.config_source.as_deref(),
                 &runtime_cfg.python_exe,
-                effective_workers,
+                actual_workers,
+                dist_label,
                 runtime_cfg.rewrite,
                 discovery.total_files_scanned,
                 discovery.cache_hits,
@@ -849,4 +870,5 @@ const BUILTIN_MARKERS: &[&str] = &[
     "no_cover",
     "asyncio",
     "anyio",
+    "xdist_group",
 ];

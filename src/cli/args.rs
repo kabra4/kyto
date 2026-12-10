@@ -3,7 +3,24 @@
 use clap::Parser;
 use std::path::PathBuf;
 
-use super::options::{CaptureMode, ColorWhen, FallbackMode, ImportMode, ShowCapture, TbStyle};
+use super::options::{
+    CaptureMode, ColorWhen, DistMode, FallbackMode, ImportMode, ShowCapture, TbStyle,
+};
+
+/// Resolved pytest-xdist execution plan after validating `-n`, `--dist`, and `--maxprocesses`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XdistPlan {
+    /// True when xdist distributed mode is active (`-n >= 1 | auto | logical` and `--dist != no`).
+    pub distributed: bool,
+    /// Configured worker count (>= 1). For sequential runs this is 1.
+    pub workers: usize,
+    /// Effective distribution strategy (`DistMode::No` when sequential).
+    pub dist_mode: DistMode,
+    /// Value exposed via `config.option.numprocesses`.
+    pub numprocesses_opt: Option<usize>,
+    /// Value exposed via `config.option.maxprocesses`.
+    pub maxprocesses_opt: Option<usize>,
+}
 
 #[derive(Debug, Parser, Clone)]
 #[command(
@@ -156,9 +173,17 @@ pub struct Cli {
     #[arg(long = "log-date-format", value_name = "FORMAT")]
     pub log_date_format: Option<String>,
 
-    /// Number of parallel worker processes (integer or "auto")
+    /// Number of parallel worker processes (integer, 0 to disable, "auto", or "logical")
     #[arg(short = 'n', long = "numprocesses", value_name = "NUM")]
     pub numprocesses: Option<String>,
+
+    /// Distribution mode for parallel runs: load, loadscope, loadfile, loadgroup, worksteal, each, no
+    #[arg(long = "dist", value_name = "MODE")]
+    pub dist: Option<String>,
+
+    /// Cap maximum number of parallel worker processes (useful with -n auto)
+    #[arg(long = "maxprocesses", value_name = "NUM")]
+    pub maxprocesses: Option<String>,
 
     /// Only collect tests, don't execute them
     #[arg(long = "collect-only", visible_alias = "co")]
@@ -343,17 +368,113 @@ impl Cli {
         }
     }
 
+    pub fn resolve_xdist_plan(&self, xdist_disabled: bool) -> Result<XdistPlan, String> {
+        if xdist_disabled {
+            return Ok(XdistPlan {
+                distributed: false,
+                workers: 1,
+                dist_mode: DistMode::No,
+                numprocesses_opt: None,
+                maxprocesses_opt: None,
+            });
+        }
+
+        let parsed_dist = match self.dist.as_deref() {
+            Some(raw) => match DistMode::parse_str(raw) {
+                Some(m) => Some(m),
+                None => {
+                    return Err(format!(
+                        "argument --dist: invalid choice: {raw:?} (choose from {})",
+                        DistMode::VALID_NAMES.join(", ")
+                    ));
+                }
+            },
+            None => None,
+        };
+
+        let maxprocesses_opt = match self.maxprocesses.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                match trimmed.parse::<usize>() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => {
+                        return Err(format!(
+                            "argument --maxprocesses: invalid positive integer value: {raw:?}"
+                        ));
+                    }
+                }
+            }
+            None => None,
+        };
+
+        let raw_numprocesses = match self.numprocesses.as_deref() {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("logical") {
+                    let cpus = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1);
+                    Some(cpus.max(1))
+                } else {
+                    match trimmed.parse::<usize>() {
+                        Ok(n) => Some(n),
+                        Err(_) => {
+                            return Err(format!(
+                                "argument -n/--numprocesses: invalid value {raw:?} (expected non-negative integer, 'auto', or 'logical')"
+                            ));
+                        }
+                    }
+                }
+            }
+        };
+
+        if self.pdb || self.trace || parsed_dist == Some(DistMode::No) {
+            return Ok(XdistPlan {
+                distributed: false,
+                workers: 1,
+                dist_mode: DistMode::No,
+                numprocesses_opt: if raw_numprocesses == Some(0) {
+                    Some(0)
+                } else {
+                    None
+                },
+                maxprocesses_opt,
+            });
+        }
+
+        match raw_numprocesses {
+            None => Ok(XdistPlan {
+                distributed: false,
+                workers: 1,
+                dist_mode: DistMode::No,
+                numprocesses_opt: None,
+                maxprocesses_opt,
+            }),
+            Some(0) => Ok(XdistPlan {
+                distributed: false,
+                workers: 1,
+                dist_mode: DistMode::No,
+                numprocesses_opt: Some(0),
+                maxprocesses_opt,
+            }),
+            Some(n) => {
+                let workers = maxprocesses_opt.map_or(n, |cap| n.min(cap)).max(1);
+                Ok(XdistPlan {
+                    distributed: true,
+                    workers,
+                    dist_mode: parsed_dist.unwrap_or(DistMode::Load),
+                    numprocesses_opt: Some(workers),
+                    maxprocesses_opt,
+                })
+            }
+        }
+    }
+
     pub fn effective_workers(&self) -> usize {
-        if self.pdb || self.trace {
-            return 1;
-        }
-        match self.numprocesses.as_deref() {
-            None => 1,
-            Some("auto") | Some("logical") => std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-            Some(s) => s.parse::<usize>().unwrap_or(1).max(1),
-        }
+        self.resolve_xdist_plan(false)
+            .map(|p| p.workers)
+            .unwrap_or(1)
     }
 
     pub fn effective_show_capture(&self) -> ShowCapture {
