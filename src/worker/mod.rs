@@ -3,6 +3,7 @@
 
 mod collect;
 mod config;
+mod django_db;
 mod errors;
 mod payload;
 mod pool;
@@ -17,6 +18,7 @@ pub use collect::{
     collect_dynamic_modules, collect_session_modules, list_fixtures, parse_custom_options,
 };
 pub use config::{WorkerRuntimeConfig, build_worker_runtime_config};
+pub use django_db::compute_django_schema_hash;
 pub use errors::{WorkerFallbackRequired, WorkerInitError};
 pub use pool::run_test_modules;
 pub use python::{

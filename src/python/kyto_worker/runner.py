@@ -56,8 +56,13 @@ class _WorkerRunner(
     _RunnerXunitMixin,
     _RunnerCommandsMixin,
 ):
-    def __init__(self, send_fn: Callable[[Dict[str, Any]], None]) -> None:
+    def __init__(
+        self,
+        send_fn: Callable[[Dict[str, Any]], None],
+        recv_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    ) -> None:
         self._raw_send = send_fn
+        self._raw_recv = recv_fn
         self._result_batch: List[Dict[str, Any]] = []
         self._result_batch_last_flush: float = 0.0
         self.timeout_enabled: bool = False
@@ -312,6 +317,13 @@ class _WorkerRunner(
         if self._result_batch:
             self._flush_result_batch()
         self._raw_send(payload)
+
+    def rpc(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Send an event and synchronously read the host's direct response command."""
+        self.send(payload)
+        if self._raw_recv is None:
+            return {}
+        return self._raw_recv()
 
     def _flush_result_batch(self) -> None:
         if not self._result_batch:

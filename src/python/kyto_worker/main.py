@@ -49,7 +49,14 @@ def main() -> None:
         wfile.write(json.dumps(payload, separators=(",", ":")) + "\n")
         wfile.flush()
 
-    runner = _WorkerRunner(send)
+    def recv() -> Dict[str, Any]:
+        for raw_line in rfile:
+            raw_line = raw_line.strip()
+            if raw_line:
+                return json.loads(raw_line)
+        return {}
+
+    runner = _WorkerRunner(send, recv)
 
     send(
         {

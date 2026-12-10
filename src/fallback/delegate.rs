@@ -42,7 +42,7 @@ pub fn build_pytest_args(raw_args: &[String]) -> Vec<String> {
                 continue;
             }
             "--no-cache" | "--static-collect" | "--randomly" | "--no-fallback"
-            | "--show-rewrite" | "--verify" => {
+            | "--show-rewrite" | "--verify" | "--fast-db" | "--no-fast-db" => {
                 i += 1;
                 continue;
             }

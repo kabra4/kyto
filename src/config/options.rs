@@ -61,6 +61,7 @@ pub struct KytoConfig {
     pub junit_logging: Option<String>,
     pub junit_log_passing_tests: bool,
     pub junit_duration_report: Option<String>,
+    pub fast_db: bool,
     pub ini_values: HashMap<String, serde_json::Value>,
     pub coverage: CoverageFileConfig,
 }
@@ -127,6 +128,7 @@ impl Default for KytoConfig {
             junit_logging: None,
             junit_log_passing_tests: true,
             junit_duration_report: None,
+            fast_db: false,
             ini_values: HashMap::new(),
             coverage: CoverageFileConfig::default(),
         }

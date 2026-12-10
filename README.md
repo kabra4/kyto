@@ -123,6 +123,7 @@ kyto --setup-show tests/                       # Show fixture setup and teardown
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
 kyto --ds=myproj.settings --reuse-db tests/   # Django tests (built-in pytest-django)
+kyto -n auto --fast-db tests/                  # Django schema-hash template DB pool + zero-wait teardown
 kyto -p no:django tests/unit/                  # Disable a built-in plugin for this run
 kyto doctor                                    # Does this project run natively or fall back to pytest, and why?
 kyto --verify tests/                           # Run with kyto, then with pytest, and compare every test outcome
@@ -162,7 +163,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |
 | CI sharding (`--shard-id` / `--num-shards`, same split as the plugin) | `pytest-shard` | Built-in |
 | Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
-| Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
+| Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, `--fast-db` / `[tool.kyto] fast_db = true` schema-hash template DB pool & zero-wait teardown, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
 
 ---
 
@@ -272,7 +273,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 
 Real PostgreSQL parity with zero stale-DB bugs, eliminating durability, DDL duplication, full-table flush, and redundant transaction overhead.
 
-- [ ] **Schema-hash template DB cloning & zero-wait teardown** — hash migrations/models with `blake3`, run `setup_databases()` once on `gw0` and clone to `gw1..gwN` (`CREATE DATABASE ... WITH TEMPLATE` / SQLite file copy), auto-reuse on unchanged schemas, and reap stale DBs asynchronously
+- [x] **Schema-hash template DB cloning & zero-wait teardown** — opt-in via `--fast-db` / `[tool.kyto] fast_db = true` (`--no-fast-db` overrides): hash migrations/models/settings with `blake3`, build the golden template once and clone across workers (`CREATE DATABASE ... WITH TEMPLATE ... STRATEGY = FILE_COPY` / SQLite file copy), auto-reuse clean worker DBs on unchanged schemas, and reap stale DBs asynchronously in the background
 - [ ] **Dirty-table transactional flush** — track tables actually written during `TransactionTestCase` / `django_db(transaction=True)` tests and `TRUNCATE` only dirty tables instead of flushing every table (falling back safely on DDL)
 - [ ] **Low-overhead Django test transactions** — cache `PytestDjangoTestCase` classes, defer `BEGIN` per DB alias until the first query executes, and reuse an outer transaction with pipelined savepoints across consecutive tests
 - [ ] **Managed ephemeral Postgres (`--fast-pg`) & `UNLOGGED` tables (`--fast-db`)** — optional in-RAM / Unix-socket tuned Postgres sidecar (`fsync=off`, `synchronous_commit=off`, `full_page_writes=off`, `jit=off`, `autovacuum=off`), per-session `synchronous_commit=off` / `jit=off`, and `UNLOGGED` test tables to remove multi-worker WAL contention
