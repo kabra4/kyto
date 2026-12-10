@@ -1,0 +1,49 @@
+src/reporter/github.rs
+  s_4569ca00c897ab::t_086333606d618b 1-319,321,324,326-327
+  s_4569ca00c897ab::t_85d95601b2a822 320,322-323,325,328-363
+tests/integration/cosmetic_reporters.rs
+  s_4569ca00c897ab::t_c63cd403ac5954 1-245
+  s_4569ca00c897ab::t_cc80989a89af0a 246-299
+README.md
+  s_4569ca00c897ab::t_ea86c605d97240 151-152,248
+docs/plugin-roadmap.md
+  s_4569ca00c897ab::t_49f06c1fca336f 5,33
+src/cli/args.rs
+  s_4569ca00c897ab::t_4ff0272115e451 331-354
+src/cli/args.rs.orig
+  s_4569ca00c897ab::t_495e56a8a0b0c7 1-535
+src/fallback/checks.rs
+  s_4569ca00c897ab::t_0a53b133d81fc3 83
+src/fallback/checks.rs.orig
+  s_4569ca00c897ab::t_8f0694d3dd252e 1-662
+src/fallback/plugins.rs
+  s_4569ca00c897ab::t_f3e6e24fcf89e7 89-95
+src/python/kyto_worker/plugins.py
+  s_4569ca00c897ab::t_de0b90bd38039d 23-25
+src/reporter/mod.rs
+  s_4569ca00c897ab::t_51e666dd3d5964 6,12
+src/run/addopts.rs
+  s_4569ca00c897ab::t_059f25b5362527 257-268
+src/run/addopts.rs.orig
+  s_4569ca00c897ab::t_3e9571e30b6ea3 1-813
+src/run/mod.rs
+  s_4569ca00c897ab::t_f239e3e837ff7f 30,44,721-725,910-946
+tests/integration/main.rs
+  s_4569ca00c897ab::t_b405244c58f626 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "99b75524bd8b1e006a11291a0b328eeac349d90b",
+  "prompts": {},
+  "sessions": {
+    "s_4569ca00c897ab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1106b39d-ebaf-4e75-91f1-8bf9e69cf36b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
