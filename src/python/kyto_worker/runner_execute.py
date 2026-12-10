@@ -651,6 +651,15 @@ class _RunnerExecuteMixin:
                     self._django_plugin.setup_unittest_class(node)
                 self._ensure_xunit_class_setup(node)
 
+        # 1b. Fixtures a mark requests (`freeze_time` -> `freezer`, ...) set up first, as the
+        #     plugins' `item.fixturenames.insert(0, ...)` does in pytest.
+        if self._marker_fixtures and not node.is_doctest and not node.is_unittest:
+            for mark_name, fx_name in self._marker_fixtures:
+                if node.get_closest_marker(mark_name) is not None:
+                    if fx_name not in node.fixturenames:
+                        node.fixturenames.insert(0, fx_name)
+                    self.resolve_fixture(fx_name, node, requesting_scope="function")
+
         # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
         autouse_tops: List[_FixtureDef] = []
         for stack in self._current_fixture_map.values():

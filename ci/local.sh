@@ -24,7 +24,7 @@ linux() {
 
 macos() {
   local venv=$ROOT/target/local-ci/venv dj=$ROOT/target/local-ci/pytest-django
-  local vp=$ROOT/target/local-ci/vcr-plugins
+  local vp=$ROOT/target/local-ci/vcr-plugins mp=$ROOT/target/local-ci/mock-plugins p
   [ -x "$venv/bin/pytest" ] || { uv venv -q -p 3.13 "$venv" && uv pip install -q -p "$venv" pytest; }
   "$venv/bin/python" -c "import django" 2>/dev/null || uv pip install -q -p "$venv" django
   "$venv/bin/python" -c "import vcr" 2>/dev/null || uv pip install -q -p "$venv" vcrpy
@@ -32,8 +32,13 @@ macos() {
   [ -d "$vp/pytest-recording/pytest_recording" ] \
     || uv pip install -q --no-deps --target "$vp/pytest-recording" pytest-recording
   [ -f "$vp/pytest-vcr/pytest_vcr.py" ] || uv pip install -q --no-deps --target "$vp/pytest-vcr" pytest-vcr
+  [ -d "$mp/libs/time_machine" ] || uv pip install -q -p "$venv" --target "$mp/libs" responses requests-mock respx httpx time-machine freezegun
+  for p in pytest-responses pytest-freezer pytest-freezegun; do
+    [ -d "$mp/$p" ] || uv pip install -q --no-deps --target "$mp/$p" "$p"
+  done
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=$ROOT/target/local-ci/macos-target \
-    KYTO_TEST_PYTEST_DJANGO_DIR="$dj" KYTO_TEST_VCR_PLUGINS_DIR="$vp" PATH="$venv/bin:$PATH" \
+    KYTO_TEST_PYTEST_DJANGO_DIR="$dj" KYTO_TEST_VCR_PLUGINS_DIR="$vp" \
+    KYTO_TEST_MOCK_PLUGINS_DIR="$mp" PATH="$venv/bin:$PATH" \
     bash -c "$steps"
 }
 

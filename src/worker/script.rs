@@ -43,6 +43,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("log_capture.py"),
     worker_file!("main.py"),
     worker_file!("marks.py"),
+    worker_file!("mock_plugins.py"),
     worker_file!("mocker.py"),
     worker_file!("monkeypatch.py"),
     worker_file!("nodes.py"),

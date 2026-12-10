@@ -16,6 +16,7 @@ from kyto_worker.cov_tracer import _KytoCoverageTracer
 from kyto_worker import django_shim
 from kyto_worker.django_plugin import DjangoPlugin, plugin_is_active
 from kyto_worker.vcr_plugin import make_plugin as make_vcr_plugin
+from kyto_worker.mock_plugins import make_plugins as make_mock_plugins, marker_fixtures
 from kyto_worker.filter_expr import _FilterExpr
 from kyto_worker.hooks import _HookManager
 from kyto_worker.options import _Parser
@@ -193,6 +194,9 @@ class _RunnerInitMixin:
             self._django_plugin = _make_django_plugin(self, cmd, autoload_disabled)
             # Built-in `pytest-recording` / `pytest-vcr` (the host picks the installed one).
             self._vcr_plugin = make_vcr_plugin(dict(cmd.get("vcr") or {}))
+            # Built-in HTTP / time mocking plugins (the host lists the installed ones).
+            self._mock_plugins = make_mock_plugins(cmd.get("mock_plugins") or [])
+            self._marker_fixtures = marker_fixtures(self._mock_plugins)
 
             # Rebuild built-in fixtures now that plugin disable flags (`-p no:asyncio`, `-p no:anyio`) are known.
             self.builtin_fixtures = self._make_builtin_fixtures()
@@ -257,6 +261,8 @@ class _RunnerInitMixin:
                 self.hook_manager.register_plugin(self._django_plugin, is_builtin=True)
             if self._vcr_plugin is not None:
                 self.hook_manager.register_plugin(self._vcr_plugin, is_builtin=True)
+            for mock_plugin in self._mock_plugins:
+                self.hook_manager.register_plugin(mock_plugin, is_builtin=True)
             self.config_obj = _KytoConfigObj(
                 self.rootdir,
                 self.user_cache,
@@ -272,6 +278,8 @@ class _RunnerInitMixin:
             self.session = _Session(self.config_obj)
             if self._vcr_plugin is not None:
                 self._vcr_plugin.seed_config(self.config_obj)
+            for mock_plugin in self._mock_plugins:
+                mock_plugin.seed_config(self.config_obj)
             if self._django_plugin is not None:
                 # pytest-django sets Django up before conftest.py files are imported.
                 self._django_plugin.seed_config(self.config_obj)
@@ -318,6 +326,8 @@ class _RunnerInitMixin:
                     self._django_plugin.seed_config(self.config_obj)
                 if self._vcr_plugin is not None:
                     self._vcr_plugin.seed_config(self.config_obj)
+                for mock_plugin in self._mock_plugins:
+                    mock_plugin.seed_config(self.config_obj)
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]

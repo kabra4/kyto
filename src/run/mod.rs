@@ -245,6 +245,37 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None
     };
 
+    // Built-in HTTP / time mocking plugins: each installed one runs. With both freezegun
+    // plugins installed, pytest-freezer's `freezer` wins.
+    // Scan once here when the fallback scan was skipped, not once per plugin.
+    let mock_scan = match (check_fallback, resolved_py.as_ref()) {
+        (false, Some(py)) if !pctx.autoload_disabled => Some(scan_installed_pytest_plugins(
+            &py.path,
+            &config.rootdir,
+            &config.pythonpath,
+            false,
+        )),
+        _ => None,
+    };
+    cli.mock_plugins = MOCK_PLUGINS
+        .iter()
+        .filter(|(dist, module)| {
+            native_plugin_active(
+                dist,
+                &config,
+                &pctx,
+                mock_scan
+                    .as_ref()
+                    .or(check_fallback.then_some(&plugin_scan)),
+                resolved_py.as_ref(),
+            ) || (pctx.autoload_disabled && pctx.is_explicitly_enabled(module))
+        })
+        .map(|(dist, _)| dist.to_string())
+        .collect();
+    if cli.mock_plugins.iter().any(|p| p == "pytest-freezer") {
+        cli.mock_plugins.retain(|p| p != "pytest-freezegun");
+    }
+
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
     let django_opts = cli.django_options(
         pctx.is_disabled("django"),
@@ -484,7 +515,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     if cli.strict_markers {
         // Only the worker knows markers registered in `pytest_configure`, so modules with an
         // unregistered static marker must be imported, even for `--collect-only`.
-        let registered = registered_markers(&config, cli.vcr_plugin.as_deref());
+        let registered = registered_markers(&config, cli.vcr_plugin.as_deref(), &cli.mock_plugins);
         for m in &mut discovery.modules {
             if m.items
                 .iter()
@@ -964,8 +995,21 @@ fn config_strict_markers(config: &KytoConfig) -> bool {
 
 /// Marker names known without importing anything: config `markers` plus pytest's own and
 /// those of plugins kyto implements (the VCR marks only while that plugin runs).
-fn registered_markers<'a>(config: &'a KytoConfig, vcr_plugin: Option<&str>) -> HashSet<&'a str> {
+fn registered_markers<'a>(
+    config: &'a KytoConfig,
+    vcr_plugin: Option<&str>,
+    mock_plugins: &[String],
+) -> HashSet<&'a str> {
     let mut set: HashSet<&str> = BUILTIN_MARKERS.iter().copied().collect();
+    for plugin in mock_plugins {
+        set.extend(match plugin.as_str() {
+            "pytest-responses" => &["withoutresponses"][..],
+            "respx" => &["respx"],
+            "time-machine" => &["time_machine"],
+            "pytest-freezer" | "pytest-freezegun" => &["freeze_time"],
+            _ => &[],
+        });
+    }
     match vcr_plugin {
         Some("recording") => {
             set.extend(["vcr", "block_network", "default_cassette", "allowed_hosts"]);
@@ -1121,6 +1165,17 @@ fn django_may_be_active(
                 .any(|p| p.dist_name.eq_ignore_ascii_case("pytest-django")));
     configured || installed
 }
+
+/// Built-in HTTP / time mocking plugins: (normalized distribution name, `-p` module name).
+/// Keep in sync with `MOCK_PLUGINS` in the worker's `mock_plugins.py`.
+const MOCK_PLUGINS: &[(&str, &str)] = &[
+    ("pytest-responses", "pytest_responses"),
+    ("requests-mock", "requests_mock.contrib._pytest_plugin"),
+    ("respx", "respx.plugin"),
+    ("time-machine", "time_machine"),
+    ("pytest-freezer", "pytest_freezer"),
+    ("pytest-freezegun", "pytest_freezegun"),
+];
 
 /// True when the `pytest11` plugin `dist` is installed and not disabled (`-p no:...`), so pytest
 /// would load it. `scan` is `None` when the fallback scan was skipped (`--fallback=never`).

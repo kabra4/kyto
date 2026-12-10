@@ -454,15 +454,15 @@ mod tests {
         let pctx = PluginContext::default();
         let scan = PluginScanResult {
             installed: vec![InstalledPlugin {
-                entry_point: "respx".into(),
-                value: "respx.plugin".into(),
-                dist_name: "respx".into(),
+                entry_point: "pytest_httpx".into(),
+                value: "pytest_httpx".into(),
+                dist_name: "pytest-httpx".into(),
             }],
             site_packages: Vec::new(),
             pytest_detected: true,
         };
 
-        // Pre-discovery: dormant respx without CLI/INI activation does NOT trigger
+        // Pre-discovery: dormant pytest-httpx without CLI/INI activation does NOT trigger
         assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
 
         // Post-discovery: unrelated tests do NOT trigger
@@ -470,11 +470,11 @@ mod tests {
         signals.markers.insert("slow".into());
         assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
 
-        // Post-discovery: `@pytest.mark.respx` DOES trigger
-        signals.markers.insert("respx".into());
+        // Post-discovery: `@pytest.mark.httpx_mock` DOES trigger
+        signals.markers.insert("httpx_mock".into());
         let reason = check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan)
-            .expect("should trigger fallback when @pytest.mark.respx is used");
-        assert!(reason.detail.contains("respx"), "reason: {reason}");
+            .expect("should trigger fallback when @pytest.mark.httpx_mock is used");
+        assert!(reason.detail.contains("httpx"), "reason: {reason}");
     }
 
     #[test]

@@ -111,6 +111,17 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "recording"
             | "pytest-vcr"
             | "vcr"
+            // HTTP / time mocking: `pytest-responses`, `requests-mock` (entry point
+            // `requests_mock`), `respx`, `time-machine` (entry point `time_machine`),
+            // `pytest-freezer` (`freezer`) and `pytest-freezegun` (`freezegun`)
+            | "pytest-responses"
+            | "requests-mock"
+            | "respx"
+            | "time-machine"
+            | "pytest-freezer"
+            | "freezer"
+            | "pytest-freezegun"
+            | "freezegun"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"
@@ -182,46 +193,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         any_fixtures: &[],
         imports: &[],
         cli_prefixes: &["--jaxtyping-"],
-        ini_keys: &[],
-    },
-    DormantPluginSpec {
-        canonical: "respx",
-        names: &["respx"],
-        markers: &["respx"],
-        external_fixtures: &["respx_mock"],
-        any_fixtures: &[],
-        imports: &[],
-        cli_prefixes: &[],
-        ini_keys: &[],
-    },
-    DormantPluginSpec {
-        canonical: "responses",
-        names: &["responses"],
-        markers: &["withoutresponses"],
-        external_fixtures: &["responses"],
-        any_fixtures: &[],
-        imports: &[],
-        cli_prefixes: &[],
-        ini_keys: &[],
-    },
-    DormantPluginSpec {
-        canonical: "time-machine",
-        names: &["time-machine"],
-        markers: &[],
-        external_fixtures: &["time_machine"],
-        any_fixtures: &[],
-        imports: &[],
-        cli_prefixes: &[],
-        ini_keys: &[],
-    },
-    DormantPluginSpec {
-        canonical: "pytest-freezegun",
-        names: &["freezegun", "pytest-freezegun"],
-        markers: &["freeze_time"],
-        external_fixtures: &["freezer"],
-        any_fixtures: &[],
-        imports: &[],
-        cli_prefixes: &[],
         ini_keys: &[],
     },
     DormantPluginSpec {
@@ -368,6 +339,20 @@ mod tests {
             PluginTier::Builtin
         );
         assert_eq!(classify_plugin("faker", "Faker"), PluginTier::Dormant);
+        for (ep, dist) in [
+            ("pytest-responses", "pytest_responses"),
+            ("requests_mock", "requests-mock"),
+            ("respx", "respx"),
+            ("time_machine", "time-machine"),
+            ("freezer", "pytest-freezer"),
+            ("freezegun", "pytest-freezegun"),
+        ] {
+            assert_eq!(classify_plugin(ep, dist), PluginTier::Builtin, "{dist}");
+        }
+        assert_eq!(
+            classify_plugin("pytest_httpx", "pytest-httpx"),
+            PluginTier::Dormant
+        );
         assert_eq!(
             classify_plugin("django", "pytest-django"),
             PluginTier::Builtin
