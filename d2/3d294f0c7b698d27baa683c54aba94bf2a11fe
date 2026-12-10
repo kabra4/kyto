@@ -1,0 +1,76 @@
+src/python/kyto_worker/runner_init.py
+  s_856c20520ef21d::t_0d9981a7a898d1 231-232
+src/worker/config.rs
+  s_856c20520ef21d::t_5deac81e9e5b8e 185-186
+  s_856c20520ef21d::t_51fbf4ba6ec33e 54-57
+src/python/kyto_worker/marks.py
+  s_856c20520ef21d::t_f4b8e1004a5888 27
+src/run/addopts.rs
+  s_856c20520ef21d::t_3dcbe833e3ca4e 295
+  s_856c20520ef21d::t_ea9b6d77e7a326 561-583
+src/protocol.rs
+  s_856c20520ef21d::t_de91f0c3ed3e12 134-137
+src/cli/args.rs
+  s_856c20520ef21d::t_7e00c5e75a993f 328-340
+  s_856c20520ef21d::t_7304a5b93a032b 606-620
+src/python/kyto_worker/plugins.py
+  s_856c20520ef21d::t_85deff10d112ec 19
+src/worker/process.rs
+  s_856c20520ef21d::t_c29e20855a8e3f 224-225
+src/python/kyto_worker/runner_collect.py
+  s_856c20520ef21d::t_3360b44cc433cf 715-716
+  s_856c20520ef21d::t_d89e514161c80c 717-719
+  s_856c20520ef21d::t_6713db68575f92 20
+tests/integration/random_order.rs
+  s_856c20520ef21d::t_53e1e81a97e941 1-323
+  s_856c20520ef21d::t_00d1feb04dc5f8 324-336
+docs/plugin-roadmap.md
+  s_856c20520ef21d::t_0019752308defa 5
+  s_856c20520ef21d::t_02d5b9bb86e307 38
+src/fallback/plugins.rs
+  s_856c20520ef21d::t_3d98e5720219a0 82-84
+tests/integration/main.rs
+  s_856c20520ef21d::t_3122db9a7e81b8 19
+src/python/kyto_worker/session_helpers.py
+  s_856c20520ef21d::t_4c854e682cfb9b 74-93
+  s_856c20520ef21d::t_8a1c051485e5f8 109-152
+src/run/mod.rs
+  s_856c20520ef21d::t_06a8dce466eca6 589
+  s_856c20520ef21d::t_86c767f8b14810 260-271
+  s_856c20520ef21d::t_b1c074f031786f 629-630
+  s_856c20520ef21d::t_3d7aac70aa39e9 26
+  s_856c20520ef21d::t_8fa836cc2c8e7a 693-698
+  s_856c20520ef21d::t_6b1b176679e132 711
+  s_856c20520ef21d::t_17e9d81dccbaae 944
+README.md
+  s_856c20520ef21d::t_5c40e07e8c63f9 110
+  s_856c20520ef21d::t_344e54d5fb53f7 151
+src/worker/pool.rs
+  s_856c20520ef21d::t_4b49ef742e5f8c 40-44
+src/python/kyto_worker/runner.py
+  s_856c20520ef21d::t_8bc33dc2b51a1d 105-106
+src/run/seed.rs
+  s_856c20520ef21d::t_a57f1857cb2ba6 1-2
+  s_856c20520ef21d::t_ea8a97fadfdd39 12-22
+  s_856c20520ef21d::t_81c3d3ce6f73f1 72-114
+src/run/collect_only.rs
+  s_856c20520ef21d::t_29cd200ac07193 135-138
+  s_856c20520ef21d::t_09b96920e14ae5 54-55
+  s_856c20520ef21d::t_41fedae63a33e3 139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d23d294f0c7b698d27baa683c54aba94bf2a11fe",
+  "prompts": {},
+  "sessions": {
+    "s_856c20520ef21d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4aed993c-224c-42d2-a17b-42f1de404921",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
