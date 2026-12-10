@@ -215,7 +215,7 @@ flowchart LR
 | `src/fallback.rs` | Pure-Rust `pytest11` plugin scanner, 3-tier compatibility classifier, and clean `pytest` delegation |
 | `src/rewrite.rs` | Rust source-to-source Python `assert` rewriter with exact line preservation & lazy nested sub-expressions |
 | `src/expr.rs` | Pytest `-k` and `-m` boolean expression parser & evaluator |
-| `src/cache.rs` | `.kyto_cache/` management (`blake3` discovery/rewrite caches, `lastfailed.json`, `randomly_seed.txt`) |
+| `src/cache.rs` | `.kyto_cache/` management (`blake3` discovery/rewrite caches, `timings.json`, `lastfailed.json`, `randomly_seed.txt`) |
 | `src/coverage.rs` | Parallel Ruff AST executable-statement analysis, multi-worker shard merging, and `term`/`xml`/`json`/`lcov`/`html` reports |
 | `src/protocol.rs` | Typed JSON-lines IPC protocol between the Rust coordinator and Python workers |
 | `src/ipc.rs` | Cross-platform IPC transport (Unix domain sockets + authenticated loopback TCP for Windows) |
@@ -261,7 +261,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **CI sharding** — `pytest-shard`'s `--shard-id` / `--num-shards` are built in, with the same split
 - [x] **Fast worker boot & low-overhead hot loop** — lazy-import optional worker stdlib/plugins, reuse persistent capture and log handles, add a zero-hook fast path, batch passing IPC results, and cap `-n auto` workers adaptively on small suites
 - [x] **Near-zero-overhead PEP 669 coverage** — switch `sys.monitoring` tracing to `PY_START` + per-code-object `LINE` events (skipping `site-packages`/stdlib line callbacks) and exclude `.kyto_cache` from `--cov=.`
-- [ ] **Duration-guided LPT scheduling** — persist per-test/file timings in `.kyto_cache/timings.json`, schedule longest work units first to eliminate parallel straggler tails, and align work-stealing partitions with pre-collected shards
+- [x] **Duration-guided LPT scheduling** — persist per-test/file timings in `.kyto_cache/timings.json`, schedule longest work units first to eliminate parallel straggler tails, and align work-stealing partitions with pre-collected shards
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes

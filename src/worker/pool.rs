@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::cache::CacheStore;
+use crate::cache::{CacheStore, TimingsCache};
 use crate::cli::DistMode;
 use crate::discover::SelectedModule;
 use crate::expr::FilterExpr;
@@ -27,7 +27,7 @@ use super::results::{
 };
 use super::schedule::{
     WorkStealQueues, WorkUnit, build_static_scheduled_items_for_module, build_work_units,
-    deterministic_shuffle,
+    deterministic_shuffle, partition_dynamic_modules, sort_module_payloads_lpt,
 };
 use super::script::ensure_worker_script;
 use super::session::run_single_session;
@@ -100,17 +100,29 @@ impl DistributedController {
     }
 }
 
+fn random_order_shuffles(cfg: &WorkerRuntimeConfig) -> bool {
+    cfg.random_order_seed.is_some()
+        && cfg
+            .random_order_bucket
+            .as_deref()
+            .is_some_and(|b| b != "none")
+}
+
+fn lpt_allowed(cfg: &WorkerRuntimeConfig) -> bool {
+    cfg.is_xdist_worker
+        && cfg.workers > 1
+        && !cfg.stepwise_enabled
+        && !(cfg.randomly_seed.is_some() && cfg.randomly_reorganize)
+        && !random_order_shuffles(cfg)
+}
+
 fn needs_session_collect(cfg: &WorkerRuntimeConfig) -> bool {
     cfg.has_collection_modifyitems_hook
         || cfg.has_ignore_collect_hook
         || cfg.has_scoped_parametrized_fixture
         || cfg.stepwise_start.is_some()
         || (cfg.randomly_seed.is_some() && cfg.randomly_reorganize)
-        || (cfg.random_order_seed.is_some()
-            && cfg
-                .random_order_bucket
-                .as_deref()
-                .is_some_and(|b| b != "none"))
+        || random_order_shuffles(cfg)
 }
 
 /// Execute all selected modules across a pool of warm Python worker processes,
@@ -120,6 +132,7 @@ pub fn run_test_modules<R, F, L, P>(
     cfg: &WorkerRuntimeConfig,
     modules: &[SelectedModule],
     cache: &CacheStore,
+    timings: &TimingsCache,
     interrupted: Arc<AtomicBool>,
     in_pdb: Arc<AtomicBool>,
     on_ready: R,
@@ -297,6 +310,7 @@ where
             &worker_script,
             &initial_conftests,
             jobs,
+            timings,
             parse_error_records,
             interrupted,
             in_pdb,
@@ -315,6 +329,7 @@ where
         &initial_conftests,
         &runnable,
         jobs,
+        timings,
         parse_error_records,
         interrupted,
         in_pdb,
@@ -331,6 +346,7 @@ fn run_module_queue_pool<R, F, L, P>(
     worker_script: &Path,
     initial_conftests: &[ConftestPayload],
     mut jobs: Vec<ModulePayload>,
+    timings: &TimingsCache,
     parse_error_records: Vec<TestResultRecord>,
     interrupted: Arc<AtomicBool>,
     in_pdb: Arc<AtomicBool>,
@@ -348,10 +364,12 @@ where
     let num_workers = cfg.workers.min(jobs.len()).max(1);
     let inherit_tty = !cfg.is_xdist_worker && num_workers == 1;
 
-    if let Some(seed) = cfg.randomly_seed {
-        if cfg.randomly_reorganize {
-            deterministic_shuffle(&mut jobs, seed);
-        }
+    if let Some(seed) = cfg.randomly_seed
+        && cfg.randomly_reorganize
+    {
+        deterministic_shuffle(&mut jobs, seed);
+    } else if lpt_allowed(cfg) && num_workers > 1 {
+        sort_module_payloads_lpt(&mut jobs, timings, cfg.failed_first.as_deref());
     }
 
     let mut controller =
@@ -1269,6 +1287,7 @@ fn run_scheduled_items_pool<R, F, L, P>(
     initial_conftests: &[ConftestPayload],
     runnable: &[SelectedModule],
     jobs: Vec<ModulePayload>,
+    timings: &TimingsCache,
     parse_error_records: Vec<TestResultRecord>,
     interrupted: Arc<AtomicBool>,
     in_pdb: Arc<AtomicBool>,
@@ -1284,6 +1303,7 @@ where
     P: Fn() + Send + Sync,
 {
     let session_collect = needs_session_collect(cfg);
+    let lpt_timings = (lpt_allowed(cfg) && !timings.is_empty()).then_some(timings);
     let payload_by_rel: HashMap<String, ModulePayload> = jobs
         .iter()
         .map(|p| (p.rel_path.clone(), p.clone()))
@@ -1429,15 +1449,7 @@ where
             .cloned()
             .collect();
         let pre_count = cfg.workers.min(runnable.len()).max(1);
-        let dyn_len = dynamic_payloads.len();
-        let base = dyn_len / pre_count;
-        let rem = dyn_len % pre_count;
-        let mut slices: Vec<Vec<ModulePayload>> = Vec::with_capacity(pre_count);
-        let mut iter = dynamic_payloads.into_iter();
-        for widx in 0..pre_count {
-            let take = base + usize::from(widx < rem);
-            slices.push(iter.by_ref().take(take).collect());
-        }
+        let slices = partition_dynamic_modules(dynamic_payloads, pre_count, lpt_timings);
 
         let on_live_log_ref = &on_live_log;
         let interrupted_ref = &interrupted;
@@ -1690,12 +1702,28 @@ where
 
     let (dispatch, num_workers) = if cfg.dist_mode == DistMode::WorkSteal {
         let w = cfg.workers.min(all_items.len()).max(1);
+        let pre_collected_owner: HashMap<String, usize> =
+            if !session_collect && !cfg.stepwise_enabled && !random_order_shuffles(cfg) {
+                let mut owners = HashMap::new();
+                for (widx, pre_opt) in pre_workers.iter().take(w).enumerate() {
+                    if let Some(pre) = pre_opt {
+                        for rel in &pre.sent_modules {
+                            owners.insert(rel.clone(), widx);
+                        }
+                    }
+                }
+                owners
+            } else {
+                HashMap::new()
+            };
         let queues = WorkStealQueues::new(
             all_items,
             w,
             cfg.failed_first.as_deref(),
             cfg.randomly_seed,
             cfg.randomly_reorganize,
+            lpt_timings,
+            (!pre_collected_owner.is_empty()).then_some(&pre_collected_owner),
         );
         (ScheduledDispatch::WorkSteal(Mutex::new(queues)), w)
     } else {
@@ -1706,6 +1734,7 @@ where
             cfg.failed_first.as_deref(),
             cfg.randomly_seed,
             cfg.randomly_reorganize,
+            lpt_timings,
         );
         let w = cfg.workers.min(units.len()).max(1);
         (

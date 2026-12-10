@@ -847,7 +847,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)?,
     };
 
-    let xdist_plan = worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards);
+    let mut timings = cache.load_timings();
+    let xdist_plan =
+        worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
 
     let mut runtime_cfg = build_worker_runtime_config(
         &cli,
@@ -904,6 +906,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         &runtime_cfg,
         &discovery.modules,
         &cache,
+        &timings,
         Arc::clone(&interrupted),
         Arc::clone(&in_pdb),
         |report_header, actual_workers| {
@@ -1008,8 +1011,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     );
 
     // Update lastfailed cache for `--lf` / `--ff` (parent test nodeids only)
+    let lf_active = lf_filter.is_some();
     if !cli.no_cache {
-        let updated_failed: Vec<String> = if lf_filter.is_some() {
+        let updated_failed: Vec<String> = if lf_active {
             let mut set: BTreeSet<String> = prev_lastfailed.into_iter().collect();
             for r in &run_outcome.results {
                 if r.is_subtest {
@@ -1035,6 +1039,32 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     if let Some(plan) = stepwise_plan.as_ref().filter(|_| !cli.no_cache) {
         stepwise::save(&cli, &cache, plan, &run_outcome.results);
+    }
+
+    if !cli.no_cache {
+        let full_file_filter_clean = !run_outcome.interrupted
+            && !run_outcome.hit_maxfail
+            && k_expr.is_none()
+            && m_expr.is_none()
+            && !lf_active
+            && stepwise_plan.is_none()
+            && cli.deselect.is_empty()
+            && !sharded
+            && !discovery.has_collection_modifyitems_hook
+            && !discovery.has_ignore_collect_hook;
+        let complete_files: HashSet<&str> = if full_file_filter_clean {
+            discovery
+                .modules
+                .iter()
+                .filter(|m| m.parse_error.is_none() && m.node_selectors.is_empty())
+                .map(|m| m.rel_path.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        if timings.record_run(&run_outcome.results, &complete_files) {
+            let _ = cache.save_timings(&timings);
+        }
     }
 
     // Write JUnit XML if requested
