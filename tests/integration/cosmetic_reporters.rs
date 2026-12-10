@@ -105,8 +105,16 @@ fn sugar_and_rich_run_natively_and_accept_their_flags() {
     // Installed only: native run.
     let out = run(&py, &site, &project, &[], &[]);
     let (stdout, stderr) = texts(&out);
-    assert!(out.status.success(), "STDOUT:\n{stdout}\nSTDERR:\n{stderr}");
-    assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+    assert!(
+        out.status.success(),
+        "STDOUT:\n{stdout}\nSTDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
+    assert!(
+        !stderr.contains("falling back"),
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
     assert!(
         stdout.contains("kyto test session") && stdout.contains("1 passed"),
         "{stdout}"
@@ -128,8 +136,16 @@ fn sugar_and_rich_run_natively_and_accept_their_flags() {
         &[],
     );
     let (stdout, stderr) = texts(&out);
-    assert!(out.status.success(), "STDOUT:\n{stdout}\nSTDERR:\n{stderr}");
-    assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+    assert!(
+        out.status.success(),
+        "STDOUT:\n{stdout}\nSTDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
+    assert!(
+        !stderr.contains("falling back"),
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
     assert!(stdout.contains("1 passed"), "{stdout}");
 
     // `--rich-capture` writes a file kyto cannot produce: fall back to pytest.
@@ -137,7 +153,8 @@ fn sugar_and_rich_run_natively_and_accept_their_flags() {
     let (_, stderr) = texts(&out);
     assert!(
         stderr.contains("falling back to pytest") && stderr.contains("--rich-capture"),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
 }
 
@@ -183,31 +200,45 @@ def test_warns():
     assert_eq!(
         out.status.code(),
         Some(1),
-        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        "STDOUT:\n{stdout}\nSTDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
-    assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+    assert!(
+        !stderr.contains("falling back"),
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
     assert!(
         stderr.contains("::error file=test_a.py,line=10::test_fail%0A%0Aassert 1 == 2"),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
     assert!(
         stderr.contains(
             "::error file=test_a.py,line=15::TestGroup.test_boom%0A%0AValueError: bad, value"
         ),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
     assert!(
         stderr.contains("::warning file=test_a.py,line=19::careful"),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
-    assert_eq!(stderr.matches("::error ").count(), 2, "STDERR:\n{stderr}");
+    assert_eq!(
+        stderr.matches("::error ").count(),
+        2,
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
     // Every command starts its own line.
     assert!(
         stderr
             .lines()
             .filter(|l| l.contains("::error "))
             .all(|l| l.starts_with("::error ")),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
 
     // `--exclude-warning-annotations` drops warnings only.
@@ -219,8 +250,17 @@ def test_warns():
         &gha,
     );
     let (_, stderr) = texts(&out);
-    assert_eq!(stderr.matches("::error ").count(), 2, "STDERR:\n{stderr}");
-    assert!(!stderr.contains("::warning "), "STDERR:\n{stderr}");
+    assert_eq!(
+        stderr.matches("::error ").count(),
+        2,
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
+    assert!(
+        !stderr.contains("::warning "),
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
+    );
 
     // `GITHUB_WORKSPACE` makes paths workspace-relative.
     let ws = tmp.path().to_string_lossy().into_owned();
@@ -234,7 +274,8 @@ def test_warns():
     let (_, stderr) = texts(&out);
     assert!(
         stderr.contains("::error file=project/test_a.py,line=10::"),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
 
     // Outside GitHub Actions, or with the plugin disabled: nothing.
@@ -249,7 +290,8 @@ def test_warns():
         let (_, stderr) = texts(&out);
         assert!(
             !stderr.contains("::error") && !stderr.contains("::warning"),
-            "STDERR:\n{stderr}"
+            "STDERR:\n{}",
+            no_workflow_cmds(&stderr)
         );
     }
 }
@@ -279,7 +321,11 @@ fn github_actions_annotations_need_the_plugin_installed() {
             &[("GITHUB_ACTIONS", "true")],
         );
         let (_, stderr) = texts(&out);
-        assert!(!stderr.contains("::error"), "STDERR:\n{stderr}");
+        assert!(
+            !stderr.contains("::error"),
+            "STDERR:\n{}",
+            no_workflow_cmds(&stderr)
+        );
     }
 
     // With the plugin installed, `--fallback=never` (no fallback scan) still annotates.
@@ -294,6 +340,12 @@ fn github_actions_annotations_need_the_plugin_installed() {
     let (_, stderr) = texts(&out);
     assert!(
         stderr.contains("::error file=test_a.py,line=2::test_fail"),
-        "STDERR:\n{stderr}"
+        "STDERR:\n{}",
+        no_workflow_cmds(&stderr)
     );
+}
+
+/// Breaks `::cmd` lines so a GitHub Actions log shows them instead of running them.
+fn no_workflow_cmds(s: &str) -> String {
+    s.replace("::", ":\u{200b}:")
 }
