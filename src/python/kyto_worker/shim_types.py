@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import inspect
 import math
 import re
@@ -42,13 +43,16 @@ class _Stash:
         return len(self._storage)
 
 
-class _ExitCode:
+class _ExitCode(enum.IntEnum):
     OK = 0
     TESTS_FAILED = 1
     INTERRUPTED = 2
     INTERNAL_ERROR = 3
     USAGE_ERROR = 4
     NO_TESTS_COLLECTED = 5
+
+    def __str__(self) -> str:
+        return str(int(self))
 
 
 class _ShimMark:

@@ -39,6 +39,9 @@ pub fn parse_file_discovery(
                 has_makereport_hook: false,
                 has_assertrepr_hook: false,
                 has_ignore_collect_hook: false,
+                has_logreport_hook: false,
+                has_terminal_summary_hook: false,
+                has_report_header_hook: false,
                 pytest_plugins: Vec::new(),
                 has_dynamic_pytest_plugins: false,
                 unsupported_hooks: Vec::new(),
@@ -69,6 +72,9 @@ pub fn parse_file_discovery(
     let mut has_makereport_hook = false;
     let mut has_assertrepr_hook = false;
     let mut has_ignore_collect_hook = false;
+    let mut has_logreport_hook = false;
+    let mut has_terminal_summary_hook = false;
+    let mut has_report_header_hook = false;
     let mut pytest_plugins: Vec<String> = Vec::new();
     let mut has_dynamic_pytest_plugins = false;
     let mut unsupported_hooks: Vec<String> = Vec::new();
@@ -88,6 +94,33 @@ pub fn parse_file_discovery(
             Stmt::ImportFrom(imp) => {
                 if let Some(ref m) = imp.module {
                     imports.push(m.to_string());
+                }
+                if is_conftest {
+                    for alias in &imp.names {
+                        let hname = alias
+                            .asname
+                            .as_ref()
+                            .map(|a| a.as_str())
+                            .unwrap_or(alias.name.as_str());
+                        match hname {
+                            "pytest_generate_tests" => has_generate_tests_hook = true,
+                            "pytest_addoption" => has_addoption_hook = true,
+                            "pytest_configure" | "pytest_unconfigure" => has_configure_hook = true,
+                            "pytest_collection_modifyitems" => {
+                                has_collection_modifyitems_hook = true
+                            }
+                            "pytest_sessionstart" | "pytest_sessionfinish" => {
+                                has_session_hooks = true
+                            }
+                            "pytest_runtest_makereport" => has_makereport_hook = true,
+                            "pytest_assertrepr_compare" => has_assertrepr_hook = true,
+                            "pytest_ignore_collect" => has_ignore_collect_hook = true,
+                            "pytest_runtest_logreport" => has_logreport_hook = true,
+                            "pytest_terminal_summary" => has_terminal_summary_hook = true,
+                            "pytest_report_header" => has_report_header_hook = true,
+                            _ => {}
+                        }
+                    }
                 }
             }
             Stmt::Assign(assign) => {
@@ -170,15 +203,15 @@ pub fn parse_file_discovery(
                             "pytest_runtest_makereport" => has_makereport_hook = true,
                             "pytest_assertrepr_compare" => has_assertrepr_hook = true,
                             "pytest_ignore_collect" => has_ignore_collect_hook = true,
+                            "pytest_runtest_logreport" => has_logreport_hook = true,
+                            "pytest_terminal_summary" => has_terminal_summary_hook = true,
+                            "pytest_report_header" => has_report_header_hook = true,
                             "pytest_deselected"
                             | "pytest_runtest_setup"
                             | "pytest_runtest_call"
                             | "pytest_runtest_teardown"
                             | "pytest_runtest_logstart"
                             | "pytest_runtest_logfinish"
-                            | "pytest_runtest_logreport"
-                            | "pytest_report_header"
-                            | "pytest_terminal_summary"
                             | "pytest_recording_configure" => {}
                             _ => {
                                 if !unsupported_hooks.contains(hname) {
@@ -358,6 +391,9 @@ pub fn parse_file_discovery(
         has_makereport_hook,
         has_assertrepr_hook,
         has_ignore_collect_hook,
+        has_logreport_hook,
+        has_terminal_summary_hook,
+        has_report_header_hook,
         pytest_plugins,
         has_dynamic_pytest_plugins,
         unsupported_hooks,

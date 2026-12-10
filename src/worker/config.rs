@@ -121,6 +121,9 @@ pub struct WorkerRuntimeConfig {
     pub has_collection_modifyitems_hook: bool,
     pub has_ignore_collect_hook: bool,
     pub has_scoped_parametrized_fixture: bool,
+    /// True when conftests define controller-side hooks (`pytest_configure`, `pytest_sessionfinish`,
+    /// `pytest_runtest_logreport`, `pytest_terminal_summary`, `pytest_report_header`, etc.).
+    pub has_controller_hooks: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,5 +292,6 @@ pub fn build_worker_runtime_config(
         has_collection_modifyitems_hook: false,
         has_ignore_collect_hook: false,
         has_scoped_parametrized_fixture: false,
+        has_controller_hooks: false,
     })
 }

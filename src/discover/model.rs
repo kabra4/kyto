@@ -132,6 +132,12 @@ pub struct FileDiscovery {
     #[serde(default)]
     pub has_ignore_collect_hook: bool,
     #[serde(default)]
+    pub has_logreport_hook: bool,
+    #[serde(default)]
+    pub has_terminal_summary_hook: bool,
+    #[serde(default)]
+    pub has_report_header_hook: bool,
+    #[serde(default)]
     pub pytest_plugins: Vec<String>,
     #[serde(default)]
     pub has_dynamic_pytest_plugins: bool,
@@ -201,6 +207,9 @@ pub struct DiscoverySummary {
     pub has_assertrepr_hook: bool,
     /// A conftest implements `pytest_ignore_collect`, so only the worker knows which files count.
     pub has_ignore_collect_hook: bool,
+    pub has_logreport_hook: bool,
+    pub has_terminal_summary_hook: bool,
+    pub has_report_header_hook: bool,
     pub has_scoped_parametrized_fixture: bool,
     pub total_files_scanned: usize,
     pub cache_hits: usize,

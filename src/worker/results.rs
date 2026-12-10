@@ -1,6 +1,9 @@
 //! Result types returned by worker runs and collection, plus synthetic timeout/crash records.
 
-use crate::protocol::{FixtureInfo, TestOutcome, TestResultRecord, WarningRecord};
+use std::collections::HashMap;
+
+use crate::exit_code;
+use crate::protocol::{FixtureInfo, LogReportRecord, TestOutcome, TestResultRecord, WarningRecord};
 
 #[derive(Debug, Clone)]
 pub struct RunOutcome {
@@ -15,6 +18,53 @@ pub struct RunOutcome {
     pub terminal_summary: String,
     /// Suite-level JUnit properties recorded via `record_testsuite_property`.
     pub testsuite_properties: Vec<(String, String)>,
+    /// Override returned when `pytest_sessionfinish` modified `session.exitstatus`.
+    pub exitstatus_override: Option<i32>,
+}
+
+/// Compute pytest's session exit code from accumulated test results.
+pub(super) fn compute_exitstatus(results: &[TestResultRecord], interrupted: bool) -> i32 {
+    if interrupted {
+        return exit_code::INTERRUPTED_OR_ERROR;
+    }
+    let non_subtest_count = results.iter().filter(|r| !r.is_subtest).count();
+    if non_subtest_count == 0 {
+        return exit_code::NO_TESTS_COLLECTED;
+    }
+    let has_collect_err = results
+        .iter()
+        .any(|r| r.phase == "collect" && r.outcome == TestOutcome::Error);
+    if has_collect_err && !results.iter().any(|r| r.phase != "collect") {
+        return exit_code::INTERRUPTED_OR_ERROR;
+    }
+    if results.iter().any(|r| r.outcome.is_failure()) {
+        return exit_code::TESTS_FAILED;
+    }
+    exit_code::OK
+}
+
+/// Build a synthetic `LogReportRecord` for host-generated crash/timeout records so controller-side
+/// `pytest_runtest_logreport` hooks observe them too.
+pub(super) fn make_synthetic_log_report(rec: &TestResultRecord) -> LogReportRecord {
+    let fspath = rec.nodeid.split("::").next().unwrap_or(&rec.nodeid).to_string();
+    LogReportRecord {
+        nodeid: rec.nodeid.clone(),
+        location: (fspath, None, rec.nodeid.clone()),
+        keywords: HashMap::new(),
+        outcome: "failed".to_string(),
+        longrepr: rec.longrepr.clone(),
+        when: rec.phase.clone(),
+        duration: rec.duration_ms / 1000.0,
+        user_properties: Vec::new(),
+        sections: rec.sections.clone(),
+        wasxfail: None,
+        capstdout: rec.stdout.clone(),
+        capstderr: rec.stderr.clone(),
+        caplog: rec.caplog.clone(),
+        message: rec.message.clone(),
+        reason: rec.reason.clone(),
+        extras: Vec::new(),
+    }
 }
 
 /// Results handed to `pytest_terminal_summary` as `terminalreporter.stats` (subtests left out).
@@ -35,6 +85,7 @@ pub struct SessionCollectionResult {
     pub nodeids: Vec<String>,
     pub deselected: usize,
     pub errors: Vec<(String, String)>,
+    pub exitstatus_override: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]

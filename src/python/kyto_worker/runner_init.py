@@ -144,6 +144,7 @@ class _RunnerInitMixin:
             self.junitxml_disabled = bool(cmd.get("junitxml_disabled", False))
             self._testsuite_properties = []
             self.is_xdist_worker = bool(cmd.get("is_xdist_worker", False)) and not self.xdist_disabled
+            self.emit_logreports = bool(cmd.get("emit_logreports", False))
             self.worker_count = int(cmd.get("worker_count") or 0)
             self.testrun_uid = str(cmd.get("testrun_uid") or "") or uuid.uuid4().hex
             self.dist_mode = "no" if self.xdist_disabled else str(cmd.get("dist_mode") or "no")
@@ -406,6 +407,7 @@ class _RunnerInitMixin:
                     "event": "init_ok",
                     "report_header": self._report_header_lines(),
                     "has_terminal_summary": self.hook_manager.has_hooks("pytest_terminal_summary"),
+                    "has_logreport": self.hook_manager.has_hooks("pytest_runtest_logreport"),
                 }
             )
         except _KytoFallbackRequired as exc:

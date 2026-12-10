@@ -807,3 +807,464 @@ def test_ok():
         );
     }
 }
+
+#[test]
+fn conftest_sessionfinish_exitstatus_propagation_seq_xdist_and_empty() {
+    let tmp = temp_dir();
+    let d = tmp.path();
+
+    fs::write(
+        d.join("conftest.py"),
+        r#"import os
+import pytest
+
+def pytest_sessionfinish(session, exitstatus):
+    mode = os.environ.get("TEST_FINISH_MODE", "")
+    if mode == "custom42":
+        session.exitstatus = 42
+    elif mode == "fail_enum":
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    elif mode == "ok_enum":
+        session.exitstatus = pytest.ExitCode.OK
+    elif mode == "zero_on_empty":
+        if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
+            session.exitstatus = pytest.ExitCode.OK
+    elif mode == "pytest_exit":
+        pytest.exit("stop in sessionfinish", returncode=7)
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        d.join("test_a.py"),
+        "def test_pass_1():\n    assert True\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("test_b.py"),
+        "def test_pass_2():\n    assert True\n",
+    )
+    .unwrap();
+
+    // 1. Passing run overridden to custom exit code 42 (both sequential and -n 2).
+    for extra in [vec![], vec!["-n", "2"]] {
+        let mut cmd = Command::new(kyto_bin());
+        cmd.args(["--no-cache", "--color=no"])
+            .args(&extra)
+            .arg(d)
+            .env("TEST_FINISH_MODE", "custom42");
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "extra={extra:?}\nSTDOUT:\n{}\nSTDERR:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    // 2. Passing run overridden to ExitCode.TESTS_FAILED (1).
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no"])
+        .arg(d)
+        .env("TEST_FINISH_MODE", "fail_enum")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+
+    // 3. No tests matched (`-k nope` -> static discovery empty, exitstatus=5) overridden to 0
+    //    sequentially, under `-n 2`, and under `--collect-only`.
+    for extra in [vec![], vec!["-n", "2"], vec!["--collect-only"]] {
+        let out = Command::new(kyto_bin())
+            .args(["--no-cache", "--color=no", "-k", "does_not_match_anything"])
+            .args(&extra)
+            .arg(d)
+            .env("TEST_FINISH_MODE", "zero_on_empty")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "extra={extra:?}\nSTDOUT:\n{}\nSTDERR:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    // Without override, `-k nope` still exits with 5 (NO_TESTS_COLLECTED).
+    let out_5 = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no", "-k", "does_not_match_anything"])
+        .arg(d)
+        .output()
+        .unwrap();
+    assert_eq!(out_5.status.code(), Some(5));
+
+    // 4. `pytest.exit(..., returncode=7)` inside `pytest_sessionfinish` exits with 7.
+    let out_exit = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no"])
+        .arg(d)
+        .env("TEST_FINISH_MODE", "pytest_exit")
+        .output()
+        .unwrap();
+    assert_eq!(out_exit.status.code(), Some(7));
+
+    // 5. Failing run overridden to ExitCode.OK (0), both sequentially and under `-n 2`.
+    fs::write(d.join("test_b.py"), "def test_fail():\n    assert False\n").unwrap();
+    for extra in [vec![], vec!["-n", "2"]] {
+        let out = Command::new(kyto_bin())
+            .args(["--no-cache", "--color=no"])
+            .args(&extra)
+            .arg(d)
+            .env("TEST_FINISH_MODE", "ok_enum")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "extra={extra:?}\nSTDOUT:\n{}\nSTDERR:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    // 6. Empty directory containing only `conftest.py` (no test files at all) overrides 5 -> 0.
+    let empty_tmp = temp_dir();
+    fs::write(
+        empty_tmp.path().join("conftest.py"),
+        r#"import pytest
+
+def pytest_sessionfinish(session, exitstatus):
+    if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
+        session.exitstatus = pytest.ExitCode.OK
+"#,
+    )
+    .unwrap();
+    let out_empty = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no"])
+        .arg(empty_tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_empty.status.code(),
+        Some(0),
+        "STDOUT:\n{}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out_empty.stdout),
+        String::from_utf8_lossy(&out_empty.stderr)
+    );
+}
+
+#[test]
+fn controller_side_runtest_logreport_under_xdist_and_sessionfinish_exitstatus() {
+    let tmp = temp_dir();
+    let d = tmp.path();
+
+    fs::write(
+        d.join("conftest.py"),
+        r#"import json
+import os
+import pytest
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    rep.custom_meta = {"phase": rep.when, "name": item.name}
+    if rep.when == "call" and item.name == "test_ok":
+        rep.sections.append(("CustomSec", "sec-value"))
+
+
+class ControllerReporter:
+    def __init__(self, config):
+        self.config = config
+        self.reports = []
+
+    def pytest_runtest_logreport(self, report):
+        self.reports.append(
+            {
+                "nodeid": report.nodeid,
+                "fspath": report.fspath,
+                "head_line": report.head_line,
+                "when": report.when,
+                "outcome": report.outcome,
+                "passed": report.passed,
+                "failed": report.failed,
+                "skipped": report.skipped,
+                "wasxfail": getattr(report, "wasxfail", None),
+                "capstdout": report.capstdout,
+                "user_properties": list(report.user_properties),
+                "sections": list(report.sections),
+                "custom_meta": getattr(report, "custom_meta", None),
+            }
+        )
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        out_path = self.config.rootpath / "controller_reports.json"
+        out_path.write_text(
+            json.dumps(
+                {
+                    "has_workerinput": hasattr(self.config, "workerinput"),
+                    "env_worker": os.environ.get("PYTEST_XDIST_WORKER"),
+                    "exitstatus": int(exitstatus),
+                    "testscollected": session.testscollected,
+                    "testsfailed": session.testsfailed,
+                    "reports": self.reports,
+                }
+            )
+        )
+        if os.environ.get("OVERRIDE_EXIT") == "23":
+            session.exitstatus = 23
+
+    def pytest_terminal_summary(self, terminalreporter, exitstatus, config):
+        terminalreporter.write_line(f"CTRL_LOGREPORTS={len(self.reports)}")
+
+
+def pytest_configure(config):
+    if not hasattr(config, "workerinput"):
+        config.pluginmanager.register(ControllerReporter(config), "ctrl_reporter")
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        d.join("test_one.py"),
+        r#"import pytest
+
+def test_ok(record_property):
+    record_property("tag", "alpha")
+    print("hello-from-ok")
+    assert True
+
+def test_fail():
+    assert 1 == 2
+
+@pytest.mark.skip(reason="stat-skip")
+def test_skipped():
+    pass
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        d.join("test_two.py"),
+        r#"import pytest
+
+@pytest.mark.xfail(reason="expected-xf")
+def test_xf():
+    assert False
+
+@pytest.mark.xfail(reason="surprise-xp")
+def test_xp():
+    assert True
+
+@pytest.fixture
+def bad_setup():
+    raise RuntimeError("setup-boom")
+
+def test_setup_err(bad_setup):
+    pass
+
+@pytest.fixture
+def bad_teardown():
+    yield
+    raise RuntimeError("teardown-boom")
+
+def test_teardown_err(bad_teardown):
+    pass
+"#,
+    )
+    .unwrap();
+
+    let modes: &[(&[&str], usize)] = &[
+        (&["-n", "0"], 1),
+        (&["-n", "2", "--dist=load"], 1),
+        (&["-n", "2", "--dist=loadfile"], 1),
+        (&["-n", "2", "--dist=loadscope"], 1),
+        (&["-n", "2", "--dist=worksteal"], 1),
+        (&["-n", "2", "--dist=each"], 2),
+    ];
+
+    for (args, mult) in modes {
+        let report_file = d.join("controller_reports.json");
+        let _ = fs::remove_file(&report_file);
+        let out = Command::new(kyto_bin())
+            .args(["--no-cache", "--color=no", "-p", "no:randomly"])
+            .args(*args)
+            .arg(d)
+            .env("OVERRIDE_EXIT", "23")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("falling back"), "args={args:?}\nSTDERR:\n{stderr}");
+        assert_eq!(
+            out.status.code(),
+            Some(23),
+            "args={args:?}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        );
+
+        let data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&report_file).unwrap()).unwrap();
+        assert_eq!(data["has_workerinput"], false, "args={args:?}");
+        assert!(data["env_worker"].is_null(), "args={args:?}");
+        assert_eq!(data["exitstatus"], 1, "args={args:?}");
+        assert_eq!(data["testsfailed"], 3 * mult, "args={args:?}");
+
+        let reports = data["reports"].as_array().unwrap();
+        // 5 tests with 3 phases (ok, fail, xf, xp, teardown_err) + 2 tests with 2 phases
+        // (skipped, setup_err) = 19 phase reports per full suite execution.
+        let expected_reports = 19 * mult;
+        assert_eq!(
+            reports.len(),
+            expected_reports,
+            "args={args:?} reports={reports:#?}"
+        );
+        assert!(
+            stdout.contains(&format!("CTRL_LOGREPORTS={expected_reports}")),
+            "args={args:?}\nSTDOUT:\n{stdout}"
+        );
+
+        // Inspect rich report fields on `test_ok` call report.
+        let ok_call = reports
+            .iter()
+            .find(|r| r["nodeid"] == "test_one.py::test_ok" && r["when"] == "call")
+            .expect("test_ok call report");
+        assert_eq!(ok_call["outcome"], "passed");
+        assert_eq!(ok_call["passed"], true);
+        assert_eq!(ok_call["fspath"], "test_one.py");
+        assert_eq!(ok_call["head_line"], "test_ok");
+        assert!(
+            ok_call["capstdout"]
+                .as_str()
+                .unwrap()
+                .contains("hello-from-ok"),
+            "args={args:?} ok_call={ok_call:#?}"
+        );
+        assert_eq!(
+            ok_call["custom_meta"],
+            serde_json::json!({"phase": "call", "name": "test_ok"})
+        );
+        assert!(
+            ok_call["user_properties"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(["tag", "alpha"])),
+            "ok_call={ok_call:#?}"
+        );
+        assert!(
+            ok_call["sections"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(["CustomSec", "sec-value"])),
+            "ok_call={ok_call:#?}"
+        );
+
+        // Skipped and setup-error tests have NO call phase report.
+        assert!(
+            !reports
+                .iter()
+                .any(|r| r["nodeid"] == "test_one.py::test_skipped" && r["when"] == "call")
+        );
+        assert!(
+            !reports
+                .iter()
+                .any(|r| r["nodeid"] == "test_two.py::test_setup_err" && r["when"] == "call")
+        );
+        let xf_call = reports
+            .iter()
+            .find(|r| r["nodeid"] == "test_two.py::test_xf" && r["when"] == "call")
+            .expect("test_xf call report");
+        assert_eq!(xf_call["outcome"], "skipped");
+        assert_eq!(xf_call["wasxfail"], "expected-xf");
+
+        let xp_call = reports
+            .iter()
+            .find(|r| r["nodeid"] == "test_two.py::test_xp" && r["when"] == "call")
+            .expect("test_xp call report");
+        assert_eq!(xp_call["outcome"], "passed");
+        assert_eq!(xp_call["wasxfail"], "surprise-xp");
+
+        let td_rep = reports
+            .iter()
+            .find(|r| r["nodeid"] == "test_two.py::test_teardown_err" && r["when"] == "teardown")
+            .expect("test_teardown_err teardown report");
+        assert_eq!(td_rep["outcome"], "failed");
+    }
+}
+
+#[test]
+fn controller_side_logreport_scopes_subdir_conftests_under_xdist() {
+    let tmp = temp_dir();
+    let d = tmp.path();
+    fs::create_dir_all(d.join("sub")).unwrap();
+    fs::create_dir_all(d.join("other")).unwrap();
+
+    fs::write(
+        d.join("conftest.py"),
+        r#"ROOT_CALLS = []
+
+def pytest_runtest_logreport(report):
+    if report.when == "call":
+        ROOT_CALLS.append(report.nodeid)
+
+def pytest_sessionfinish(session, exitstatus):
+    if not hasattr(session.config, "workerinput"):
+        (session.config.rootpath / "root_calls.txt").write_text("\n".join(sorted(ROOT_CALLS)))
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        d.join("sub/conftest.py"),
+        r#"SUB_CALLS = []
+
+def pytest_runtest_logreport(report):
+    if report.when == "call":
+        SUB_CALLS.append(report.nodeid)
+
+def pytest_sessionfinish(session, exitstatus):
+    if not hasattr(session.config, "workerinput"):
+        (session.config.rootpath / "sub_calls.txt").write_text("\n".join(sorted(SUB_CALLS)))
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        d.join("sub/test_sub.py"),
+        "def test_s1():\n    pass\n\ndef test_s2():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("other/test_other.py"),
+        "def test_o1():\n    pass\n\ndef test_o2():\n    pass\n",
+    )
+    .unwrap();
+
+    let out = Command::new(kyto_bin())
+        .args(["--no-cache", "--color=no", "-n", "2"])
+        .arg(d)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "STDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+    assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+
+    let root_calls = fs::read_to_string(d.join("root_calls.txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let sub_calls = fs::read_to_string(d.join("sub_calls.txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        root_calls,
+        "other/test_other.py::test_o1\nother/test_other.py::test_o2\nsub/test_sub.py::test_s1\nsub/test_sub.py::test_s2"
+    );
+    assert_eq!(
+        sub_calls,
+        "sub/test_sub.py::test_s1\nsub/test_sub.py::test_s2"
+    );
+}

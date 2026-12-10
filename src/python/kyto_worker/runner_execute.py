@@ -89,6 +89,7 @@ class _RunnerExecuteMixin:
         xfail_info: Optional[Dict[str, Any]] = None,
         capstdout: str = "",
         capstderr: str = "",
+        caplog: str = "",
         subtest_fail_msg: Optional[str] = None,
     ) -> _TestReport:
         when = call.when
@@ -166,6 +167,7 @@ class _RunnerExecuteMixin:
             wasxfail=wasxfail,
             capstdout=capstdout,
             capstderr=capstderr,
+            caplog=caplog,
             message=message,
             reason=reason,
         )
@@ -177,6 +179,7 @@ class _RunnerExecuteMixin:
         xfail_info: Optional[Dict[str, Any]] = None,
         capstdout: str = "",
         capstderr: str = "",
+        caplog: str = "",
         subtest_fail_msg: Optional[str] = None,
     ) -> _TestReport:
         def _default(item: _TestNode = item, call: _CallInfo = call) -> _TestReport:
@@ -186,6 +189,7 @@ class _RunnerExecuteMixin:
                 xfail_info=xfail_info,
                 capstdout=capstdout,
                 capstderr=capstderr,
+                caplog=caplog,
                 subtest_fail_msg=subtest_fail_msg,
             )
 
@@ -207,16 +211,17 @@ class _RunnerExecuteMixin:
 
     def _log_report(self, item: _TestNode, rep: _TestReport) -> None:
         """`pytest_runtest_logreport(report)`; a failing hook is printed, not fatal (pytest: INTERNALERROR)."""
-        if not self.hook_manager.has_hooks("pytest_runtest_logreport"):
-            return
-        try:
-            self.hook_manager.call_hook(
-                "pytest_runtest_logreport",
-                {"report": rep},
-                allowed_conftest_ids=self._conftest_ids(item._conftests),
-            )
-        except Exception:
-            traceback.print_exc(file=sys.__stderr__)
+        if self.hook_manager.has_hooks("pytest_runtest_logreport"):
+            try:
+                self.hook_manager.call_hook(
+                    "pytest_runtest_logreport",
+                    {"report": rep},
+                    allowed_conftest_ids=self._conftest_ids(item._conftests),
+                )
+            except Exception:
+                traceback.print_exc(file=sys.__stderr__)
+        if self.emit_logreports:
+            self.send(_serialize_log_report(rep))
 
     def _log_item_hook(self, hook_name: str, node: _TestNode) -> None:
         """`pytest_runtest_logstart` / `pytest_runtest_logfinish(nodeid, location)`."""
@@ -441,6 +446,7 @@ class _RunnerExecuteMixin:
                 xfail_info=xfail_info,
                 capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
                 capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
+                caplog=caplog_handle.text,
             )
 
             # ---- PHASE 2: CALL (only if setup passed) ----
@@ -493,6 +499,7 @@ class _RunnerExecuteMixin:
                     xfail_info=xfail_info,
                     capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
                     capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
+                    caplog=caplog_handle.text,
                     subtest_fail_msg=subtest_fail_msg,
                 )
         finally:
@@ -538,6 +545,7 @@ class _RunnerExecuteMixin:
                 xfail_info=None,
                 capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
                 capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
+                caplog=caplog_handle.text,
             )
 
             self._active_subtests = None
@@ -890,6 +898,21 @@ class _RunnerExecuteMixin:
                 ids.add(id(mod))
         return ids
 
+    def _conftest_ids_for_nodeid(self, nodeid: str) -> set:
+        """Ids of loaded ancestor conftests visible to `nodeid` on the controller."""
+        rel_path = nodeid.split("::", 1)[0]
+        target_path = os.path.realpath(os.path.join(self.rootdir, rel_path.replace("/", os.sep)))
+        target_dir = os.path.dirname(target_path)
+        ids = set()
+        for cf_path, mod in self.conftest_cache.items():
+            cf_dir = os.path.dirname(cf_path)
+            try:
+                if os.path.commonpath([cf_dir, target_dir]) == cf_dir:
+                    ids.add(id(mod))
+            except ValueError:
+                pass
+        return ids
+
 
 # `_TestReport` attributes kyto sends itself; any other string attribute is a plugin's.
 _REPORT_OWN_ATTRS = frozenset(
@@ -922,3 +945,81 @@ def _report_extras(*reps: Optional[_TestReport]) -> List[Tuple[str, str]]:
             if key not in _REPORT_OWN_ATTRS and isinstance(value, str):
                 out[key] = value
     return list(out.items())
+
+
+def _json_safe_value(value: Any) -> Tuple[bool, Any]:
+    """Return `(True, converted)` if `value` is JSON-serializable, else `(False, None)`."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True, value
+    if isinstance(value, (list, tuple)):
+        out = []
+        for item in value:
+            ok, conv = _json_safe_value(item)
+            if not ok:
+                return False, None
+            out.append(conv)
+        return True, out
+    if isinstance(value, dict):
+        out_d: Dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                return False, None
+            ok, conv = _json_safe_value(v)
+            if not ok:
+                return False, None
+            out_d[k] = conv
+        return True, out_d
+    return False, None
+
+
+def _serialize_log_report(rep: _TestReport) -> Dict[str, Any]:
+    """Serialize a `_TestReport` into a `WorkerEvent::LogReport` IPC payload."""
+    loc = getattr(rep, "location", None)
+    if isinstance(loc, (tuple, list)) and len(loc) == 3:
+        location = [str(loc[0]), int(loc[1]) if loc[1] is not None else None, str(loc[2])]
+    else:
+        location = [rep.nodeid.split("::", 1)[0], None, rep.nodeid]
+
+    keywords = {str(k): 1 for k in (getattr(rep, "keywords", None) or {})}
+    user_properties = []
+    for k, v in getattr(rep, "user_properties", ()) or ():
+        ok, conv = _json_safe_value(v)
+        user_properties.append([str(k), conv if ok else str(v)])
+
+    sections = [
+        [str(name), str(content)]
+        for name, content in (getattr(rep, "sections", ()) or ())
+    ]
+
+    extras = []
+    for key, value in vars(rep).items():
+        if key not in _REPORT_OWN_ATTRS:
+            ok, conv = _json_safe_value(value)
+            if ok:
+                extras.append([key, conv])
+
+    payload: Dict[str, Any] = {
+        "event": "log_report",
+        "nodeid": rep.nodeid,
+        "location": location,
+        "keywords": keywords,
+        "outcome": rep.outcome,
+        "longrepr": rep.longreprtext,
+        "when": rep.when,
+        "duration": float(getattr(rep, "duration", 0.0) or 0.0),
+        "user_properties": user_properties,
+        "sections": sections,
+        "capstdout": str(getattr(rep, "capstdout", "") or ""),
+        "capstderr": str(getattr(rep, "capstderr", "") or ""),
+        "caplog": str(getattr(rep, "caplog", "") or ""),
+        "message": str(getattr(rep, "_message", "") or ""),
+    }
+    wasxfail = getattr(rep, "wasxfail", None)
+    if wasxfail is not None:
+        payload["wasxfail"] = str(wasxfail)
+    reason = getattr(rep, "_reason", None)
+    if reason is not None:
+        payload["reason"] = str(reason)
+    if extras:
+        payload["extras"] = extras
+    return payload

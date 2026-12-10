@@ -12,7 +12,9 @@ use crate::protocol::{
 
 use super::config::WorkerRuntimeConfig;
 use super::process::{ReadEventResult, WorkerProcess};
-use super::results::{RunOutcome, make_crash_record, make_timeout_record, summary_results};
+use super::results::{
+    RunOutcome, compute_exitstatus, make_crash_record, make_timeout_record, summary_results,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_single_session<R, F, L, P>(
@@ -245,15 +247,7 @@ where
     }
 
     let was_interrupted = interrupted.load(Ordering::SeqCst);
-    let exitstatus = if was_interrupted {
-        2
-    } else if results.iter().filter(|r| !r.is_subtest).count() == 0 {
-        5
-    } else if failures_count > 0 {
-        1
-    } else {
-        0
-    };
+    let exitstatus = compute_exitstatus(&results, was_interrupted);
 
     let summary_input = worker
         .has_terminal_summary
@@ -275,5 +269,6 @@ where
         interrupted: was_interrupted,
         terminal_summary: shutdown.terminal_summary,
         testsuite_properties: shutdown.testsuite_properties,
+        exitstatus_override: shutdown.session_exitstatus,
     })
 }

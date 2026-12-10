@@ -82,7 +82,7 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
         raise _KytoXFailed(reason)
 
     def exit_fn(reason: str = "", returncode: Optional[int] = None) -> None:
-        raise _KytoExit(reason)
+        raise _KytoExit(reason, returncode=returncode)
 
     def importorskip(modname: str, minversion: Optional[str] = None, reason: Optional[str] = None) -> Any:
         try:

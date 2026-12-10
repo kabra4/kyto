@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
 use crate::protocol::{
-    ConftestPayload, HostCommand, ModulePayload, ScheduledItemInfo, TestResultRecord,
-    WarningRecord, WorkerEvent,
+    ConftestPayload, HostCommand, LogReportRecord, ModulePayload, ScheduledItemInfo,
+    TestResultRecord, WarningRecord, WorkerEvent,
 };
 
 use super::config::WorkerRuntimeConfig;
@@ -38,6 +38,8 @@ pub(super) struct WorkerProcess {
     pub(super) report_header: Vec<String>,
     /// A loaded conftest or plugin implements `pytest_terminal_summary`.
     pub(super) has_terminal_summary: bool,
+    /// A loaded conftest or plugin implements `pytest_runtest_logreport`.
+    pub(super) has_logreport: bool,
     /// Warnings emitted during `handle_init` (e.g. `pytest_configure` / config warnings).
     pub(super) init_warnings: Vec<WarningRecord>,
 }
@@ -55,6 +57,7 @@ pub(super) struct ShutdownOutput {
     pub(super) errors: Vec<TestResultRecord>,
     pub(super) terminal_summary: String,
     pub(super) testsuite_properties: Vec<(String, String)>,
+    pub(super) session_exitstatus: Option<i32>,
 }
 
 impl WorkerProcess {
@@ -148,6 +151,7 @@ impl WorkerProcess {
             python_version: String::new(),
             report_header: Vec::new(),
             has_terminal_summary: false,
+            has_logreport: false,
             init_warnings: Vec::new(),
             pytest_version: None,
         };
@@ -187,6 +191,74 @@ impl WorkerProcess {
         inherit_tty: bool,
         interrupted: &AtomicBool,
     ) -> Result<Self> {
+        Self::spawn_with_role(
+            cfg,
+            worker_script,
+            initial_conftests,
+            worker_id,
+            inherit_tty,
+            cfg.is_xdist_worker,
+            cfg.cov_enabled,
+            false,
+            interrupted,
+        )
+    }
+
+    pub(super) fn spawn_xdist_worker(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        worker_id: &str,
+        inherit_tty: bool,
+        emit_logreports: bool,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
+        Self::spawn_with_role(
+            cfg,
+            worker_script,
+            initial_conftests,
+            worker_id,
+            inherit_tty,
+            cfg.is_xdist_worker,
+            cfg.cov_enabled,
+            emit_logreports,
+            interrupted,
+        )
+    }
+
+    /// Spawn the distributed controller (`master`, `is_xdist_worker = false`, no `workerinput`,
+    /// no coverage tracing) for controller-side hooks under `-n`.
+    pub(super) fn spawn_controller(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
+        Self::spawn_with_role(
+            cfg,
+            worker_script,
+            initial_conftests,
+            "master",
+            false,
+            false,
+            false,
+            false,
+            interrupted,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with_role(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        worker_id: &str,
+        inherit_tty: bool,
+        is_xdist_worker: bool,
+        cov_enabled: bool,
+        emit_logreports: bool,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
         let mut worker = Self::spawn_raw(
             &cfg.python_exe,
             &cfg.rootdir,
@@ -197,7 +269,7 @@ impl WorkerProcess {
             interrupted,
         )?;
 
-        let cov_shard_path = if cfg.cov_enabled {
+        let cov_shard_path = if cov_enabled {
             next_shard_path(cfg.cov_shard_dir.as_deref(), worker_id)
         } else {
             None
@@ -224,7 +296,7 @@ impl WorkerProcess {
             randomly_reset_seed: cfg.randomly_reset_seed,
             random_order_bucket: cfg.random_order_bucket.clone(),
             random_order_seed: cfg.random_order_seed.clone(),
-            cov_enabled: cfg.cov_enabled,
+            cov_enabled,
             cov_source_roots: cfg.cov_source_roots.clone(),
             cov_omit: cfg.cov_omit.clone(),
             cov_shard_path,
@@ -263,7 +335,7 @@ impl WorkerProcess {
             asyncio_explicitly_enabled: cfg.asyncio_explicitly_enabled,
             anyio_explicitly_enabled: cfg.anyio_explicitly_enabled,
             dist_mode: cfg.dist_mode.as_str().to_string(),
-            is_xdist_worker: cfg.is_xdist_worker,
+            is_xdist_worker,
             worker_count: cfg.worker_count,
             testrun_uid: cfg.testrun_uid.clone(),
             numprocesses_opt: cfg.numprocesses_opt,
@@ -286,6 +358,7 @@ impl WorkerProcess {
             junit_prefix: cfg.junit_prefix.clone(),
             junit_family: cfg.junit_family.clone(),
             junitxml_disabled: cfg.junitxml_disabled,
+            emit_logreports,
         })?;
 
         loop {
@@ -297,9 +370,11 @@ impl WorkerProcess {
                 ReadEventResult::Event(WorkerEvent::InitOk {
                     report_header,
                     has_terminal_summary,
+                    has_logreport,
                 }) => {
                     worker.report_header = report_header;
                     worker.has_terminal_summary = has_terminal_summary;
+                    worker.has_logreport = has_logreport;
                     return Ok(worker);
                 }
                 ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
@@ -473,24 +548,45 @@ impl WorkerProcess {
         }
     }
 
+    /// Forward one worker phase report to the controller's `pytest_runtest_logreport` hooks.
+    pub(super) fn send_log_report(
+        &mut self,
+        report: &LogReportRecord,
+        interrupted: &AtomicBool,
+        on_warning: &mut impl FnMut(WarningRecord),
+        on_live_log: &dyn Fn(&str, &str, &str),
+    ) {
+        if interrupted.load(Ordering::SeqCst) {
+            return;
+        }
+        if self
+            .send_cmd(&HostCommand::LogReport {
+                report: report.clone(),
+            })
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            match self.read_event(Some(Duration::from_secs(30)), interrupted) {
+                Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => on_warning(w),
+                Ok(ReadEventResult::Event(WorkerEvent::LiveLog {
+                    nodeid,
+                    phase,
+                    line,
+                })) => on_live_log(&nodeid, &phase, &line),
+                Ok(ReadEventResult::Event(WorkerEvent::LogReportDone)) => break,
+                _ => break,
+            }
+        }
+    }
+
     pub(super) fn shutdown_gracefully(
         &mut self,
         exitstatus: i32,
         interrupted: &AtomicBool,
-    ) -> Vec<TestResultRecord> {
-        self.shutdown_gracefully_with_logs(exitstatus, interrupted, &|_, _, _| {})
-    }
-
-    /// Like `shutdown_gracefully`, passing live-log lines sent during session teardown (session
-    /// fixture logs, `--setup-show`) to `on_live_log`.
-    pub(super) fn shutdown_gracefully_with_logs(
-        &mut self,
-        exitstatus: i32,
-        interrupted: &AtomicBool,
-        on_live_log: &dyn Fn(&str, &str, &str),
-    ) -> Vec<TestResultRecord> {
-        self.shutdown_with_summary(exitstatus, None, interrupted, on_live_log)
-            .errors
+    ) -> ShutdownOutput {
+        self.shutdown_with_summary(exitstatus, None, interrupted, &|_, _, _| {})
     }
 
     /// Tear down the session; with `summary_results`, the worker also runs
@@ -499,6 +595,27 @@ impl WorkerProcess {
         &mut self,
         exitstatus: i32,
         summary_results: Option<Vec<TestResultRecord>>,
+        interrupted: &AtomicBool,
+        on_live_log: &dyn Fn(&str, &str, &str),
+    ) -> ShutdownOutput {
+        self.shutdown_with_summary_and_counts(
+            exitstatus,
+            summary_results,
+            None,
+            None,
+            interrupted,
+            on_live_log,
+        )
+    }
+
+    /// Like `shutdown_with_summary`, optionally seeding `session.testscollected` / `session.testsfailed`
+    /// on the distributed controller before `pytest_sessionfinish`.
+    pub(super) fn shutdown_with_summary_and_counts(
+        &mut self,
+        exitstatus: i32,
+        summary_results: Option<Vec<TestResultRecord>>,
+        testscollected: Option<usize>,
+        testsfailed: Option<usize>,
         interrupted: &AtomicBool,
         on_live_log: &dyn Fn(&str, &str, &str),
     ) -> ShutdownOutput {
@@ -511,6 +628,8 @@ impl WorkerProcess {
             .send_cmd(&HostCommand::TeardownSession {
                 exitstatus,
                 summary_results,
+                testscollected,
+                testsfailed,
             })
             .is_ok()
         {
@@ -525,11 +644,13 @@ impl WorkerProcess {
                         errors,
                         terminal_summary,
                         testsuite_properties,
+                        session_exitstatus,
                     })) => {
                         out = ShutdownOutput {
                             errors,
                             terminal_summary,
                             testsuite_properties,
+                            session_exitstatus,
                         };
                         break;
                     }

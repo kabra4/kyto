@@ -298,6 +298,9 @@ pub fn discover_tests(
     let mut any_makereport_hook = false;
     let mut any_assertrepr_hook = false;
     let mut any_ignore_collect_hook = false;
+    let mut any_logreport_hook = false;
+    let mut any_terminal_summary_hook = false;
+    let mut any_report_header_hook = false;
     let mut any_scoped_param_fixture = false;
     let mut fallback_signals = DiscoveryFallbackSignals::default();
 
@@ -310,6 +313,9 @@ pub fn discover_tests(
             any_makereport_hook |= cfd.has_makereport_hook;
             any_assertrepr_hook |= cfd.has_assertrepr_hook;
             any_ignore_collect_hook |= cfd.has_ignore_collect_hook;
+            any_logreport_hook |= cfd.has_logreport_hook;
+            any_terminal_summary_hook |= cfd.has_terminal_summary_hook;
+            any_report_header_hook |= cfd.has_report_header_hook;
             if !cfd.pytest_plugins.is_empty() || cfd.has_dynamic_pytest_plugins {
                 fallback_signals.conftest_pytest_plugins.push((
                     cfd.file_rel.clone(),
@@ -724,6 +730,9 @@ pub fn discover_tests(
         has_makereport_hook: any_makereport_hook,
         has_assertrepr_hook: any_assertrepr_hook,
         has_ignore_collect_hook: any_ignore_collect_hook,
+        has_logreport_hook: any_logreport_hook,
+        has_terminal_summary_hook: any_terminal_summary_hook,
+        has_report_header_hook: any_report_header_hook,
         has_scoped_parametrized_fixture: any_scoped_param_fixture,
         total_files_scanned,
         cache_hits,
