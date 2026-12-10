@@ -257,6 +257,23 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         return Ok(exit_code::USAGE_ERROR);
     }
 
+    // pytest-shard: a bad value is a usage error; `id >= total` raises inside its
+    // `pytest_collection_modifyitems`, which pytest reports as an internal error.
+    let sharded = match cli.resolve_shard() {
+        Ok(s) if s.id >= s.total => {
+            eprintln!(
+                "kyto: error: --shard-id ({}) must be less than --num-shards ({})",
+                s.id, s.total
+            );
+            return Ok(exit_code::INTERNAL_ERROR);
+        }
+        Ok(s) => s.total > 1,
+        Err(err_msg) => {
+            eprintln!("kyto: error: {err_msg}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    };
+
     // Parse -k and -m expressions early so syntax errors return exit code 4 (UsageError).
     let k_expr = match &cli.keyword {
         Some(s) => match FilterExpr::parse(s) {
@@ -350,12 +367,19 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         },
     };
 
+    // pytest-shard filters before `-k` / `-m` / `--deselect`, so only items in this shard count
+    // as deselected. When sharded, the worker applies all of them in that order.
+    let (static_k, static_m) = if sharded {
+        (None, None)
+    } else {
+        (k_expr.as_ref(), m_expr.as_ref())
+    };
     let disc_start = Instant::now();
     let mut discovery = match discover_tests(
         &config,
         &cli.targets,
-        k_expr.as_ref(),
-        m_expr.as_ref(),
+        static_k,
+        static_m,
         lf_filter,
         &ignore_rules,
         async_hints,
@@ -370,7 +394,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
     let discovery_dur = disc_start.elapsed();
     let _ = cache.save_discovery();
-    apply_static_deselect(&mut discovery, &cli.deselect);
+    if !sharded {
+        apply_static_deselect(&mut discovery, &cli.deselect);
+    }
     if cli.strict_markers {
         // Only the worker knows markers registered in `pytest_configure`, so modules with an
         // unregistered static marker must be imported, even for `--collect-only`.

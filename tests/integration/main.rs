@@ -19,6 +19,7 @@ mod pytest_flags;
 mod regressions;
 mod reporting;
 mod runner;
+mod shard;
 mod verify;
 mod warnings;
 mod xdist_scheduling;

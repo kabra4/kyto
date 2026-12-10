@@ -911,7 +911,9 @@ where
         runnable
             .iter()
             .filter(|m| {
+                // pytest-shard hashes final node ids, so the worker plans every module.
                 m.needs_runtime_collection
+                    || cfg.shard.is_some()
                     || (cfg.dist_mode == DistMode::LoadGroup && m.has_dynamic_xdist_group)
             })
             .map(|m| m.rel_path.as_str())

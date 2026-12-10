@@ -683,6 +683,7 @@ class _RunnerCollectMixin:
         """Run scoped fixture grouping, `pytest_collection_modifyitems` (including -m/-k), `--randomly`, and `--ff`."""
         nodes = self._reorder_items_by_fixture_scope(nodes)
         self.hook_manager.deselected_items.clear()
+        self.shard_dropped = 0
         initial_count = len(nodes)
         if self.session is not None:
             self.session.items = nodes
@@ -697,7 +698,8 @@ class _RunnerCollectMixin:
             lifo=True,
         )
 
-        removed = max(0, initial_count - len(nodes))
+        # pytest-shard drops items silently: they are not deselected.
+        removed = max(0, initial_count - len(nodes) - self.shard_dropped)
         deselected = max(removed, len(self.hook_manager.deselected_items))
 
         # Support dynamic `item.add_marker(pytest.mark.anyio)` / `pytest.mark.asyncio(...)` added in hooks

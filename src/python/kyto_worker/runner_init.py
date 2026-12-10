@@ -204,6 +204,8 @@ class _RunnerInitMixin:
                 self.failed_first_rank = {nid: i for i, nid in enumerate(cmd["failed_first"])}
             self.deselect_prefixes = tuple(cmd.get("deselect") or ())
             self.stepwise_start = cmd.get("stepwise_start")
+            self.shard_id = int(cmd.get("shard_id") or 0)
+            self.num_shards = int(cmd.get("num_shards") or 0)
             self.strict_markers = bool(cmd.get("strict_markers", False))
             self.setup_show = bool(cmd.get("setup_show", False))
             tracebacks.SHOW_LOCALS = bool(cmd.get("showlocals", False))

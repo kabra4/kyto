@@ -610,6 +610,28 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.maxprocesses = Some(tok["--maxprocesses=".len()..].to_string());
                 }
             }
+            "--shard-id" if i + 1 < addopts.len() => {
+                if cli.shard_id.is_none() {
+                    cli.shard_id = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--shard-id=") => {
+                if cli.shard_id.is_none() {
+                    cli.shard_id = Some(tok["--shard-id=".len()..].to_string());
+                }
+            }
+            "--num-shards" if i + 1 < addopts.len() => {
+                if cli.num_shards.is_none() {
+                    cli.num_shards = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--num-shards=") => {
+                if cli.num_shards.is_none() {
+                    cli.num_shards = Some(tok["--num-shards=".len()..].to_string());
+                }
+            }
             _ if tok.starts_with('-')
                 && !tok.starts_with("--")
                 && tok.len() > 2
@@ -839,6 +861,25 @@ mod tests {
         assert_eq!(cli_xdist_ovr.numprocesses.as_deref(), Some("0"));
         assert_eq!(cli_xdist_ovr.dist.as_deref(), Some("loadgroup"));
         assert_eq!(cli_xdist_ovr.maxprocesses.as_deref(), Some("2"));
+
+        // pytest-shard flags in addopts and CLI precedence
+        let mut cli_shard = parse_cli(&[]);
+        let custom_shard = apply_addopts(
+            &mut cli_shard,
+            &to_strings(&["--shard-id", "1", "--num-shards=3"]),
+        );
+        assert!(custom_shard.is_empty());
+        assert_eq!(cli_shard.shard_id.as_deref(), Some("1"));
+        assert_eq!(cli_shard.num_shards.as_deref(), Some("3"));
+
+        let mut cli_shard_ovr = parse_cli(&["--shard-id=2", "--num-shards", "4"]);
+        let custom_shard_ovr = apply_addopts(
+            &mut cli_shard_ovr,
+            &to_strings(&["--shard-id=0", "--num-shards", "8"]),
+        );
+        assert!(custom_shard_ovr.is_empty());
+        assert_eq!(cli_shard_ovr.shard_id.as_deref(), Some("2"));
+        assert_eq!(cli_shard_ovr.num_shards.as_deref(), Some("4"));
 
         // doctest flags in addopts and CLI precedence
         let mut cli_dt = parse_cli(&[]);

@@ -245,6 +245,8 @@ impl WorkerProcess {
             showlocals: cfg.showlocals,
             setup_show: cfg.setup_show,
             stepwise_start: cfg.stepwise_start.clone(),
+            shard_id: cfg.shard.map_or(0, |s| s.id),
+            num_shards: cfg.shard.map_or(0, |s| s.total),
             asyncio_mode: cfg.asyncio_mode.clone(),
             asyncio_debug: cfg.asyncio_debug,
             asyncio_default_fixture_loop_scope: cfg.asyncio_default_fixture_loop_scope.clone(),

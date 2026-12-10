@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cache::hash_bytes;
-use crate::cli::{DistMode, DoctestReport, XdistPlan};
+use crate::cli::{DistMode, DoctestReport, ShardPlan, XdistPlan};
 use crate::config::{EnvRule, KytoConfig};
 use crate::ipc::IpcTransportKind;
 use crate::protocol::DjangoOptions;
@@ -76,6 +76,8 @@ pub struct WorkerRuntimeConfig {
     pub setup_show: bool,
     /// `--sw`: the worker deselects the items before this test in its module.
     pub stepwise_start: Option<String>,
+    /// pytest-shard split; `None` for a single shard.
+    pub shard: Option<ShardPlan>,
     pub asyncio_mode: Option<String>,
     pub asyncio_debug: bool,
     pub asyncio_default_fixture_loop_scope: Option<String>,
@@ -211,6 +213,7 @@ pub fn build_worker_runtime_config(
         showlocals: cli.showlocals,
         setup_show: cli.setup_show,
         stepwise_start: None,
+        shard: cli.resolve_shard().ok().filter(|s| s.total > 1),
         asyncio_mode: cli
             .asyncio_mode
             .clone()

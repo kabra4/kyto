@@ -151,6 +151,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |
+| CI sharding (`--shard-id` / `--num-shards`, same split as the plugin) | `pytest-shard` | Built-in |
 | Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
 | Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
 
@@ -249,6 +250,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **Doctests** — `--doctest-modules`, `--doctest-glob`, `--doctest-report`, `--doctest-ignore-import-errors`, `--doctest-continue-on-failure`, `doctest_optionflags`, `doctest_encoding`, `doctest_namespace`, and `getfixture`
 - [x] **Cosmetic terminal reporters** — `pytest-sugar` and `pytest-rich` no longer force a fallback; GitHub Actions failure/warning annotations are native
 - [x] **Django** — `pytest-django` is built in: settings setup, test databases, DB blocking, its marks and fixtures, and Django `TestCase` classes
+- [x] **CI sharding** — `pytest-shard`'s `--shard-id` / `--num-shards` are built in, with the same split
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes
 - [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest -n auto`

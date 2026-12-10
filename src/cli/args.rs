@@ -24,6 +24,13 @@ pub struct XdistPlan {
     pub maxprocesses_opt: Option<usize>,
 }
 
+/// pytest-shard split: run only items whose node id hash lands in shard `id` of `total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShardPlan {
+    pub id: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, Parser, Clone)]
 #[command(
     name = "kyto",
@@ -389,6 +396,14 @@ pub struct Cli {
     #[arg(long = "exclude-warning-annotations")]
     pub exclude_warning_annotations: bool,
 
+    /// Number of this shard (pytest-shard)
+    #[arg(long = "shard-id", value_name = "N", allow_negative_numbers = true)]
+    pub shard_id: Option<String>,
+
+    /// Total number of shards (pytest-shard)
+    #[arg(long = "num-shards", value_name = "N", allow_negative_numbers = true)]
+    pub num_shards: Option<String>,
+
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,
@@ -602,10 +617,30 @@ impl Cli {
         }
     }
 
+    /// `--shard-id` / `--num-shards` (defaults `0` / `1`). A bad value is a usage error, as with
+    /// pytest-shard's `positive_int` argument type; `id >= total` is checked by the caller.
+    pub fn resolve_shard(&self) -> Result<ShardPlan, String> {
+        Ok(ShardPlan {
+            id: parse_positive_int("--shard-id", self.shard_id.as_deref(), 0)?,
+            total: parse_positive_int("--num-shards", self.num_shards.as_deref(), 1)?,
+        })
+    }
+
     pub fn effective_fallback_mode(&self, config_mode: Option<FallbackMode>) -> FallbackMode {
         if self.show_rewrite || self.no_fallback {
             return FallbackMode::Never;
         }
         self.fallback.or(config_mode).unwrap_or(FallbackMode::Auto)
+    }
+}
+
+/// pytest-shard's `positive_int`: a non-negative integer, or argparse's usage error text.
+fn parse_positive_int(flag: &str, raw: Option<&str>, default: u64) -> Result<u64, String> {
+    match raw {
+        None => Ok(default),
+        Some(s) => s
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("argument {flag}: invalid positive_int value: '{s}'")),
     }
 }

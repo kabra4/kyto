@@ -95,6 +95,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "pytest-rich"
             | "rich"
             | "pytest-github-actions-annotate-failures"
+            // `pytest-shard`: `--shard-id` / `--num-shards` split (entry point `pytest-shard`)
+            | "pytest-shard"
+            | "shard"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"
@@ -343,6 +346,10 @@ mod tests {
             PluginTier::Builtin
         );
         assert_eq!(classify_plugin("anyio", "anyio"), PluginTier::Builtin);
+        assert_eq!(
+            classify_plugin("pytest-shard", "pytest-shard"),
+            PluginTier::Builtin
+        );
         assert_eq!(
             classify_plugin("asyncio", "pytest-asyncio"),
             PluginTier::Builtin

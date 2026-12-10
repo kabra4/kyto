@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import socket
 import sys
@@ -282,6 +283,12 @@ class _RunnerBuiltinFixturesMixin:
 
         class _BuiltinFilterPlugin:
             def pytest_collection_modifyitems(self, session: _Session, config: _KytoConfigObj, items: List[_TestNode]) -> None:
+                # pytest-shard runs before pytest's own `-k` / `-m` / `--deselect` (pluggy calls
+                # the later-registered plugin first) and does not report its items as deselected.
+                if runner.num_shards > 1:
+                    kept = [n for n in items if _shard_index(n.nodeid, runner.num_shards) == runner.shard_id]
+                    runner.shard_dropped += len(items) - len(kept)
+                    items[:] = kept
                 if runner.m_expr is None and runner.k_expr is None and not runner.deselect_prefixes:
                     _stepwise_skip(config, items)
                     return
@@ -319,3 +326,8 @@ class _RunnerBuiltinFixturesMixin:
                     return
 
         self.hook_manager.register_plugin(_BuiltinFilterPlugin(), is_builtin=True)
+
+
+def _shard_index(nodeid: str, num_shards: int) -> int:
+    """pytest-shard's `sha256hash(nodeid) % num_shards`."""
+    return int.from_bytes(hashlib.sha256(nodeid.encode()).digest(), "little") % num_shards

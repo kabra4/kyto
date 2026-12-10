@@ -152,13 +152,15 @@ pub(super) fn run_collect_only(
         };
     }
 
-    let dynamic_mods: Vec<_> = if cli.static_collect {
+    // pytest-shard hashes the final node ids, so a sharded run collects every module in Python.
+    let sharded = cli.resolve_shard().is_ok_and(|s| s.total > 1);
+    let dynamic_mods: Vec<_> = if cli.static_collect && !sharded {
         Vec::new()
     } else {
         discovery
             .modules
             .iter()
-            .filter(|m| m.parse_error.is_none() && m.needs_runtime_collection)
+            .filter(|m| m.parse_error.is_none() && (m.needs_runtime_collection || sharded))
             .cloned()
             .collect()
     };

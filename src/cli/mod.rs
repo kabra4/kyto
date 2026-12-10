@@ -8,7 +8,7 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-pub use args::{Cli, XdistPlan};
+pub use args::{Cli, ShardPlan, XdistPlan};
 pub use options::{
     CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture, TbStyle,
 };

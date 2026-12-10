@@ -66,6 +66,10 @@ class _WorkerRunner(
         # `--deselect`, `--sw`, `--strict-markers`, `--setup-show`
         self.deselect_prefixes: Tuple[str, ...] = ()
         self.stepwise_start: Optional[str] = None
+        # pytest-shard (`num_shards == 0`: off); `shard_dropped` counts items removed this pass
+        self.shard_id: int = 0
+        self.num_shards: int = 0
+        self.shard_dropped: int = 0
         self.strict_markers: bool = False
         self.setup_show: bool = False
 
