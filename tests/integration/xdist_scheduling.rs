@@ -1427,12 +1427,16 @@ def test_broken(n):
     // 4. Batched `--dist=worksteal` with `--maxfail=1` aborts early on a failing module.
     let tmp_mf = temp_dir();
     let dm = tmp_mf.path();
-    let mut mf_body = String::new();
+    // The passing tests sleep so one worker can't run all 39 (stealing the other's queue)
+    // before a slow-starting peer reaches `test_00_fail`.
+    let mut mf_body = String::from("import time\n\n");
     for i in 0..40 {
         if i == 0 {
             mf_body.push_str("def test_00_fail():\n    assert False\n\n");
         } else {
-            mf_body.push_str(&format!("def test_{i:02}_ok():\n    assert True\n\n"));
+            mf_body.push_str(&format!(
+                "def test_{i:02}_ok():\n    time.sleep(0.1)\n    assert True\n\n"
+            ));
         }
     }
     write(dm, "test_batch_maxfail.py", &mf_body);
