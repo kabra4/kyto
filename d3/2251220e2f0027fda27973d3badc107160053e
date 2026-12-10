@@ -1,0 +1,68 @@
+src/python/kyto_worker/vcr_plugin.py
+  s_9aaa696fae21ad::t_1bc51cf871134e 1-591
+tests/integration/vcr.rs
+  s_9aaa696fae21ad::t_a9a5e0a90c5590 1-395
+  s_9aaa696fae21ad::t_5dc2b4e5a2a528 396-416
+.github/workflows/ci.yml
+  s_9aaa696fae21ad::t_9e66ac17788147 41-43,46,48-49,51
+README.md
+  s_9aaa696fae21ad::t_718e79dd135706 155
+ci/Dockerfile
+  s_9aaa696fae21ad::t_686be4a89c26dd 2-3,5,7-8,12
+ci/local.sh
+  s_9aaa696fae21ad::t_65d1136ea52861 27,30,32-34,36-37
+docs/plugin-roadmap.md
+  s_9aaa696fae21ad::t_6dd415fe60ea86 5,46
+src/cli/args.rs
+  s_9aaa696fae21ad::t_020a5d9a666878 6,432-467,495-545
+src/cli/tests.rs
+  s_9aaa696fae21ad::t_ff054178f99a4d 340-367
+src/discover/model.rs
+  s_9aaa696fae21ad::t_7a23b5d36ca4ac 29
+src/discover/parse.rs
+  s_9aaa696fae21ad::t_f5543ecd4229a4 181-182
+src/fallback/checks.rs
+  s_9aaa696fae21ad::t_58481e41a0dadd 81-90
+src/fallback/plugins.rs
+  s_9aaa696fae21ad::t_3f7bd72e33b40f 109-113
+src/protocol.rs
+  s_9aaa696fae21ad::t_b448060fb8dec3 48-71,271-272
+src/python/kyto_worker/hooks.py
+  s_9aaa696fae21ad::t_35e9bf6e31c29a 182-183
+src/python/kyto_worker/plugins.py
+  s_9aaa696fae21ad::t_2a017a7d13e089 31-32
+src/python/kyto_worker/runner.py
+  s_9aaa696fae21ad::t_91798dfa2a1cc4 204-205
+src/python/kyto_worker/runner_builtins.py
+  s_9aaa696fae21ad::t_a3507ce1311cd7 279-282
+src/python/kyto_worker/runner_init.py
+  s_9aaa696fae21ad::t_c2e6a7256f35d6 18,194-195,258-259,273-274,319-320
+src/run/addopts.rs
+  s_9aaa696fae21ad::t_bff64b7a71e1cd 32-53,344-366,1062-1110
+src/run/mod.rs
+  s_9aaa696fae21ad::t_817e166074c736 197-247,487,966-967,969-977
+src/worker/config.rs
+  s_9aaa696fae21ad::t_44433928a69a16 13,113,265
+src/worker/process.rs
+  s_9aaa696fae21ad::t_bd82d5c97e91a4 280
+src/worker/script.rs
+  s_9aaa696fae21ad::t_b815714ad6a325 72
+tests/integration/main.rs
+  s_9aaa696fae21ad::t_5c9781e830ed98 26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d32251220e2f0027fda27973d3badc107160053e",
+  "prompts": {},
+  "sessions": {
+    "s_9aaa696fae21ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ae1a39f3-98d1-4476-9ee8-4fb7c7ca4ee7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
