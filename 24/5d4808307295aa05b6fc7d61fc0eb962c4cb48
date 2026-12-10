@@ -1,0 +1,19 @@
+tests/integration/xdist_scheduling.rs
+  s_346a51389103d9::t_0c2ea3cf2dbd20 1430-1432,1437-1439
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "245d4808307295aa05b6fc7d61fc0eb962c4cb48",
+  "prompts": {},
+  "sessions": {
+    "s_346a51389103d9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3cdd0c10-c9e3-49b6-a7cf-25c90c19c511",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
