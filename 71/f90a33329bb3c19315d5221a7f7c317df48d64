@@ -1,0 +1,71 @@
+src/cli/tests.rs
+  s_856c20520ef21d::t_ff2134baa4f7e5 323-335
+  s_856c20520ef21d::t_ee5cf010b70d6f 288-322,336-339
+src/cli/mod.rs
+  s_856c20520ef21d::t_fbc3c74337c54f 14
+  s_856c20520ef21d::t_cb04896efb8032 13
+src/python/kyto_worker/runner_init.py
+  s_856c20520ef21d::t_79c93f477058f1 209-210
+src/run/mod.rs
+  s_856c20520ef21d::t_a2566b2a3937f8 925-926
+src/run/addopts.rs
+  s_856c20520ef21d::t_4944a084f3ea0d 652-663
+  s_856c20520ef21d::t_d79282246404aa 504-512
+src/python/kyto_worker/runner.py
+  s_856c20520ef21d::t_1b584c762e7afd 71-73
+tests/integration/main.rs
+  s_856c20520ef21d::t_ef1984a4114048 13
+src/cli/options.rs
+  s_856c20520ef21d::t_5d4b8bdccf7da8 240
+  s_856c20520ef21d::t_109651d004417b 196-239,241-253
+src/python/kyto_worker/plugins.py
+  s_856c20520ef21d::t_5de11c8584b56d 27
+src/python/kyto_worker/fail_slow.py
+  s_856c20520ef21d::t_aaca55f16b83d8 1-44,51-100,102-134
+  s_856c20520ef21d::t_ec90884b0e6e72 101
+  s_856c20520ef21d::t_a89f5f29261c4e 45-50
+src/cli/args.rs
+  s_856c20520ef21d::t_f1afab2d6ce8d8 279-286
+  s_856c20520ef21d::t_f7ec8eb281346a 10
+  s_856c20520ef21d::t_e42ce97060bd76 9
+src/fallback/plugins.rs
+  s_856c20520ef21d::t_26ff1f183e5041 98-100
+src/worker/script.rs
+  s_856c20520ef21d::t_88d192db72dab1 38
+tests/integration/fail_slow.rs
+  s_856c20520ef21d::t_9b2cc196313f66 1-276
+  s_856c20520ef21d::t_00bd19eb2b5e36 277-297
+src/python/kyto_worker/marks.py
+  s_856c20520ef21d::t_8470f57c0a284c 27-28
+src/python/kyto_worker/runner_execute.py
+  s_856c20520ef21d::t_75e0c60884d5d6 30-31
+  s_856c20520ef21d::t_9c6cb19a848b81 415
+  s_856c20520ef21d::t_d95f502e1104c5 204
+  s_856c20520ef21d::t_00ddd095619736 634-636
+README.md
+  s_856c20520ef21d::t_a432460bb88f83 149
+docs/plugin-roadmap.md
+  s_856c20520ef21d::t_b52dd61df9ea50 5,40
+src/protocol.rs
+  s_856c20520ef21d::t_013226530d59e4 180-183
+src/worker/config.rs
+  s_856c20520ef21d::t_d48a14b1754b0b 42-43,168-169
+src/worker/process.rs
+  s_856c20520ef21d::t_243f1b8ed0a357 247-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "71f90a33329bb3c19315d5221a7f7c317df48d64",
+  "prompts": {},
+  "sessions": {
+    "s_856c20520ef21d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4aed993c-224c-42d2-a17b-42f1de404921",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
