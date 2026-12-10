@@ -374,11 +374,19 @@ class _RunnerExecuteMixin:
             )
         self.active_scope_keys["function"] = node.nodeid
 
-        self._current_fixture_map = self._collect_fixture_map(conftests, node.module, node.cls)
+        self._current_fixture_map, self._current_autouse_tops = (
+            self._collect_fixture_map_with_autouse(conftests, node.module, node.cls)
+        )
 
         node._instance = None
         prev_active_cfs = self._active_conftest_ids
         self._active_conftest_ids = self._conftest_ids(conftests)
+
+        need_phase_capture = (
+            self.emit_logreports
+            or self.hook_manager.has_hooks("pytest_runtest_makereport")
+            or self.hook_manager.has_hooks("pytest_runtest_logreport")
+        )
 
         # Start sys capture & per-test log capture
         capsys_handle: Optional[_CapSys] = None
@@ -446,9 +454,9 @@ class _RunnerExecuteMixin:
                 node,
                 setup_call,
                 xfail_info=xfail_info,
-                capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
-                capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
-                caplog=caplog_handle.text,
+                capstdout=(capsys_handle._out.getvalue() if capsys_handle else "") if need_phase_capture else "",
+                capstderr=(capsys_handle._err.getvalue() if capsys_handle else "") if need_phase_capture else "",
+                caplog=caplog_handle.text if need_phase_capture else "",
             )
 
             # ---- PHASE 2: CALL (only if setup passed) ----
@@ -499,9 +507,9 @@ class _RunnerExecuteMixin:
                     node,
                     call_info,
                     xfail_info=xfail_info,
-                    capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
-                    capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
-                    caplog=caplog_handle.text,
+                    capstdout=(capsys_handle._out.getvalue() if capsys_handle else "") if need_phase_capture else "",
+                    capstderr=(capsys_handle._err.getvalue() if capsys_handle else "") if need_phase_capture else "",
+                    caplog=caplog_handle.text if need_phase_capture else "",
                     subtest_fail_msg=subtest_fail_msg,
                 )
         finally:
@@ -545,9 +553,9 @@ class _RunnerExecuteMixin:
                 node,
                 td_call,
                 xfail_info=None,
-                capstdout=capsys_handle._out.getvalue() if capsys_handle else "",
-                capstderr=capsys_handle._err.getvalue() if capsys_handle else "",
-                caplog=caplog_handle.text,
+                capstdout=(capsys_handle._out.getvalue() if capsys_handle else "") if need_phase_capture else "",
+                capstderr=(capsys_handle._err.getvalue() if capsys_handle else "") if need_phase_capture else "",
+                caplog=caplog_handle.text if need_phase_capture else "",
             )
 
             self._active_subtests = None
@@ -689,15 +697,19 @@ class _RunnerExecuteMixin:
                     self.resolve_fixture(fx_name, node, requesting_scope="function")
 
         # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
-        autouse_tops: List[_FixtureDef] = []
-        for stack in self._current_fixture_map.values():
-            if any(fd.autouse for fd in stack):
-                autouse_tops.append(stack[-1])
-        autouse_tops.sort(
-            key=lambda fd: (SCOPE_ORDER[fd.resolve_scope(self.config_obj)], fd.owner_order),
-        )
-        for fd in autouse_tops:
-            self.resolve_fixture(fd.name, node, requesting_scope="function")
+        if self._current_autouse_tops is not None:
+            for fd in self._current_autouse_tops:
+                self.resolve_fixture(fd.name, node, requesting_scope="function")
+        else:
+            autouse_tops: List[_FixtureDef] = []
+            for stack in self._current_fixture_map.values():
+                if any(fd.autouse for fd in stack):
+                    autouse_tops.append(stack[-1])
+            autouse_tops.sort(
+                key=lambda fd: (SCOPE_ORDER[fd.resolve_scope(self.config_obj)], fd.owner_order),
+            )
+            for fd in autouse_tops:
+                self.resolve_fixture(fd.name, node, requesting_scope="function")
 
         # 3. Run `@pytest.mark.usefixtures(...)`
         for m in node.own_markers:
@@ -896,11 +908,18 @@ class _RunnerExecuteMixin:
 
     def _conftest_ids(self, conftests: List[Dict[str, Any]]) -> set:
         """Ids of the loaded conftest modules visible to an item (its hook scope, like pytest's ihook)."""
+        if not conftests:
+            return set()
+        cf_key = (tuple(cf["abs_path"] for cf in conftests), len(self.conftest_cache))
+        cached = self._conftest_ids_cache.get(cf_key)
+        if cached is not None:
+            return cached
         ids = set()
         for cf in conftests:
-            mod = self.conftest_cache.get(os.path.realpath(cf["abs_path"]))
+            mod = self.conftest_cache.get(self._cached_realpath(cf["abs_path"]))
             if mod is not None:
                 ids.add(id(mod))
+        self._conftest_ids_cache[cf_key] = ids
         return ids
 
     def _conftest_ids_for_nodeid(self, nodeid: str) -> set:

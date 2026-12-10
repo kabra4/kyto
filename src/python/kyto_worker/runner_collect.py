@@ -398,7 +398,7 @@ class _RunnerCollectMixin:
                         param_layers.append((names, list(argvalues), ids_spec, indirect, p_scope))
 
             # Invoke `pytest_generate_tests` hooks if any
-            func_argnames = self._get_func_argnames(func_obj, is_method=(cls is not None and not is_st))
+            func_argnames = list(self._get_func_argnames(func_obj, is_method=(cls is not None and not is_st)))
             if generate_hooks:
                 mf = _Metafunc(func_obj, func_argnames, mod, cls, self.config_obj)
                 for hook in generate_hooks:

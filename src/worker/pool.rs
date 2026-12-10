@@ -20,7 +20,7 @@ use crate::protocol::{
 
 use super::config::WorkerRuntimeConfig;
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
-use super::process::{ReadEventResult, WorkerProcess};
+use super::process::{ReadEventResult, ScheduleCollectionOutput, WorkerProcess};
 use super::results::{
     RunOutcome, compute_exitstatus, make_crash_record, make_synthetic_log_report,
     make_timeout_record, summary_results,
@@ -1122,6 +1122,8 @@ where
     )
 }
 
+const WORKSTEAL_MAX_BATCH: usize = 32;
+
 enum ScheduledDispatch {
     Units(Mutex<VecDeque<WorkUnit>>),
     WorkSteal(Mutex<WorkStealQueues>),
@@ -1131,16 +1133,10 @@ impl ScheduledDispatch {
     fn next_unit(&self, worker_idx: usize) -> Option<WorkUnit> {
         match self {
             ScheduledDispatch::Units(q) => q.lock().unwrap().pop_front(),
-            ScheduledDispatch::WorkSteal(ws) => {
-                ws.lock()
-                    .unwrap()
-                    .pop_or_steal(worker_idx)
-                    .map(|it| WorkUnit {
-                        label: it.nodeid.clone(),
-                        nodeids: vec![it.nodeid],
-                        rel_paths: vec![it.rel_path],
-                    })
-            }
+            ScheduledDispatch::WorkSteal(ws) => ws
+                .lock()
+                .unwrap()
+                .pop_batch_or_steal(worker_idx, WORKSTEAL_MAX_BATCH),
         }
     }
 }
@@ -1149,6 +1145,17 @@ struct PreSpawnedWorker {
     process: WorkerProcess,
     sent_modules: HashSet<String>,
     session_loaded: bool,
+}
+
+fn pick_priority_error(err_a: anyhow::Error, err_b: anyhow::Error) -> anyhow::Error {
+    use super::errors::{WorkerFallbackRequired, WorkerInitError};
+    if err_a.is::<WorkerFallbackRequired>() || err_a.is::<WorkerInitError>() {
+        return err_a;
+    }
+    if err_b.is::<WorkerFallbackRequired>() || err_b.is::<WorkerInitError>() {
+        return err_b;
+    }
+    err_a
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1214,68 +1221,209 @@ where
     let mut pre_collect_errors: Vec<TestResultRecord> = Vec::new();
     let mut pre_deselected = 0usize;
     let mut counted_deselected_init: HashSet<String> = HashSet::new();
-    let mut pre_gw0: Option<PreSpawnedWorker> = None;
+    let mut pre_workers: Vec<Option<PreSpawnedWorker>> = Vec::new();
     let all_items: Vec<ScheduledItemInfo>;
 
     if session_collect {
-        let mut gw0 = WorkerProcess::spawn_xdist_worker(
-            cfg,
-            worker_script,
-            initial_conftests,
-            "gw0",
-            false,
-            emit_logreports,
-            &interrupted,
-        )?;
-        pre_warnings.append(&mut gw0.init_warnings);
-        let col = gw0.collect_for_schedule(
-            jobs.clone(),
-            true,
-            &interrupted,
-            &mut |w| pre_warnings.push(w),
-            &on_live_log,
-        )?;
-        all_items = col.items;
-        pre_deselected = col.deselected;
-        pre_collect_errors = col.errors;
+        let pre_count = cfg.workers.min(runnable.len()).max(1);
+        let sent_all: HashSet<String> = jobs.iter().map(|p| p.rel_path.clone()).collect();
+        let on_live_log_ref = &on_live_log;
+        let jobs_ref = &jobs;
+        let interrupted_ref = &interrupted;
+
+        let results: Vec<Result<(PreSpawnedWorker, Vec<WarningRecord>, ScheduleCollectionOutput)>> =
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(pre_count);
+                for widx in 0..pre_count {
+                    let worker_id = format!("gw{widx}");
+                    let sent_all_clone = sent_all.clone();
+                    handles.push(scope.spawn(move || {
+                        let mut worker = WorkerProcess::spawn_xdist_worker(
+                            cfg,
+                            worker_script,
+                            initial_conftests,
+                            &worker_id,
+                            false,
+                            emit_logreports,
+                            interrupted_ref,
+                        )?;
+                        let mut collect_warnings = Vec::new();
+                        let noop_log = |_: &str, _: &str, _: &str| {};
+                        let live_log_cb: &dyn Fn(&str, &str, &str) = if widx == 0 {
+                            on_live_log_ref
+                        } else {
+                            &noop_log
+                        };
+                        let col = worker.collect_for_schedule(
+                            jobs_ref.clone(),
+                            true,
+                            interrupted_ref,
+                            &mut |w| {
+                                if widx == 0 {
+                                    collect_warnings.push(w);
+                                }
+                            },
+                            live_log_cb,
+                        )?;
+                        Ok((
+                            PreSpawnedWorker {
+                                process: worker,
+                                sent_modules: sent_all_clone,
+                                session_loaded: true,
+                            },
+                            collect_warnings,
+                            col,
+                        ))
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("pre-collect worker panicked")))
+                    })
+                    .collect()
+            });
+
+        let mut first_err: Option<anyhow::Error> = None;
+        let mut canonical_items = Vec::new();
+        for (widx, res) in results.into_iter().enumerate() {
+            match res {
+                Ok((mut pre, mut collect_warnings, col)) => {
+                    if widx == 0 {
+                        pre_warnings.append(&mut pre.process.init_warnings);
+                        pre_warnings.append(&mut collect_warnings);
+                        canonical_items = col.items;
+                        pre_deselected = col.deselected;
+                        pre_collect_errors = col.errors;
+                    }
+                    pre_workers.push(Some(pre));
+                }
+                Err(e) => {
+                    first_err = Some(match first_err {
+                        Some(prev) => pick_priority_error(prev, e),
+                        None => e,
+                    });
+                    pre_workers.push(None);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            for mut pre in pre_workers.into_iter().flatten() {
+                pre.process.kill_and_wait();
+            }
+            return Err(err);
+        }
+        all_items = canonical_items;
         for m in runnable {
             counted_deselected_init.insert(m.rel_path.clone());
         }
-        let sent_all: HashSet<String> = jobs.iter().map(|p| p.rel_path.clone()).collect();
-        pre_gw0 = Some(PreSpawnedWorker {
-            process: gw0,
-            sent_modules: sent_all,
-            session_loaded: true,
-        });
     } else if !dynamic_rel_paths.is_empty() {
         let dynamic_payloads: Vec<ModulePayload> = jobs
             .iter()
             .filter(|p| dynamic_rel_paths.contains(p.rel_path.as_str()))
             .cloned()
             .collect();
-        let mut gw0 = WorkerProcess::spawn_xdist_worker(
-            cfg,
-            worker_script,
-            initial_conftests,
-            "gw0",
-            false,
-            emit_logreports,
-            &interrupted,
-        )?;
-        pre_warnings.append(&mut gw0.init_warnings);
-        let col = gw0.collect_for_schedule(
-            dynamic_payloads,
-            false,
-            &interrupted,
-            &mut |w| pre_warnings.push(w),
-            &on_live_log,
-        )?;
-        pre_deselected += col.deselected;
-        pre_collect_errors = col.errors;
+        let pre_count = cfg.workers.min(runnable.len()).max(1);
+        let dyn_len = dynamic_payloads.len();
+        let base = dyn_len / pre_count;
+        let rem = dyn_len % pre_count;
+        let mut slices: Vec<Vec<ModulePayload>> = Vec::with_capacity(pre_count);
+        let mut iter = dynamic_payloads.into_iter();
+        for widx in 0..pre_count {
+            let take = base + usize::from(widx < rem);
+            slices.push(iter.by_ref().take(take).collect());
+        }
 
+        let on_live_log_ref = &on_live_log;
+        let interrupted_ref = &interrupted;
+
+        let results: Vec<
+            Result<(
+                PreSpawnedWorker,
+                Vec<WarningRecord>,
+                Option<ScheduleCollectionOutput>,
+            )>,
+        > = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(pre_count);
+            for (widx, slice) in slices.into_iter().enumerate() {
+                let worker_id = format!("gw{widx}");
+                handles.push(scope.spawn(move || {
+                    let mut worker = WorkerProcess::spawn_xdist_worker(
+                        cfg,
+                        worker_script,
+                        initial_conftests,
+                        &worker_id,
+                        false,
+                        emit_logreports,
+                        interrupted_ref,
+                    )?;
+                    let mut collect_warnings = Vec::new();
+                    let mut sent_mods = HashSet::with_capacity(slice.len());
+                    let col = if slice.is_empty() {
+                        None
+                    } else {
+                        for p in &slice {
+                            sent_mods.insert(p.rel_path.clone());
+                        }
+                        Some(worker.collect_for_schedule(
+                            slice,
+                            false,
+                            interrupted_ref,
+                            &mut |w| collect_warnings.push(w),
+                            on_live_log_ref,
+                        )?)
+                    };
+                    Ok((
+                        PreSpawnedWorker {
+                            process: worker,
+                            sent_modules: sent_mods,
+                            session_loaded: false,
+                        },
+                        collect_warnings,
+                        col,
+                    ))
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("pre-collect worker panicked")))
+                })
+                .collect()
+        });
+
+        let mut first_err: Option<anyhow::Error> = None;
         let mut dyn_by_rel: HashMap<String, Vec<ScheduledItemInfo>> = HashMap::new();
-        for it in col.items {
-            dyn_by_rel.entry(it.rel_path.clone()).or_default().push(it);
+        for res in results {
+            match res {
+                Ok((mut pre, mut collect_warnings, col)) => {
+                    pre_warnings.append(&mut pre.process.init_warnings);
+                    pre_warnings.append(&mut collect_warnings);
+                    if let Some(c) = col {
+                        pre_deselected += c.deselected;
+                        pre_collect_errors.extend(c.errors);
+                        for it in c.items {
+                            dyn_by_rel.entry(it.rel_path.clone()).or_default().push(it);
+                        }
+                    }
+                    pre_workers.push(Some(pre));
+                }
+                Err(e) => {
+                    first_err = Some(match first_err {
+                        Some(prev) => pick_priority_error(prev, e),
+                        None => e,
+                    });
+                    pre_workers.push(None);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            for mut pre in pre_workers.into_iter().flatten() {
+                pre.process.kill_and_wait();
+            }
+            return Err(err);
         }
 
         let mut merged = Vec::new();
@@ -1297,13 +1445,6 @@ where
             }
         }
         all_items = merged;
-        let sent_dyn: HashSet<String> =
-            dynamic_rel_paths.iter().map(|s| (*s).to_string()).collect();
-        pre_gw0 = Some(PreSpawnedWorker {
-            process: gw0,
-            sent_modules: sent_dyn,
-            session_loaded: false,
-        });
     } else {
         // Pure static AST planning: zero Python pre-collection!
         let mut merged = Vec::new();
@@ -1334,7 +1475,7 @@ where
             python_version = ctrl.python_version.clone();
             pytest_version = ctrl.pytest_version.clone();
             on_ready(&ctrl.report_header, 1);
-        } else if let Some(pre) = pre_gw0.as_ref() {
+        } else if let Some(pre) = pre_workers.first().and_then(|s| s.as_ref()) {
             python_version = pre.process.python_version.clone();
             pytest_version = pre.process.pytest_version.clone();
             on_ready(&pre.process.report_header, 1);
@@ -1351,7 +1492,38 @@ where
         }
 
         let was_interrupted = interrupted.load(Ordering::SeqCst);
-        if let Some(mut pre) = pre_gw0 {
+        let exitstatus = compute_exitstatus(&results, was_interrupted);
+        let mut pre_iter = pre_workers.into_iter().flatten();
+        let first_pre = pre_iter.next();
+        let extra_pres: Vec<PreSpawnedWorker> = pre_iter.collect();
+        if !extra_pres.is_empty() {
+            let interrupted_ref = &interrupted;
+            let on_live_log_ref = &on_live_log;
+            let extra_outs: Vec<_> = std::thread::scope(|scope| {
+                let handles: Vec<_> = extra_pres
+                    .into_iter()
+                    .map(|mut pre| {
+                        scope.spawn(move || {
+                            pre.process.shutdown_with_summary(
+                                exitstatus,
+                                None,
+                                interrupted_ref,
+                                on_live_log_ref,
+                            )
+                        })
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for out in extra_outs {
+                for rec in out.errors {
+                    on_result(&rec);
+                    results.push(rec);
+                }
+                testsuite_properties.extend(out.testsuite_properties);
+            }
+        }
+        if let Some(mut pre) = first_pre {
             let exitstatus = compute_exitstatus(&results, was_interrupted);
             let summary_input = (!has_controller && pre.process.has_terminal_summary)
                 .then(|| summary_results(&results));
@@ -1483,7 +1655,7 @@ where
             on_result(&rec);
             results_acc.lock().unwrap().push(rec);
         }
-    } else if let Some(pre) = pre_gw0.as_ref() {
+    } else if let Some(pre) = pre_workers.first().and_then(|s| s.as_ref()) {
         *runtime_info.lock().unwrap() = Some((
             pre.process.python_version.clone(),
             pre.process.pytest_version.clone(),
@@ -1526,12 +1698,28 @@ where
     let on_live_log_ref = &on_live_log;
     let on_pdb_enter_ref = &on_pdb_enter;
 
-    let mut pre_gw0_slot = pre_gw0;
+    // Cleanly shut down any extra pre-spawned workers if fewer work units than workers were found.
+    if pre_workers.len() > num_workers {
+        let extra: Vec<PreSpawnedWorker> = pre_workers.drain(num_workers..).flatten().collect();
+        if !extra.is_empty() {
+            let interrupted_ref = &interrupted;
+            let on_live_log_ref = &on_live_log;
+            std::thread::scope(|scope| {
+                for mut pre in extra {
+                    scope.spawn(move || {
+                        let _ = pre
+                            .process
+                            .shutdown_with_summary(0, None, interrupted_ref, on_live_log_ref);
+                    });
+                }
+            });
+        }
+    }
 
     let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(num_workers);
         for widx in 0..num_workers {
-            let taken_pre = if widx == 0 { pre_gw0_slot.take() } else { None };
+            let taken_pre = pre_workers.get_mut(widx).and_then(Option::take);
             let results_acc = Arc::clone(&results_acc);
             let pending_parse_errors = Arc::clone(&pending_parse_errors);
             let ready_emitted = Arc::clone(&ready_emitted);

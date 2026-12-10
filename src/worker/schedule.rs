@@ -341,13 +341,59 @@ impl WorkStealQueues {
     }
 
     /// Pop the next item from `worker_idx`'s own deque, or steal half of the busiest peer's deque.
+    #[cfg(test)]
     pub fn pop_or_steal(&mut self, worker_idx: usize) -> Option<ScheduledItemInfo> {
-        if let Some(item) = self
+        self.ensure_local_or_steal(worker_idx)?;
+        self.deques.get_mut(worker_idx)?.pop_front()
+    }
+
+    /// Pop a contiguous same-module batch from `worker_idx`'s deque (shrinking near the tail
+    /// so peers can still steal freely), or steal half of the busiest peer's deque first.
+    pub fn pop_batch_or_steal(
+        &mut self,
+        worker_idx: usize,
+        max_batch: usize,
+    ) -> Option<WorkUnit> {
+        self.ensure_local_or_steal(worker_idx)?;
+        let local = self.deques.get_mut(worker_idx)?;
+        let avail = local.len();
+        if avail == 0 {
+            return None;
+        }
+        let batch_limit = (avail / 4).clamp(1, max_batch.max(1));
+        let first = local.pop_front()?;
+        let first_rel = first.rel_path.clone();
+        let mut nodeids = Vec::with_capacity(batch_limit);
+        nodeids.push(first.nodeid);
+        while nodeids.len() < batch_limit {
+            match local.front() {
+                Some(next) if next.rel_path == first_rel => {
+                    if let Some(it) = local.pop_front() {
+                        nodeids.push(it.nodeid);
+                    }
+                }
+                _ => break,
+            }
+        }
+        let label = if nodeids.len() == 1 {
+            nodeids[0].clone()
+        } else {
+            first_rel.clone()
+        };
+        Some(WorkUnit {
+            label,
+            nodeids,
+            rel_paths: vec![first_rel],
+        })
+    }
+
+    fn ensure_local_or_steal(&mut self, worker_idx: usize) -> Option<()> {
+        if self
             .deques
-            .get_mut(worker_idx)
-            .and_then(VecDeque::pop_front)
+            .get(worker_idx)
+            .is_some_and(|dq| !dq.is_empty())
         {
-            return Some(item);
+            return Some(());
         }
 
         let (victim_idx, victim_len) = self
@@ -360,12 +406,11 @@ impl WorkStealQueues {
 
         let steal_n = (victim_len / 2).max(1);
         let split_at = victim_len - steal_n;
-        let mut stolen = self.deques[victim_idx].split_off(split_at);
-        let first = stolen.pop_front()?;
+        let stolen = self.deques[victim_idx].split_off(split_at);
         if let Some(local) = self.deques.get_mut(worker_idx) {
             local.extend(stolen);
         }
-        Some(first)
+        Some(())
     }
 
     #[cfg(test)]
@@ -511,5 +556,45 @@ mod tests {
         let r1 = build_work_units(DistMode::LoadGroup, &items, 2, None, Some(42), true);
         let r2 = build_work_units(DistMode::LoadGroup, &items, 2, None, Some(42), true);
         assert_eq!(r1, r2);
+    }
+
+    #[test]
+    fn worksteal_batches_same_module_shrinks_near_tail_and_steals() {
+        let mut items = Vec::new();
+        for i in 0..40 {
+            items.push(item("a.py", &format!("test_{i}"), "a.py", None));
+        }
+        for i in 0..40 {
+            items.push(item("b.py", &format!("test_{i}"), "b.py", None));
+        }
+        let mut q = WorkStealQueues::new(items, 2, None, None, false);
+        // Worker 0 has 40 items in a.py -> avail/4 = 10, capped at 32 -> pops 10 in one batch
+        let u0 = q.pop_batch_or_steal(0, 32).unwrap();
+        assert_eq!(u0.rel_paths, vec!["a.py"]);
+        assert_eq!(u0.nodeids.len(), 10);
+        assert_eq!(u0.nodeids[0], "a.py::test_0");
+        assert_eq!(u0.nodeids[9], "a.py::test_9");
+
+        // Drain worker 1 completely (all 40 of b.py), then worker 1 steals half of worker 0's 30
+        let mut seen = u0.nodeids;
+        while let Some(u) = q.pop_batch_or_steal(1, 32) {
+            assert_eq!(u.rel_paths.len(), 1);
+            seen.extend(u.nodeids);
+            // Stop once worker 1 has stolen into a.py
+            if u.rel_paths[0] == "a.py" {
+                break;
+            }
+        }
+        // Drain remaining from both workers and verify every single item ran exactly once
+        while let Some(u) = q.pop_batch_or_steal(0, 32) {
+            seen.extend(u.nodeids);
+        }
+        while let Some(u) = q.pop_batch_or_steal(1, 32) {
+            seen.extend(u.nodeids);
+        }
+        assert!(q.is_empty());
+        assert_eq!(seen.len(), 80);
+        let uniq: HashSet<_> = seen.iter().collect();
+        assert_eq!(uniq.len(), 80);
     }
 }

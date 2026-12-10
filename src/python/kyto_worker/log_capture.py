@@ -39,13 +39,23 @@ def _parse_log_level(raw: Optional[str]) -> Optional[int]:
     raise _KytoUsageError(f"invalid log level: {raw!r}")
 
 
+_FORMATTER_CACHE: Dict[Tuple[str, str], logging.Formatter] = {}
+
+
+def _get_cached_formatter(fmt: Optional[str], datefmt: Optional[str]) -> logging.Formatter:
+    key = (fmt or _DEFAULT_LOG_FORMAT, datefmt or _DEFAULT_LOG_DATE_FORMAT)
+    formatter = _FORMATTER_CACHE.get(key)
+    if formatter is None:
+        formatter = logging.Formatter(key[0], key[1])
+        _FORMATTER_CACHE[key] = formatter
+    return formatter
+
+
 class _CapLogHandler(logging.Handler):
     def __init__(self, fmt: Optional[str] = None, datefmt: Optional[str] = None) -> None:
         super().__init__()
         self.records: List[logging.LogRecord] = []
-        self.setFormatter(
-            logging.Formatter(fmt or _DEFAULT_LOG_FORMAT, datefmt or _DEFAULT_LOG_DATE_FORMAT)
-        )
+        self.setFormatter(_get_cached_formatter(fmt, datefmt))
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -115,7 +125,9 @@ class _CapLog:
 
     @property
     def text(self) -> str:
-        return "\n".join(self.handler.format(r) for r in self.records)
+        if not self.handler.records:
+            return ""
+        return "\n".join(self.handler.format(r) for r in self.handler.records)
 
     def clear(self) -> None:
         self.handler.records.clear()

@@ -32,6 +32,7 @@ pub(super) struct WorkerProcess {
     cleanup_path: Option<PathBuf>,
     reader: BufReader<IpcStream>,
     writer: IpcStream,
+    last_read_timeout: Option<Duration>,
     pub(super) python_version: String,
     pub(super) pytest_version: Option<String>,
     /// Lines from `pytest_report_header`, sent with `init_ok`.
@@ -148,6 +149,7 @@ impl WorkerProcess {
             cleanup_path,
             reader,
             writer,
+            last_read_timeout: None,
             python_version: String::new(),
             report_header: Vec::new(),
             has_terminal_summary: false,
@@ -426,20 +428,25 @@ impl WorkerProcess {
                 return Ok(ReadEventResult::Interrupted);
             }
 
-            let step_timeout = match deadline {
-                Some(dl) => {
-                    let now = Instant::now();
-                    if now >= dl {
-                        return Ok(ReadEventResult::Timeout);
+            if !self.reader.buffer().contains(&b'\n') {
+                let step_timeout = match deadline {
+                    Some(dl) => {
+                        let now = Instant::now();
+                        if now >= dl {
+                            return Ok(ReadEventResult::Timeout);
+                        }
+                        dl.saturating_duration_since(now)
+                            .min(INTERRUPT_POLL_INTERVAL)
+                            .max(Duration::from_millis(1))
                     }
-                    dl.saturating_duration_since(now)
-                        .min(INTERRUPT_POLL_INTERVAL)
-                        .max(Duration::from_millis(1))
-                }
-                None => INTERRUPT_POLL_INTERVAL,
-            };
+                    None => INTERRUPT_POLL_INTERVAL,
+                };
 
-            self.reader.get_ref().set_read_timeout(Some(step_timeout))?;
+                if self.last_read_timeout != Some(step_timeout) {
+                    self.reader.get_ref().set_read_timeout(Some(step_timeout))?;
+                    self.last_read_timeout = Some(step_timeout);
+                }
+            }
 
             match self.reader.read_line(&mut line) {
                 Ok(0) => {
