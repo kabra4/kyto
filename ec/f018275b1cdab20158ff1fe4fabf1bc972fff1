@@ -1,0 +1,78 @@
+README.md
+  h_6181359c4b34ed 98-99,143,243
+src/cache.rs
+  h_6181359c4b34ed 11
+src/cli/args.rs
+  h_6181359c4b34ed 6-23,176,180-187,371-443,445-470,474-479
+src/cli/mod.rs
+  h_6181359c4b34ed 11-14
+src/cli/options.rs
+  h_6181359c4b34ed 110-158
+src/cli/tests.rs
+  h_6181359c4b34ed 171-233
+src/discover/marks.rs
+  h_6181359c4b34ed 10-11,22-23,37-48,80-83,90-104,162-233,237,242,246,249
+src/discover/mod.rs
+  h_6181359c4b34ed 338,545-546,556
+src/discover/model.rs
+  h_6181359c4b34ed 56,58-63,85-105,185
+src/discover/parse.rs
+  h_6181359c4b34ed 61-62,97-104,121-128,222-229,247-248,294-304,330-331,592-646
+src/fallback/checks.rs
+  h_6181359c4b34ed 51-54,56-57,601-629
+src/protocol.rs
+  h_6181359c4b34ed 12-22,145-158,196-211,358-363,386-391
+src/python/kyto_worker/main.py
+  h_6181359c4b34ed 84-87
+src/python/kyto_worker/marks.py
+  h_6181359c4b34ed 26
+src/python/kyto_worker/runner.py
+  h_6181359c4b34ed 106-117
+src/python/kyto_worker/runner_builtins.py
+  h_6181359c4b34ed 247-264
+src/python/kyto_worker/runner_collect.py
+  h_6181359c4b34ed 702-736
+src/python/kyto_worker/runner_commands.py
+  h_6181359c4b34ed 436-600,779-806
+src/python/kyto_worker/runner_execute.py
+  h_6181359c4b34ed 328-353
+src/python/kyto_worker/runner_init.py
+  h_6181359c4b34ed 9,115-127,233,271,368-395
+src/reporter/terminal.rs
+  h_6181359c4b34ed 27,58,68-71,79,108-111,115,206
+src/run/addopts.rs
+  h_6181359c4b34ed 516-537,739-759
+src/run/collect_only.rs
+  h_6181359c4b34ed 10,33-34,85-86,186-187
+src/run/fixtures.rs
+  h_6181359c4b34ed 8,31-32,69-70
+src/run/mod.rs
+  h_6181359c4b34ed 230,234-241,452-453,481-482,528-529,571,610-611,614-616,623,628,635-636,641-642,873
+src/worker/config.rs
+  h_6181359c4b34ed 6-7,9-10,14-25,88-97,119-120,151,214-227
+src/worker/mod.rs
+  h_6181359c4b34ed 12
+src/worker/pool.rs
+  h_6181359c4b34ed 1-2,5,13,15-19,25-28,32-39,57,95,113,115-116,132-208,216,223,245,247-248,254-255,291,344-345,360-364,445-446,486-487,503-607,609-616,618-823,825-829,832-834,843-1632,1641
+src/worker/process.rs
+  h_6181359c4b34ed 12-15,45-51,255-261,387-447
+src/worker/schedule.rs
+  h_6181359c4b34ed 1-502
+src/worker/session.rs
+  h_6181359c4b34ed 32,39
+tests/integration/main.rs
+  h_6181359c4b34ed 21
+tests/integration/xdist_scheduling.rs
+  h_6181359c4b34ed 1-1212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ecf018275b1cdab20158ff1fe4fabf1bc972fff1",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
