@@ -25,6 +25,11 @@ pub(super) fn run_collect_only(
     pytest_detected: bool,
     fallback_auto: bool,
     suppressed_plugins: &[String],
+    anyio_active_in_suite: bool,
+    asyncio_disabled: bool,
+    anyio_disabled: bool,
+    asyncio_explicitly_enabled: bool,
+    anyio_explicitly_enabled: bool,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     discovery_dur: std::time::Duration,
@@ -70,6 +75,11 @@ pub(super) fn run_collect_only(
             true,
             fallback_auto,
             suppressed_plugins.to_vec(),
+            anyio_active_in_suite,
+            asyncio_disabled,
+            anyio_disabled,
+            asyncio_explicitly_enabled,
+            anyio_explicitly_enabled,
         )?;
         let session_res = match collect_session_modules(
             &runtime_cfg,
@@ -164,6 +174,11 @@ pub(super) fn run_collect_only(
             false,
             fallback_auto,
             suppressed_plugins.to_vec(),
+            anyio_active_in_suite,
+            asyncio_disabled,
+            anyio_disabled,
+            asyncio_explicitly_enabled,
+            anyio_explicitly_enabled,
         )?;
         match collect_dynamic_modules(&runtime_cfg, &dynamic_mods, cache, interrupted) {
             Ok(r) => r,

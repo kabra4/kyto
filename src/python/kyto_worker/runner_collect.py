@@ -8,8 +8,10 @@ import itertools
 import os
 import pathlib
 import unittest
+import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from kyto_worker.async_runtime import _parse_asyncio_marker, _warning_cls
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, _canonical_param_key, _extract_fixture_def
 from kyto_worker.marks import _check_registered_marks, _extract_marks, _format_param_id, _is_param_set, _normalize_mark
 from kyto_worker.nodes import _Metafunc, _TestNode
@@ -147,8 +149,8 @@ class _RunnerCollectMixin:
 
         allowed_set = set(allowed_base_nodeids) if allowed_base_nodeids else None
 
-        # Collect raw `(base_nodeid, cls, func_name, func_obj, is_unittest)` in module definition order.
-        raw_targets: List[Tuple[str, Optional[type], str, Callable[..., Any], bool]] = []
+        # Collect raw `(base_nodeid, cls, func_name, func_obj, is_unittest, is_static)` in module definition order.
+        raw_targets: List[Tuple[str, Optional[type], str, Callable[..., Any], bool, bool]] = []
         for aname, obj in vars(mod).items():
             if _extract_fixture_def(aname, obj, 0) is not None:
                 continue
@@ -156,7 +158,7 @@ class _RunnerCollectMixin:
                 base = f"{rel_path}::{aname}"
                 if allowed_set is None or base in allowed_set:
                     if aname.startswith("test_") or (allowed_set is not None and base in allowed_set):
-                        raw_targets.append((base, None, aname, obj, False))
+                        raw_targets.append((base, None, aname, obj, False, False))
             elif inspect.isclass(obj) and getattr(obj, "__module__", None) == mod.__name__:
                 if getattr(obj, "__test__", True) is False:
                     continue
@@ -166,13 +168,15 @@ class _RunnerCollectMixin:
                 for mname, mobj in vars(obj).items():
                     if _extract_fixture_def(mname, mobj, 0) is not None:
                         continue
-                    if inspect.isfunction(mobj):
+                    is_st = isinstance(mobj, staticmethod)
+                    actual_mobj = mobj.__func__ if is_st else mobj
+                    if inspect.isfunction(actual_mobj):
                         base = f"{rel_path}::{aname}::{mname}"
                         if allowed_set is None:
                             if mname.startswith("test_") and (is_ut or aname.startswith("Test")):
-                                raw_targets.append((base, obj, mname, mobj, is_ut))
+                                raw_targets.append((base, obj, mname, actual_mobj, is_ut, is_st))
                         elif base in allowed_set:
-                            raw_targets.append((base, obj, mname, mobj, is_ut))
+                            raw_targets.append((base, obj, mname, actual_mobj, is_ut, is_st))
 
         # Preserve order matching allowed_base_nodeids when provided (handles inherited methods too!)
         if allowed_set is not None:
@@ -184,21 +188,27 @@ class _RunnerCollectMixin:
                 if len(parts) == 2:
                     fn = getattr(mod, parts[1], None)
                     if callable(fn):
-                        raw_targets.append((base, None, parts[1], fn, False))
+                        raw_targets.append((base, None, parts[1], fn, False, False))
                 elif len(parts) == 3:
                     cls = getattr(mod, parts[1], None)
                     if inspect.isclass(cls):
-                        fn = getattr(cls, parts[2], None)
+                        raw_attr = None
+                        for bcls in cls.__mro__:
+                            if parts[2] in bcls.__dict__:
+                                raw_attr = bcls.__dict__[parts[2]]
+                                break
+                        is_st = isinstance(raw_attr, staticmethod)
+                        fn = raw_attr.__func__ if is_st else getattr(cls, parts[2], None)
                         if callable(fn):
                             is_ut = issubclass(cls, unittest.TestCase)
-                            raw_targets.append((base, cls, parts[2], fn, is_ut))
+                            raw_targets.append((base, cls, parts[2], fn, is_ut, is_st))
             order_map = {b: i for i, b in enumerate(allowed_base_nodeids)}
             raw_targets.sort(key=lambda r: order_map.get(r[0], 10**9))
 
         nodes: List[_TestNode] = []
         deselected = 0
 
-        for base_nodeid, cls, func_name, func_obj, is_ut in raw_targets:
+        for base_nodeid, cls, func_name, func_obj, is_ut, is_st in raw_targets:
             fmap = self._collect_fixture_map(conftests, mod, cls)
 
             # Gather marks from module + class + function
@@ -225,7 +235,7 @@ class _RunnerCollectMixin:
                         param_layers.append((names, list(argvalues), ids_spec, indirect, p_scope))
 
             # Invoke `pytest_generate_tests` hooks if any
-            func_argnames = self._get_func_argnames(func_obj, is_method=(cls is not None))
+            func_argnames = self._get_func_argnames(func_obj, is_method=(cls is not None and not is_st))
             if generate_hooks:
                 mf = _Metafunc(func_obj, func_argnames, mod, cls, self.config_obj)
                 for hook in generate_hooks:
@@ -235,9 +245,61 @@ class _RunnerCollectMixin:
             # Expand parametrize layers
             param_cases = self._expand_parametrize_layers(param_layers)
 
+            # Determine native async framework participation (`anyio` / `pytest-asyncio`)
+            is_coro_test = (not is_ut) and inspect.iscoroutinefunction(func_obj)
+            is_agen_test = (not is_ut) and inspect.isasyncgenfunction(func_obj)
+            has_anyio_mark = any(m.name == "anyio" for m in all_marks)
+            has_anyio_backend_req = (
+                "anyio_backend" in func_argnames
+                or any(
+                    m.name == "usefixtures" and any(str(a) == "anyio_backend" for a in m.args)
+                    for m in all_marks
+                )
+            )
+            has_asyncio_mark = any(m.name == "asyncio" for m in all_marks)
+            use_anyio_at_collect = (
+                is_coro_test
+                and not self.anyio_disabled
+                and (has_anyio_mark or has_anyio_backend_req or self.effective_anyio_mode == "auto")
+            )
+            use_asyncio_at_collect = (
+                (is_coro_test or is_agen_test)
+                and not use_anyio_at_collect
+                and not self.asyncio_disabled
+                and (has_asyncio_mark or self.effective_asyncio_mode == "auto")
+            )
+
+            extra_async_fxs: List[str] = []
+            if use_anyio_at_collect:
+                extra_async_fxs.append("anyio_backend")
+            elif use_asyncio_at_collect:
+                if not has_asyncio_mark:
+                    all_marks.append(_ShimMark("asyncio"))
+                if is_agen_test:
+                    unsupported_msg = (
+                        "Tests based on asynchronous generators are not supported. "
+                        f"{func_name} will be ignored."
+                    )
+                    warnings.warn(
+                        _warning_cls("PytestCollectionWarning", UserWarning)(unsupported_msg),
+                        stacklevel=1,
+                    )
+                    all_marks.append(_ShimMark("xfail", (), {"run": False, "reason": unsupported_msg}))
+                else:
+                    closest_asyncio = next((m for m in reversed(all_marks) if m.name == "asyncio"), None)
+                    explicit_ls = (
+                        _parse_asyncio_marker(closest_asyncio, base_nodeid)
+                        if closest_asyncio is not None
+                        else None
+                    )
+                    test_loop_scope = explicit_ls or self.asyncio_default_test_loop_scope
+                    extra_async_fxs.append(f"_{test_loop_scope}_scoped_runner")
+
             # Check for parametrized fixtures reachable by this test (following shadowing chains)!
             # Order stably by scope (session -> package -> module -> class -> function) matching pytest!
-            needed_fxs, reachable_defs = self._collect_required_fixture_tree(func_argnames, fmap, all_marks)
+            needed_fxs, reachable_defs = self._collect_required_fixture_tree(
+                list(func_argnames) + extra_async_fxs, fmap, all_marks
+            )
             parametrized_fxs: List[_FixtureDef] = [
                 fd for fd in reachable_defs if fd.params is not None
             ]
@@ -306,6 +368,21 @@ class _RunnerCollectMixin:
                     if self.strict_markers:
                         _check_registered_marks(node_marks, self.config_obj)
 
+                    item_fixturenames = list(needed_fxs)
+                    item_is_asyncio = bool(use_asyncio_at_collect and is_coro_test)
+                    if is_coro_test and not self.asyncio_disabled and not use_anyio_at_collect:
+                        param_asyncio_mark = next(
+                            (m for m in reversed(p_marks + fx_marks) if m.name == "asyncio"),
+                            None,
+                        )
+                        if param_asyncio_mark is not None:
+                            item_is_asyncio = True
+                            explicit_ls = _parse_asyncio_marker(param_asyncio_mark, full_nodeid)
+                            item_ls = explicit_ls or self.asyncio_default_test_loop_scope
+                            rname = f"_{item_ls}_scoped_runner"
+                            if rname not in item_fixturenames:
+                                item_fixturenames.append(rname)
+
                     # Apply explicit node_selectors (e.g. `test_add[1-2]` or `TestA::test_b`)
                     if node_selectors:
                         node_tail = full_nodeid.split("::", 1)[1] if "::" in full_nodeid else item_name
@@ -364,10 +441,11 @@ class _RunnerCollectMixin:
                             config=self.config_obj,
                             session=self.session,
                             conftests=conftests,
-                            fixturenames=needed_fxs,
+                            fixturenames=item_fixturenames,
                             callspec_param_scopes=p_scopes,
                             scoped_param_keys=scoped_keys,
                             active_param_keys=active_pkeys,
+                            is_asyncio_item=item_is_asyncio,
                         )
                     )
 
@@ -385,7 +463,7 @@ class _RunnerCollectMixin:
         if scope == "module":
             return abs_path
         if scope == "class":
-            return (abs_path, cls.__name__) if cls is not None else (abs_path, None)
+            return (abs_path, cls.__name__) if cls is not None else None
         return abs_path
 
     def _reorder_items_by_fixture_scope(self, nodes: List[_TestNode]) -> List[_TestNode]:
@@ -466,6 +544,9 @@ class _RunnerCollectMixin:
         removed = max(0, initial_count - len(nodes))
         deselected = max(removed, len(self.hook_manager.deselected_items))
 
+        # Support dynamic `item.add_marker(pytest.mark.anyio)` / `pytest.mark.asyncio(...)` added in hooks
+        nodes = self._finalize_dynamic_async_items(nodes)
+
         # Apply `pytest-randomly` reorganization if enabled
         if self.randomly_seed is not None and self.randomly_reorganize:
             if nodes and len({n.rel_path for n in nodes}) == 1:
@@ -489,6 +570,103 @@ class _RunnerCollectMixin:
             self.session.testscollected = len(nodes)
 
         return nodes, deselected
+
+    def _finalize_dynamic_async_items(self, nodes: List[_TestNode]) -> List[_TestNode]:
+        """Handle `pytest.mark.anyio` / `pytest.mark.asyncio` added dynamically in collection hooks or params."""
+        if not nodes:
+            return nodes
+        expanded_any = False
+        out: List[_TestNode] = []
+        for node in nodes:
+            if node.is_unittest or not inspect.iscoroutinefunction(node.function):
+                out.append(node)
+                continue
+            if (
+                not self.anyio_disabled
+                and node.get_closest_marker("anyio") is not None
+                and "anyio_backend" not in node.fixturenames
+            ):
+                fmap = self._collect_fixture_map(node._conftests, node.module, node.cls)
+                stack = fmap.get("anyio_backend")
+                fd = stack[-1] if stack else None
+                if fd is not None and fd.params is not None:
+                    sc = fd.resolve_scope(self.config_obj)
+                    skey = self._scope_key_from_parts(sc, node.abs_path, node.cls)
+                    base_nodeid = node.nodeid.split("[", 1)[0]
+                    base_name = node.name.split("[", 1)[0]
+                    existing_suffix = (
+                        node.name[node.name.find("[") + 1 : -1]
+                        if "[" in node.name and node.name.endswith("]")
+                        else ""
+                    )
+                    for pidx, pval in enumerate(fd.params):
+                        if _is_param_set(pval):
+                            aval = pval.values[0] if len(pval.values) == 1 else pval.values
+                            pid = pval.id if pval.id is not None else _format_param_id(aval, fd.name, pidx)
+                            extra_ms = [nm for pm in pval.marks if (nm := _normalize_mark(pm)) is not None]
+                        else:
+                            aval = pval
+                            if fd.ids is not None and not callable(fd.ids) and pidx < len(fd.ids):
+                                pid = str(fd.ids[pidx])
+                            elif callable(fd.ids):
+                                pid = str(fd.ids(aval))
+                            else:
+                                pid = _format_param_id(aval, fd.name, pidx)
+                            extra_ms = []
+                        full_id = f"{pid}-{existing_suffix}" if existing_suffix else pid
+                        new_choices = dict(node.fixture_param_choices)
+                        new_choices[id(fd)] = (pidx, aval)
+                        new_choices.setdefault("anyio_backend", (pidx, aval))
+                        pkey = _canonical_param_key(pidx, aval)
+                        new_active = dict(node.active_param_keys)
+                        new_active[id(fd)] = pkey
+                        new_scoped = {k: list(v) for k, v in node.scoped_param_keys.items()}
+                        if sc in _SCOPED_GROUP_ORDER and skey is not None:
+                            new_scoped.setdefault(sc, []).append((id(fd), skey, pkey))
+                        new_fxs = list(node.fixturenames) + ["anyio_backend"]
+                        out.append(
+                            _TestNode(
+                                nodeid=f"{base_nodeid}[{full_id}]",
+                                name=f"{base_name}[{full_id}]",
+                                rel_path=node.rel_path,
+                                abs_path=node.abs_path,
+                                module=node.module,
+                                cls=node.cls,
+                                func=node.function,
+                                marks=list(node.own_markers) + extra_ms,
+                                callspec_params=dict(node.callspec_params),
+                                indirect_params=dict(node.indirect_params),
+                                fixture_param_choices=new_choices,
+                                is_unittest=False,
+                                config=node.config,
+                                session=node.session,
+                                conftests=node._conftests,
+                                fixturenames=new_fxs,
+                                callspec_param_scopes=dict(node.callspec_param_scopes),
+                                scoped_param_keys=new_scoped,
+                                active_param_keys=new_active,
+                            )
+                        )
+                    expanded_any = True
+                    continue
+                node.fixturenames.append("anyio_backend")
+            elif (
+                not self.asyncio_disabled
+                and node._is_asyncio_item
+                and "anyio_backend" not in node.fixturenames
+            ):
+                mk = node.get_closest_marker("asyncio")
+                if mk is not None:
+                    explicit_ls = _parse_asyncio_marker(mk, node.nodeid)
+                    ls = explicit_ls or self.asyncio_default_test_loop_scope
+                    rname = f"_{ls}_scoped_runner"
+                    if rname not in node.fixturenames:
+                        node.fixturenames.append(rname)
+            out.append(node)
+
+        if expanded_any:
+            out = self._reorder_items_by_fixture_scope(out)
+        return out
 
     def _ignored_by_hook(self, abs_path: str, cf_mods: List[Any]) -> bool:
         """`pytest_ignore_collect(collection_path, config)` for each directory under rootdir, then the file.

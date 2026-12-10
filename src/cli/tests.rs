@@ -118,6 +118,25 @@ fn parses_semantic_parity_flags() {
 }
 
 #[test]
+fn parses_async_plugin_flags() {
+    let argv: Vec<String> = [
+        "kyto",
+        "--asyncio-mode=strict",
+        "--asyncio-debug",
+        "--anyio-mode=auto",
+        "tests/",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+    assert_eq!(cli.asyncio_mode.as_deref(), Some("strict"));
+    assert!(cli.asyncio_debug);
+    assert_eq!(cli.anyio_mode.as_deref(), Some("auto"));
+    assert!(cli.extra_args.is_empty());
+}
+
+#[test]
 fn parses_fallback_and_plugin_flags() {
     let argv: Vec<String> = [
         "kyto",

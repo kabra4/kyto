@@ -49,6 +49,11 @@ pub struct KytoConfig {
     pub required_plugins: Vec<String>,
     pub fallback: Option<FallbackMode>,
     pub fallback_ignore_plugins: Vec<String>,
+    pub asyncio_mode: Option<String>,
+    pub asyncio_debug: bool,
+    pub asyncio_default_fixture_loop_scope: Option<String>,
+    pub asyncio_default_test_loop_scope: Option<String>,
+    pub anyio_mode: Option<String>,
     pub ini_values: HashMap<String, serde_json::Value>,
     pub coverage: CoverageFileConfig,
 }
@@ -103,6 +108,11 @@ impl Default for KytoConfig {
             required_plugins: Vec::new(),
             fallback: None,
             fallback_ignore_plugins: Vec::new(),
+            asyncio_mode: None,
+            asyncio_debug: false,
+            asyncio_default_fixture_loop_scope: None,
+            asyncio_default_test_loop_scope: None,
+            anyio_mode: None,
             ini_values: HashMap::new(),
             coverage: CoverageFileConfig::default(),
         }

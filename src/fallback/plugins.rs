@@ -33,12 +33,11 @@ pub struct DormantPluginSpec {
     pub markers: &'static [&'static str],
     /// Trigger if requested by tests/fixtures AND NOT defined locally in the project.
     pub external_fixtures: &'static [&'static str],
-    /// Trigger if requested OR overridden locally (e.g. `anyio_backend` in conftest.py).
+    /// Trigger if requested OR overridden locally (e.g. `faker_locale` in conftest.py).
     pub any_fixtures: &'static [&'static str],
     pub imports: &'static [&'static str],
     pub cli_prefixes: &'static [&'static str],
     pub ini_keys: &'static [&'static str],
-    pub trigger_on_async: bool,
 }
 
 /// Normalize a pytest plugin / distribution name per PEP 503 (`_` and `.` -> `-`, lowercase).
@@ -84,6 +83,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "env"
             | "pytest-subtests"
             | "subtests"
+            | "pytest-asyncio"
+            | "asyncio"
+            | "anyio"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"
@@ -113,48 +115,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
 }
 
 /// Well-known library-bundled `pytest11` plugins that are frequently installed as transitive
-/// dependencies (e.g., `anyio` via `httpx`/`fastapi`/`jupyter`) and remain dormant unless
+/// dependencies (e.g., `platformdirs`, `faker`, `typeguard`) and remain dormant unless
 /// the test suite or configuration actually activates them.
 pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
-    DormantPluginSpec {
-        canonical: "anyio",
-        names: &["anyio"],
-        markers: &["anyio"],
-        external_fixtures: &[
-            "free_tcp_port",
-            "free_udp_port",
-            "free_tcp_port_factory",
-            "free_udp_port_factory",
-            "anyio_backend_name",
-            "anyio_backend_options",
-        ],
-        any_fixtures: &["anyio_backend"],
-        imports: &[],
-        cli_prefixes: &["--anyio-"],
-        ini_keys: &["anyio_mode"],
-        trigger_on_async: false,
-    },
-    DormantPluginSpec {
-        canonical: "pytest-asyncio",
-        names: &["asyncio", "pytest-asyncio"],
-        markers: &["asyncio"],
-        external_fixtures: &[
-            "event_loop",
-            "unused_tcp_port",
-            "unused_udp_port",
-            "unused_tcp_port_factory",
-            "unused_udp_port_factory",
-        ],
-        any_fixtures: &["event_loop_policy"],
-        imports: &["pytest_asyncio"],
-        cli_prefixes: &["--asyncio-mode"],
-        ini_keys: &[
-            "asyncio_mode",
-            "asyncio_default_fixture_loop_scope",
-            "asyncio_default_test_loop_scope",
-        ],
-        trigger_on_async: true,
-    },
     DormantPluginSpec {
         canonical: "faker",
         names: &["faker"],
@@ -164,7 +127,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &["--faker-"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "hypothesis",
@@ -175,7 +137,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &["hypothesis"],
         cli_prefixes: &["--hypothesis-"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "typeguard",
@@ -186,7 +147,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &["--typeguard-"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "jaxtyping",
@@ -197,7 +157,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &["--jaxtyping-"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "respx",
@@ -208,7 +167,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "responses",
@@ -219,7 +177,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "time-machine",
@@ -230,7 +187,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "pytest-freezegun",
@@ -241,7 +197,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "pytest-httpx",
@@ -257,7 +212,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "pytest-httpserver",
@@ -274,7 +228,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "syrupy",
@@ -285,7 +238,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &["syrupy"],
         cli_prefixes: &["--snapshot-"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "inline-snapshot",
@@ -296,7 +248,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &["inline_snapshot"],
         cli_prefixes: &["--inline-snapshot"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "pytest-benchmark",
@@ -307,7 +258,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &["--benchmark-"],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "pytest-playwright",
@@ -333,7 +283,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
             "--video",
         ],
         ini_keys: &[],
-        trigger_on_async: false,
     },
     DormantPluginSpec {
         canonical: "platformdirs",
@@ -344,7 +293,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         imports: &[],
         cli_prefixes: &[],
         ini_keys: &[],
-        trigger_on_async: false,
     },
 ];
 
@@ -381,10 +329,10 @@ mod tests {
             classify_plugin("pytest_cov", "pytest-cov"),
             PluginTier::Builtin
         );
-        assert_eq!(classify_plugin("anyio", "anyio"), PluginTier::Dormant);
+        assert_eq!(classify_plugin("anyio", "anyio"), PluginTier::Builtin);
         assert_eq!(
             classify_plugin("asyncio", "pytest-asyncio"),
-            PluginTier::Dormant
+            PluginTier::Builtin
         );
         assert_eq!(classify_plugin("faker", "Faker"), PluginTier::Dormant);
         assert_eq!(

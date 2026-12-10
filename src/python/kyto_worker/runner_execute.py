@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bdb
+import contextvars
 import inspect
 import os
 import sys
@@ -11,6 +12,14 @@ import traceback
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
+from kyto_worker.async_runtime import (
+    AsyncFailed,
+    UNSUPPORTED_ASYNC_TEST_MSG,
+    _check_anyio_exception_group,
+    _extract_anyio_backend_and_options,
+    _parse_asyncio_marker,
+    _warning_cls,
+)
 from kyto_worker.capture import _CapSys
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef
 from kyto_worker.log_capture import _CapLog
@@ -311,7 +320,11 @@ class _RunnerExecuteMixin:
 
         # Scope transition (tears down old class/module/package fixtures if changed)
         pkg_key = os.path.dirname(node.abs_path)
-        cls_key = (node.abs_path, node.cls.__name__) if node.cls is not None else None
+        cls_key = (
+            (node.abs_path, node.cls.__name__)
+            if node.cls is not None
+            else (node.abs_path, "__fn__", node.nodeid)
+        )
         self._transition_scopes(pkg_key, node.abs_path, cls_key)
         self.active_scope_keys["function"] = node.nodeid
 
@@ -611,8 +624,33 @@ class _RunnerExecuteMixin:
                 for fx_name in m.args:
                     self.resolve_fixture(str(fx_name), node, requesting_scope="function")
 
+        # 3b. Ensure async runtime fixtures (`anyio_backend` or `_{loop_scope}_scoped_runner`) are set up
+        if not node.is_unittest:
+            if not self.anyio_disabled and "anyio_backend" in node.fixturenames:
+                self.resolve_fixture("anyio_backend", node, requesting_scope="function")
+            elif not self.asyncio_disabled and node._is_asyncio_item and inspect.iscoroutinefunction(node.function):
+                asyncio_mark = node.get_closest_marker("asyncio")
+                explicit_ls = (
+                    _parse_asyncio_marker(asyncio_mark, node.nodeid)
+                    if asyncio_mark is not None
+                    else None
+                )
+                loop_scope = explicit_ls or self.asyncio_default_test_loop_scope
+                runner_name = f"_{loop_scope}_scoped_runner"
+                if runner_name not in node.fixturenames:
+                    node.fixturenames.append(runner_name)
+                self.resolve_fixture(runner_name, node, requesting_scope="function")
+
         # 4. Resolve test function arguments
-        fn_argnames = self._get_func_argnames(node.function, is_method=(node.cls is not None))
+        is_static_method = False
+        if node.cls is not None:
+            for bcls in node.cls.__mro__:
+                if node.function.__name__ in bcls.__dict__:
+                    is_static_method = isinstance(bcls.__dict__[node.function.__name__], staticmethod)
+                    break
+        fn_argnames = self._get_func_argnames(
+            node.function, is_method=(node.cls is not None and not is_static_method)
+        )
         if not node.is_unittest:
             for aname in fn_argnames:
                 call_kwargs[aname] = self.resolve_fixture(aname, node, requesting_scope="function")
@@ -642,14 +680,88 @@ class _RunnerExecuteMixin:
         else:
             target_fn = node.function
 
-        if self.trace_enabled and not inspect.iscoroutinefunction(target_fn):
+        is_coro = inspect.iscoroutinefunction(target_fn)
+        is_agen = inspect.isasyncgenfunction(target_fn)
+
+        if (
+            not is_coro
+            and not is_agen
+            and not self.asyncio_disabled
+            and node.get_closest_marker("asyncio") is not None
+        ):
+            warnings.warn(
+                _warning_cls("PytestWarning", UserWarning)(
+                    f"The test {node.nodeid} is marked with '@pytest.mark.asyncio' "
+                    "but it is not an async function. "
+                    "Please remove the asyncio mark. "
+                    "If the test is not marked explicitly, "
+                    "check for global marks applied via 'pytestmark'."
+                ),
+                stacklevel=1,
+            )
+
+        if self.trace_enabled and not is_coro:
             dbg = self._make_pdb_instance()
             return dbg.runcall(target_fn, **call_kwargs)
-        if inspect.iscoroutinefunction(target_fn):
-            return self._get_event_loop().run_until_complete(target_fn(**call_kwargs))
+        if is_coro:
+            if not self.anyio_disabled and "anyio_backend" in node.fixturenames:
+                backend_val = self.resolve_fixture("anyio_backend", node, requesting_scope="function")
+                backend_name, backend_options = _extract_anyio_backend_and_options(backend_val)
+                with self._anyio_manager.runner(backend_name, backend_options) as runner:
+                    try:
+                        runner.run_test(target_fn, call_kwargs)
+                    except BaseException as exc:
+                        _check_anyio_exception_group(exc, self.exit_types)
+                        raise
+                return None
+            if not self.asyncio_disabled and node._is_asyncio_item:
+                asyncio_mark = node.get_closest_marker("asyncio")
+                explicit_ls = (
+                    _parse_asyncio_marker(asyncio_mark, node.nodeid)
+                    if asyncio_mark is not None
+                    else None
+                )
+                loop_scope = explicit_ls or self.asyncio_default_test_loop_scope
+                runner = self.resolve_fixture(
+                    f"_{loop_scope}_scoped_runner", node, requesting_scope="function"
+                )
+                ctx = contextvars.copy_context()
+                return runner.run(target_fn(**call_kwargs), context=ctx)
+            raise AsyncFailed(UNSUPPORTED_ASYNC_TEST_MSG)
+
         res = target_fn(**call_kwargs)
         if inspect.isawaitable(res):
-            return self._get_event_loop().run_until_complete(res)
+            if not self.anyio_disabled and "anyio_backend" in node.fixturenames:
+                backend_val = self.resolve_fixture("anyio_backend", node, requesting_scope="function")
+                backend_name, backend_options = _extract_anyio_backend_and_options(backend_val)
+
+                async def _await_anyio(aw=res):
+                    return await aw
+
+                with self._anyio_manager.runner(backend_name, backend_options) as runner:
+                    try:
+                        runner.run_test(_await_anyio, {})
+                    except BaseException as exc:
+                        _check_anyio_exception_group(exc, self.exit_types)
+                        raise
+                return None
+            if not self.asyncio_disabled:
+                asyncio_mark = node.get_closest_marker("asyncio")
+                if asyncio_mark is not None or self.effective_asyncio_mode == "auto":
+                    explicit_ls = (
+                        _parse_asyncio_marker(asyncio_mark, node.nodeid)
+                        if asyncio_mark is not None
+                        else None
+                    )
+                    loop_scope = explicit_ls or self.asyncio_default_test_loop_scope
+                    runner = self.resolve_fixture(
+                        f"_{loop_scope}_scoped_runner", node, requesting_scope="function"
+                    )
+                    ctx = contextvars.copy_context()
+                    return runner.run(res, context=ctx)
+            if inspect.iscoroutine(res):
+                res.close()
+            raise AsyncFailed(UNSUPPORTED_ASYNC_TEST_MSG)
         return res
 
     def _teardown_node(
@@ -674,7 +786,11 @@ class _RunnerExecuteMixin:
         elif next_node is not None:
             td_errors.extend(self._teardown_stale_param_fixtures(next_node))
             next_pkg = os.path.dirname(next_node.abs_path)
-            next_cls = (next_node.abs_path, next_node.cls.__name__) if next_node.cls is not None else None
+            next_cls = (
+                (next_node.abs_path, next_node.cls.__name__)
+                if next_node.cls is not None
+                else (next_node.abs_path, "__fn__", next_node.nodeid)
+            )
             td_errors.extend(self._transition_scopes(next_pkg, next_node.abs_path, next_cls))
         return td_errors
 

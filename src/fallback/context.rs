@@ -106,6 +106,14 @@ impl PluginContext {
         candidates.iter().any(|c| self.disabled_plugins.contains(c))
     }
 
+    pub fn is_explicitly_enabled(&self, name: &str) -> bool {
+        let candidates = plugin_name_variants(name, name);
+        self.explicit_plugins.iter().any(|(raw, _)| {
+            let norm = normalize_plugin_name(raw);
+            candidates.iter().any(|c| c == &norm)
+        })
+    }
+
     pub fn suppressed_list(&self) -> Vec<String> {
         let mut all: Vec<String> = self
             .disabled_plugins

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import pathlib
 import sys
+import warnings
 from typing import Any, Dict, List, Sequence
 
+from kyto_worker.async_runtime import _warning_cls
 from kyto_worker.config import _KytoConfigObj, _Session
 from kyto_worker.cov_tracer import _KytoCoverageTracer
 from kyto_worker.filter_expr import _FilterExpr
@@ -111,6 +114,48 @@ class _RunnerInitMixin:
             self._fallback_auto = bool(cmd.get("fallback_auto", False))
             self._suppressed_plugins = {_norm_plugin_name(p) for p in cmd.get("suppressed_plugins", [])}
 
+            # Configure `pytest-asyncio` and `anyio` native runtime modes
+            self.asyncio_disabled = bool(cmd.get("asyncio_disabled", False))
+            self.anyio_disabled = bool(cmd.get("anyio_disabled", False))
+            autoload_disabled = bool(os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"))
+            explicit_asyncio_p = bool(cmd.get("asyncio_explicitly_enabled", False))
+            explicit_anyio_p = bool(cmd.get("anyio_explicitly_enabled", False))
+            self.pytest_asyncio_installed = (not self.asyncio_disabled) and (
+                explicit_asyncio_p
+                or (not autoload_disabled and importlib.util.find_spec("pytest_asyncio") is not None)
+            )
+            self.anyio_installed = (not self.anyio_disabled) and (
+                explicit_anyio_p
+                or (not autoload_disabled and importlib.util.find_spec("anyio") is not None)
+            )
+            self.explicit_asyncio_mode = cmd.get("asyncio_mode")
+            self.explicit_anyio_mode = cmd.get("anyio_mode")
+            self.asyncio_debug = bool(cmd.get("asyncio_debug", False))
+            self.asyncio_default_fixture_loop_scope = cmd.get("asyncio_default_fixture_loop_scope")
+            self.asyncio_default_test_loop_scope = cmd.get("asyncio_default_test_loop_scope") or "function"
+            self.anyio_active_in_suite = bool(cmd.get("anyio_active_in_suite", False))
+
+            if self.anyio_disabled:
+                self.effective_anyio_mode = "disabled"
+            elif self.explicit_anyio_mode is not None:
+                self.effective_anyio_mode = self.explicit_anyio_mode
+            else:
+                self.effective_anyio_mode = "strict"
+
+            if self.asyncio_disabled:
+                self.effective_asyncio_mode = "disabled"
+            elif self.explicit_asyncio_mode is not None:
+                self.effective_asyncio_mode = self.explicit_asyncio_mode
+            elif self.pytest_asyncio_installed:
+                self.effective_asyncio_mode = "strict"
+            elif self.explicit_anyio_mode is not None or self.anyio_active_in_suite:
+                self.effective_asyncio_mode = "strict"
+            else:
+                self.effective_asyncio_mode = "auto"
+
+            # Rebuild built-in fixtures now that plugin disable flags (`-p no:asyncio`, `-p no:anyio`) are known.
+            self.builtin_fixtures = self._make_builtin_fixtures()
+
             if cmd.get("k_expr"):
                 self.k_expr = _FilterExpr.parse(cmd["k_expr"])
             if cmd.get("m_expr"):
@@ -170,6 +215,7 @@ class _RunnerInitMixin:
                 config_file=cmd.get("config_file"),
                 raw_args=cmd.get("raw_args"),
             )
+            self._seed_async_config_options()
             self.session = _Session(self.config_obj)
             self._extra_args = list(cmd.get("extra_args", []))
             self._config_filterwarnings = list(cmd.get("filterwarnings", []))
@@ -206,6 +252,7 @@ class _RunnerInitMixin:
                 )
                 ns, _ = self.parser.parse_options(self._extra_args, strict_unknown=True)
                 self.config_obj.set_parsed_options(ns)
+                self._seed_async_config_options()
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]
@@ -234,6 +281,19 @@ class _RunnerInitMixin:
             # Configure warning filters after pytest_configure (matching pytest's warnings plugin)
             self._current_warning_nodeid = "config"
             self._configure_warning_filters()
+            if (
+                not self.asyncio_disabled
+                and not self.anyio_disabled
+                and self.explicit_asyncio_mode == "auto"
+                and self.explicit_anyio_mode == "auto"
+            ):
+                warnings.warn(
+                    _warning_cls("PytestConfigWarning", UserWarning)(
+                        "AnyIO auto mode has been enabled together with pytest-asyncio auto "
+                        "mode. This may cause unexpected behavior."
+                    ),
+                    stacklevel=1,
+                )
 
             # Configure interactive pdb/breakpoint() hook and live/captured logging
             self._configure_pdb_and_logging(cmd)
@@ -265,6 +325,29 @@ class _RunnerInitMixin:
         except BaseException as exc:
             msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
             self.send({"event": "init_error", "message": lr or msg, "usage_error": False})
+
+    def _seed_async_config_options(self) -> None:
+        """Expose built-in `pytest-asyncio` / `anyio` options on `config.option` and `pluginmanager`."""
+        assert self.config_obj is not None
+        opt = self.config_obj.option
+        if not self.asyncio_disabled:
+            if not hasattr(opt, "asyncio_mode"):
+                opt.asyncio_mode = self.explicit_asyncio_mode
+            if not hasattr(opt, "asyncio_debug"):
+                opt.asyncio_debug = True if self.asyncio_debug else None
+            self.parser._opt_to_dest.setdefault("--asyncio-mode", "asyncio_mode")
+            self.parser._opt_to_dest.setdefault("asyncio_mode", "asyncio_mode")
+            self.parser._opt_to_dest.setdefault("--asyncio-debug", "asyncio_debug")
+            self.parser._opt_to_dest.setdefault("asyncio_debug", "asyncio_debug")
+            if self.pytest_asyncio_installed or self.explicit_asyncio_mode is not None:
+                self.config_obj.pluginmanager._plugins.setdefault("asyncio", object())
+        if not self.anyio_disabled:
+            if not hasattr(opt, "anyio_mode"):
+                opt.anyio_mode = self.explicit_anyio_mode
+            self.parser._opt_to_dest.setdefault("--anyio-mode", "anyio_mode")
+            self.parser._opt_to_dest.setdefault("anyio_mode", "anyio_mode")
+            if self.anyio_installed or self.explicit_anyio_mode is not None or self.anyio_active_in_suite:
+                self.config_obj.pluginmanager._plugins.setdefault("anyio", object())
 
     def _report_header_lines(self) -> List[str]:
         """Lines from `pytest_report_header(config, start_path)`, shown under kyto's session header."""

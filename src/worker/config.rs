@@ -59,6 +59,16 @@ pub struct WorkerRuntimeConfig {
     pub setup_show: bool,
     /// `--sw`: the worker deselects the items before this test in its module.
     pub stepwise_start: Option<String>,
+    pub asyncio_mode: Option<String>,
+    pub asyncio_debug: bool,
+    pub asyncio_default_fixture_loop_scope: Option<String>,
+    pub asyncio_default_test_loop_scope: Option<String>,
+    pub anyio_mode: Option<String>,
+    pub anyio_active_in_suite: bool,
+    pub asyncio_disabled: bool,
+    pub anyio_disabled: bool,
+    pub asyncio_explicitly_enabled: bool,
+    pub anyio_explicitly_enabled: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -75,6 +85,11 @@ pub fn build_worker_runtime_config(
     use_session_mode: bool,
     fallback_auto: bool,
     suppressed_plugins: Vec<String>,
+    anyio_active_in_suite: bool,
+    asyncio_disabled: bool,
+    anyio_disabled: bool,
+    asyncio_explicitly_enabled: bool,
+    anyio_explicitly_enabled: bool,
 ) -> Result<WorkerRuntimeConfig> {
     let import_mode = cli
         .import_mode
@@ -155,5 +170,18 @@ pub fn build_worker_runtime_config(
         showlocals: cli.showlocals,
         setup_show: cli.setup_show,
         stepwise_start: None,
+        asyncio_mode: cli
+            .asyncio_mode
+            .clone()
+            .or_else(|| config.asyncio_mode.clone()),
+        asyncio_debug: cli.asyncio_debug || config.asyncio_debug,
+        asyncio_default_fixture_loop_scope: config.asyncio_default_fixture_loop_scope.clone(),
+        asyncio_default_test_loop_scope: config.asyncio_default_test_loop_scope.clone(),
+        anyio_mode: cli.anyio_mode.clone().or_else(|| config.anyio_mode.clone()),
+        anyio_active_in_suite,
+        asyncio_disabled,
+        anyio_disabled,
+        asyncio_explicitly_enabled,
+        anyio_explicitly_enabled,
     })
 }

@@ -79,11 +79,17 @@ class _KytoConfigObj:
             return self._coerce_ini(raw, ini_type)
         if spec is not None:
             return spec[1]
-        # Standard pytest built-in ini defaults
+        # Standard pytest & built-in plugin ini defaults
         if name in ("markers", "testpaths", "python_files", "python_classes", "python_functions", "norecursedirs", "pythonpath", "addopts", "filterwarnings", "env"):
             return []
-        if name == "xfail_strict":
+        if name in ("xfail_strict", "asyncio_debug"):
             return False
+        if name in ("asyncio_mode", "anyio_mode"):
+            return "strict"
+        if name == "asyncio_default_fixture_loop_scope":
+            return None
+        if name == "asyncio_default_test_loop_scope":
+            return "function"
         raise ValueError(f"unknown configuration value: {name!r}")
 
     def _coerce_ini(self, raw: Any, ini_type: str) -> Any:

@@ -72,6 +72,18 @@ pub struct Cli {
     #[arg(long = "setup-show")]
     pub setup_show: bool,
 
+    /// pytest-asyncio mode: auto or strict
+    #[arg(long = "asyncio-mode", value_name = "MODE")]
+    pub asyncio_mode: Option<String>,
+
+    /// Enable asyncio debug mode for the default event loop
+    #[arg(long = "asyncio-debug")]
+    pub asyncio_debug: bool,
+
+    /// AnyIO plugin mode: auto or strict
+    #[arg(long = "anyio-mode", value_name = "MODE")]
+    pub anyio_mode: Option<String>,
+
     /// Increase verbosity (-v, -vv)
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,

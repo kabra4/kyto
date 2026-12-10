@@ -21,6 +21,8 @@ _BUILTIN_MARKERS = frozenset(
         "timeout",
         "flaky",
         "no_cover",
+        "asyncio",
+        "anyio",
     }
 )
 

@@ -199,6 +199,13 @@ where
                     }
                 };
 
+                if !worker.init_warnings.is_empty() {
+                    warnings_acc
+                        .lock()
+                        .unwrap()
+                        .extend(worker.init_warnings.drain(..));
+                }
+
                 {
                     let mut info = runtime_info.lock().unwrap();
                     if info.is_none() {

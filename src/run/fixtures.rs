@@ -23,6 +23,11 @@ pub(super) fn run_show_fixtures(
     pytest_detected: bool,
     fallback_auto: bool,
     suppressed_plugins: &[String],
+    anyio_active_in_suite: bool,
+    asyncio_disabled: bool,
+    anyio_disabled: bool,
+    asyncio_explicitly_enabled: bool,
+    anyio_explicitly_enabled: bool,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     interrupted: &Arc<AtomicBool>,
@@ -54,6 +59,11 @@ pub(super) fn run_show_fixtures(
         true,
         fallback_auto,
         suppressed_plugins.to_vec(),
+        anyio_active_in_suite,
+        asyncio_disabled,
+        anyio_disabled,
+        asyncio_explicitly_enabled,
+        anyio_explicitly_enabled,
     )?;
     let listing = match list_fixtures(&runtime_cfg, &modules, cache, interrupted) {
         Ok(l) => l,

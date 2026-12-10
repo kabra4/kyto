@@ -119,6 +119,7 @@ class _TestNode:
         callspec_param_scopes: Optional[Dict[str, str]] = None,
         scoped_param_keys: Optional[Dict[str, List[Any]]] = None,
         active_param_keys: Optional[Dict[Any, Any]] = None,
+        is_asyncio_item: bool = False,
     ) -> None:
         self.nodeid = nodeid
         self.name = name
@@ -137,6 +138,7 @@ class _TestNode:
         self.scoped_param_keys: Dict[str, List[Any]] = dict(scoped_param_keys or {})
         self.active_param_keys: Dict[Any, Any] = dict(active_param_keys or {})
         self.is_unittest = is_unittest
+        self._is_asyncio_item = bool(is_asyncio_item)
         self.config = config
         self.session = session
         self._conftests: List[Dict[str, Any]] = list(conftests or [])
@@ -190,10 +192,13 @@ class _TestNode:
         if nm is None and isinstance(marker, str):
             nm = _ShimMark(marker)
         if nm is not None:
+            # `own_markers` is stored furthest -> closest (`get_closest_marker` scans reversed).
+            # In pytest, `append=True` has lower precedence than existing closer marks and
+            # `append=False` prepends with highest precedence (closest to the item).
             if append:
-                self.own_markers.append(nm)
-            else:
                 self.own_markers.insert(0, nm)
+            else:
+                self.own_markers.append(nm)
             self.keywords[nm.name] = nm
 
 

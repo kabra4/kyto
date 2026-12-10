@@ -18,6 +18,8 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-randomly", "randomly",
     "pytest-env", "env",
     "pytest-subtests", "subtests", "subtests-plugin",
+    "pytest-asyncio", "asyncio",
+    "anyio",
     "cacheprovider", "capture", "logging", "junitxml", "warnings",
     "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
     "unittest", "skipping", "debugging", "assertion", "terminal",
@@ -26,8 +28,6 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
 })
 
 _KYTO_DORMANT_PLUGINS = frozenset({
-    "anyio",
-    "asyncio", "pytest-asyncio",
     "faker",
     "hypothesis", "hypothesispytest",
     "typeguard",

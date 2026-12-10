@@ -571,6 +571,7 @@ class _RunnerCommandsMixin:
             self.cov_tracer.stop()
             self.cov_tracer = None
 
+        self._anyio_manager.close_all()
         if self._active_loop is not None and not self._active_loop.is_closed():
             self._active_loop.close()
         self.tmp_path_factory.cleanup()
