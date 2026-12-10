@@ -1,0 +1,23 @@
+src/cache.rs
+  s_346a51389103d9::t_85a7123718ae54 10
+src/coverage/collect.rs
+  s_346a51389103d9::t_2d8421a2204216 114-120
+tests/integration/coverage.rs
+  s_346a51389103d9::t_9bc5a1ea25c765 152-182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0ad8a03775d253d1c653cebd4387cc8a0daf435d",
+  "prompts": {},
+  "sessions": {
+    "s_346a51389103d9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3cdd0c10-c9e3-49b6-a7cf-25c90c19c511",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
