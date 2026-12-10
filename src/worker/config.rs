@@ -85,6 +85,8 @@ pub struct WorkerRuntimeConfig {
     pub setup_show: bool,
     /// `--sw`: the worker deselects the items before this test in its module.
     pub stepwise_start: Option<String>,
+    /// True when `--sw` / `--sw-skip` / `--sw-reset` is active (disables LPT reordering).
+    pub stepwise_enabled: bool,
     /// pytest-shard split; `None` for a single shard.
     pub shard: Option<ShardPlan>,
     pub asyncio_mode: Option<String>,
@@ -240,6 +242,7 @@ pub fn build_worker_runtime_config(
         showlocals: cli.showlocals,
         setup_show: cli.setup_show,
         stepwise_start: None,
+        stepwise_enabled: cli.stepwise_enabled(),
         shard: cli.resolve_shard().ok().filter(|s| s.total > 1),
         asyncio_mode: cli
             .asyncio_mode

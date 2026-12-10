@@ -1454,6 +1454,408 @@ def test_broken(n):
     );
 }
 
+#[test]
+fn duration_guided_lpt_persists_timings_and_schedules_slowest_units_first() {
+    let tmp = temp_dir();
+    let d = tmp.path();
+    let trace_path = d.join("lpt_trace.jsonl");
+
+    // 4 fast files alphabetically first, 1 slow file alphabetically last.
+    for idx in 1..=4 {
+        write(
+            d,
+            &format!("test_0{idx}_fast.py"),
+            &format!(
+                r#"import json, os
+
+TRACE = {trace:?}
+
+def test_fast_{idx}(request, worker_id):
+    rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+"#,
+                trace = trace_path.to_string_lossy()
+            ),
+        );
+    }
+    write(
+        d,
+        "test_99_slow.py",
+        &format!(
+            r#"import json, os, time
+
+TRACE = {trace:?}
+
+def test_slow(request, worker_id):
+    rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    time.sleep(0.25)
+"#,
+            trace = trace_path.to_string_lossy()
+        ),
+    );
+
+    // 0. `--no-cache` must not create `.kyto_cache/timings.json`.
+    let out_nc = Command::new(kyto_bin())
+        .args(["-n", "2", "--dist=loadfile", "--no-cache", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    assert!(
+        out_nc.status.success(),
+        "no-cache run failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out_nc.stdout),
+        String::from_utf8_lossy(&out_nc.stderr)
+    );
+    let timings_path = d.join(".kyto_cache").join("timings.json");
+    assert!(
+        !timings_path.exists(),
+        "--no-cache must not persist timings.json"
+    );
+
+    // 1. Cold run persists per-test and per-file timings into `.kyto_cache/timings.json`.
+    clear_trace(&trace_path);
+    let out1 = Command::new(kyto_bin())
+        .args(["-n", "2", "--dist=loadfile", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        out1.status.success(),
+        "cold run failed:\nSTDOUT:\n{stdout1}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(stdout1.contains("5 passed"), "STDOUT:\n{stdout1}");
+    assert!(
+        timings_path.exists(),
+        "expected .kyto_cache/timings.json to be created"
+    );
+    let timings_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&timings_path).unwrap()).unwrap();
+    assert_eq!(timings_json["version"], 1);
+    let slow_test_ms = timings_json["tests"]["test_99_slow.py::test_slow"]
+        .as_f64()
+        .expect("missing slow test timing");
+    let slow_file_ms = timings_json["files"]["test_99_slow.py"]
+        .as_f64()
+        .expect("missing slow file timing");
+    assert!(
+        slow_test_ms >= 150.0 && slow_file_ms >= 150.0,
+        "expected slow timing >= 150ms, got test={slow_test_ms} file={slow_file_ms}: {timings_json}"
+    );
+    assert_eq!(
+        timings_json["files"].as_object().unwrap().len(),
+        5,
+        "expected all 5 files recorded: {timings_json}"
+    );
+
+    // Helper: read the FIRST nodeid executed by each worker from its individual trace file.
+    let first_per_worker = |path: &Path| -> Vec<String> {
+        trace_files(path)
+            .into_iter()
+            .filter_map(|f| {
+                let text = fs::read_to_string(f).ok()?;
+                let first_line = text.lines().find(|l| !l.trim().is_empty())?;
+                let entry: TraceEntry = serde_json::from_str(first_line).ok()?;
+                Some(entry.nodeid)
+            })
+            .collect()
+    };
+
+    // 2. Warm `--dist=loadfile` dispatches `test_99_slow.py` at index 0 -> first test on a worker!
+    clear_trace(&trace_path);
+    let out_lf = Command::new(kyto_bin())
+        .args(["-n", "2", "--dist=loadfile", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    assert!(
+        out_lf.status.success(),
+        "warm loadfile failed:\n{}",
+        String::from_utf8_lossy(&out_lf.stdout)
+    );
+    let lf_firsts = first_per_worker(&trace_path);
+    assert!(
+        lf_firsts.iter().any(|n| n == "test_99_slow.py::test_slow"),
+        "expected test_99_slow.py to be first dispatched unit under --dist=loadfile, firsts={lf_firsts:?}"
+    );
+
+    // 3. Warm `--dist=load` also dispatches `test_99_slow.py` first!
+    clear_trace(&trace_path);
+    let out_load = Command::new(kyto_bin())
+        .args(["-n", "2", "--dist=load", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    assert!(
+        out_load.status.success(),
+        "warm load failed:\n{}",
+        String::from_utf8_lossy(&out_load.stdout)
+    );
+    let load_firsts = first_per_worker(&trace_path);
+    assert!(
+        load_firsts.iter().any(|n| n == "test_99_slow.py::test_slow"),
+        "expected test_99_slow.py to be first dispatched unit under --dist=load, firsts={load_firsts:?}"
+    );
+
+    // 4. Sequential run (no `-n`) preserves original alphabetical order even with warm timings.
+    clear_trace(&trace_path);
+    let out_seq = Command::new(kyto_bin())
+        .args(["--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    assert!(
+        out_seq.status.success(),
+        "sequential run failed:\n{}",
+        String::from_utf8_lossy(&out_seq.stdout)
+    );
+    let seq_entries = read_trace(&trace_path);
+    let seq_order: Vec<&str> = seq_entries.iter().map(|e| e.nodeid.as_str()).collect();
+    assert_eq!(
+        seq_order,
+        vec![
+            "test_01_fast.py::test_fast_1",
+            "test_02_fast.py::test_fast_2",
+            "test_03_fast.py::test_fast_3",
+            "test_04_fast.py::test_fast_4",
+            "test_99_slow.py::test_slow",
+        ],
+        "sequential run must keep deterministic collection order"
+    );
+
+    // 5. Warm `--dist=loadscope` dispatches the slowest class scope first within a single file.
+    let tmp_scope = temp_dir();
+    let ds = tmp_scope.path();
+    let scope_trace = ds.join("scope_trace.jsonl");
+    write(
+        ds,
+        "test_scopes_lpt.py",
+        &format!(
+            r#"import json, os, time
+
+TRACE = {trace:?}
+
+def _log(request, worker_id):
+    rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+class TestAFast:
+    def test_1(self, request, worker_id):
+        _log(request, worker_id)
+
+class TestBFast:
+    def test_1(self, request, worker_id):
+        _log(request, worker_id)
+
+class TestZSlow:
+    def test_1(self, request, worker_id):
+        _log(request, worker_id)
+        time.sleep(0.20)
+"#,
+            trace = scope_trace.to_string_lossy()
+        ),
+    );
+    let s1 = Command::new(kyto_bin())
+        .args(["-n", "2", "--dist=loadscope", "--color=no"])
+        .arg(ds)
+        .output()
+        .unwrap();
+    assert!(s1.status.success());
+
+    clear_trace(&scope_trace);
+    let s2 = Command::new(kyto_bin())
+        .args(["-n", "2", "--dist=loadscope", "--color=no"])
+        .arg(ds)
+        .output()
+        .unwrap();
+    assert!(s2.status.success());
+    let scope_firsts = first_per_worker(&scope_trace);
+    assert!(
+        scope_firsts
+            .iter()
+            .any(|n| n == "test_scopes_lpt.py::TestZSlow::test_1"),
+        "expected slowest class scope TestZSlow to run first under --dist=loadscope, firsts={scope_firsts:?}"
+    );
+}
+
+#[test]
+fn worksteal_aligns_partitions_with_precollected_dynamic_shards() {
+    let tmp = temp_dir();
+    let d = tmp.path();
+    let trace_path = d.join("ws_shard_trace.jsonl");
+    let peers_dir = d.join("ws_peers");
+
+    // 4 dynamic modules: dyn_0 and dyn_1 are slow (2 x 120ms = 240ms each),
+    // dyn_2 and dyn_3 are fast (2 x 5ms = 10ms each).
+    for i in 0..4 {
+        let sleep_s = if i < 2 { "0.12" } else { "0.005" };
+        write(
+            d,
+            &format!("test_dyn_{i}.py"),
+            &format!(
+                r#"import json, os, time, pytest
+
+TRACE = {trace:?}
+PEERS = {peers:?}
+FILE_NAME = "test_dyn_{i}.py"
+CASES = list(range(2))
+
+def _emit(kind, nodeid):
+    wid = os.environ.get("PYTEST_XDIST_WORKER", "master")
+    rec = {{"nodeid": nodeid, "worker_id": wid, "pid": os.getpid(), "extra": {{"kind": kind, "file": FILE_NAME}}}}
+    fd = os.open(TRACE + "." + wid, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+_emit("import", FILE_NAME)
+
+@pytest.mark.parametrize("n", CASES)
+def test_dyn_{i}(n, request):
+    _emit("run", request.node.nodeid)
+    # Wait briefly for all peer workers to pop their first local item so a fast worker
+    # cannot steal another worker's deque before its OS thread starts on a loaded host.
+    expected = int(os.environ.get("KYTO_TEST_EXPECTED_PEERS", "0"))
+    if expected > 1:
+        wid = os.environ.get("PYTEST_XDIST_WORKER", "master")
+        os.makedirs(PEERS, exist_ok=True)
+        open(os.path.join(PEERS, wid), "w").close()
+        deadline = time.time() + 5.0
+        while len(os.listdir(PEERS)) < expected and time.time() < deadline:
+            time.sleep(0.005)
+    time.sleep({sleep_s})
+    assert n >= 0
+"#,
+                trace = trace_path.to_string_lossy(),
+                peers = peers_dir.to_string_lossy(),
+            ),
+        );
+    }
+
+    // Helper: per worker, return (precollected_imported_files, first_executed_file).
+    let inspect_worker_affinity = |path: &Path| -> HashMap<String, (Vec<String>, Option<String>)> {
+        let mut out = HashMap::new();
+        for f in trace_files(path) {
+            let text = fs::read_to_string(&f).unwrap_or_default();
+            let mut imports_before_run = Vec::new();
+            let mut first_run_file = None;
+            let mut wid = String::new();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let entry: TraceEntry = serde_json::from_str(line).unwrap();
+                wid = entry.worker_id.clone();
+                let kind = entry.extra["kind"].as_str().unwrap_or("");
+                let file = entry.extra["file"].as_str().unwrap_or("").to_string();
+                if kind == "import" && first_run_file.is_none() {
+                    imports_before_run.push(file);
+                } else if kind == "run" && first_run_file.is_none() {
+                    first_run_file = Some(file);
+                }
+            }
+            if !wid.is_empty() {
+                out.insert(wid, (imports_before_run, first_run_file));
+            }
+        }
+        out
+    };
+
+    // 1. Cold run with `-n 4 --dist=worksteal`: each worker pre-collects 1 dynamic file and
+    //    executes its OWN pre-collected file first (zero mismatch on shard alignment), while
+    //    persisting timings to `.kyto_cache/timings.json`.
+    let out1 = Command::new(kyto_bin())
+        .env("KYTO_TEST_EXPECTED_PEERS", "4")
+        .args(["-n", "4", "--dist=worksteal", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        out1.status.success(),
+        "cold worksteal failed:\nSTDOUT:\n{stdout1}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(stdout1.contains("8 passed"), "STDOUT:\n{stdout1}");
+    let aff1 = inspect_worker_affinity(&trace_path);
+    assert_eq!(aff1.len(), 4, "expected 4 workers in trace: {aff1:?}");
+    for (wid, (imports, first_run)) in &aff1 {
+        assert_eq!(
+            imports.len(),
+            1,
+            "{wid} should pre-collect 1 dynamic file before execution: {aff1:?}"
+        );
+        assert_eq!(
+            first_run.as_deref(),
+            Some(imports[0].as_str()),
+            "{wid} should execute its own pre-collected shard first: {aff1:?}"
+        );
+    }
+
+    // 2. Warm run with `-n 2 --dist=worksteal`: LPT dynamic pre-collection balances the two slow
+    //    files (`test_dyn_0.py` and `test_dyn_1.py`) onto DIFFERENT workers (gw0 vs gw1), and
+    //    each worker starts by executing its own slow pre-collected file first!
+    clear_trace(&trace_path);
+    let _ = fs::remove_dir_all(&peers_dir);
+    let out2 = Command::new(kyto_bin())
+        .env("KYTO_TEST_EXPECTED_PEERS", "2")
+        .args(["-n", "2", "--dist=worksteal", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        out2.status.success(),
+        "warm worksteal failed:\nSTDOUT:\n{stdout2}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(stdout2.contains("8 passed"), "STDOUT:\n{stdout2}");
+
+    let aff2 = inspect_worker_affinity(&trace_path);
+    assert_eq!(aff2.len(), 2, "expected 2 workers in trace: {aff2:?}");
+    let total_precollected: usize = aff2.values().map(|(imports, _)| imports.len()).sum();
+    assert_eq!(
+        total_precollected, 4,
+        "each of the 4 dynamic files must be pre-collected exactly once across the 2 workers: {aff2:?}"
+    );
+    let mut slow_owners: HashMap<String, String> = HashMap::new();
+    for (wid, (imports, first_run)) in &aff2 {
+        assert!(
+            !imports.is_empty(),
+            "{wid} should pre-collect at least 1 dynamic file: {aff2:?}"
+        );
+        let first_file = first_run.as_deref().expect("worker must run tests");
+        assert!(
+            imports.iter().any(|f| f == first_file),
+            "{wid} must start with one of its own pre-collected files: {aff2:?}"
+        );
+        // Because LPT orders longest chunks at the front of each worker's deque,
+        // each worker starts with its slow file (`test_dyn_0.py` or `test_dyn_1.py`)!
+        assert!(
+            first_file == "test_dyn_0.py" || first_file == "test_dyn_1.py",
+            "{wid} should start with a slow file at deque front, got {first_file}: {aff2:?}"
+        );
+        slow_owners.insert(first_file.to_string(), wid.clone());
+    }
+    assert_eq!(
+        slow_owners.len(),
+        2,
+        "both slow dynamic files must be pre-collected & started on distinct workers: {aff2:?}"
+    );
+}
+
 fn trace_files(path: &Path) -> Vec<std::path::PathBuf> {
     let prefix = format!("{}.", path.file_name().unwrap().to_string_lossy());
     fs::read_dir(path.parent().unwrap())
