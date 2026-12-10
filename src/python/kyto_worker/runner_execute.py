@@ -259,7 +259,7 @@ class _RunnerExecuteMixin:
         is_last_in_session: bool = False,
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         node_loc = (
-            f"{node.rel_path}:{node.location[1]}"
+            f"{node.rel_path}:{node.location[1] + 1}"
             if node.location[1] is not None
             else node.nodeid
         )
@@ -293,6 +293,8 @@ class _RunnerExecuteMixin:
                     "is_subtest": False,
                     "subtest_context": None,
                     "subtest_passed_count": 0,
+                    "user_properties": [(str(k), str(v)) for k, v in node.user_properties],
+                    "xml_attributes": list(node._xml_attributes),
                 },
                 [],
             )
@@ -326,6 +328,8 @@ class _RunnerExecuteMixin:
                     "is_subtest": False,
                     "subtest_context": None,
                     "subtest_passed_count": 0,
+                    "user_properties": [(str(k), str(v)) for k, v in node.user_properties],
+                    "xml_attributes": list(node._xml_attributes),
                 },
                 [],
             )
@@ -626,6 +630,8 @@ class _RunnerExecuteMixin:
             "is_subtest": False,
             "subtest_context": None,
             "subtest_passed_count": subtests_obj.passed_count,
+            "user_properties": [(str(k), str(v)) for k, v in node.user_properties],
+            "xml_attributes": list(node._xml_attributes),
         }
         return parent_rec, subtests_obj.records
 

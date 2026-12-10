@@ -365,3 +365,54 @@ fn parses_vcr_flags_and_rejects_unknown_record_modes() {
     // "rewrite" is pytest-recording only.
     assert!(parse(&["--vcr-record", "rewrite"]).is_err());
 }
+
+#[test]
+fn parses_override_ini_and_junit_flags_fast_and_slow_paths() {
+    let parse = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once("kyto")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        Cli::parse_from_with_extra_args(&argv).unwrap()
+    };
+
+    let cli = parse(&[
+        "-o",
+        "junit_family=legacy",
+        "-oxfail_strict=true",
+        "--override-ini",
+        "addopts=-v -x",
+        "--override-ini=env=FOO=1",
+        "--junit-xml=out.xml",
+        "--junit-prefix",
+        "ci",
+    ]);
+    assert_eq!(
+        cli.override_ini,
+        vec![
+            "junit_family=legacy",
+            "xfail_strict=true",
+            "addopts=-v -x",
+            "env=FOO=1",
+        ]
+    );
+    assert_eq!(cli.junitxml, Some(PathBuf::from("out.xml")));
+    assert_eq!(cli.junit_prefix.as_deref(), Some("ci"));
+    assert!(cli.extra_args.is_empty());
+
+    // Slow path alongside an unknown custom conftest flag.
+    let cli_slow = parse(&[
+        "-o",
+        "junit_family=legacy",
+        "-ocustom=val",
+        "--override-ini=junit_suite_name=ci",
+        "--my-custom-flag=42",
+        "--junitprefix=pkg",
+    ]);
+    assert_eq!(
+        cli_slow.override_ini,
+        vec!["junit_family=legacy", "custom=val", "junit_suite_name=ci"]
+    );
+    assert_eq!(cli_slow.junit_prefix.as_deref(), Some("pkg"));
+    assert_eq!(cli_slow.extra_args, vec!["--my-custom-flag=42"]);
+}

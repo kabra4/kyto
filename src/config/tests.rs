@@ -513,3 +513,76 @@ doctest_encoding = utf-16
     );
     assert_eq!(cfg_ini.doctest_encoding, "utf-16");
 }
+
+#[test]
+fn apply_overrides_updates_typed_fields_junit_options_and_ini_values() {
+    let mut cfg = KytoConfig::default();
+    cfg.apply_toml(
+        r#"
+[tool.pytest.ini_options]
+addopts = "-q --tb=line"
+testpaths = ["tests"]
+filterwarnings = ["error"]
+xfail_strict = false
+timeout = 30
+junit_family = "xunit2"
+junit_suite_name = "from_toml"
+junit_logging = "no"
+junit_log_passing_tests = true
+junit_duration_report = "total"
+env = ["OLD=1"]
+"#,
+        Path::new("pyproject.toml"),
+    )
+    .unwrap();
+    assert_eq!(cfg.junit_family.as_deref(), Some("xunit2"));
+    assert_eq!(cfg.junit_suite_name.as_deref(), Some("from_toml"));
+    assert_eq!(cfg.junit_logging.as_deref(), Some("no"));
+    assert!(cfg.junit_log_passing_tests);
+    assert_eq!(cfg.junit_duration_report.as_deref(), Some("total"));
+
+    // Last override wins; empty values clear list/optional fields.
+    cfg.apply_overrides(&[
+        "addopts=".to_string(),
+        "testpaths=".to_string(),
+        "filterwarnings=default".to_string(),
+        "xfail_strict=true".to_string(),
+        "timeout=".to_string(),
+        "junit_family=xunit2".to_string(),
+        "junit_family=legacy".to_string(),
+        "junit_suite_name=ci".to_string(),
+        "junit_logging=all".to_string(),
+        "junit_log_passing_tests=false".to_string(),
+        "junit_duration_report=call".to_string(),
+        "env=NEW_KEY=a=b".to_string(),
+        "custom_key=override_val".to_string(),
+    ])
+    .unwrap();
+
+    assert!(cfg.addopts.is_empty());
+    assert!(cfg.testpaths.is_empty());
+    assert_eq!(cfg.filterwarnings, vec!["default"]);
+    assert!(cfg.xfail_strict);
+    assert_eq!(cfg.timeout, None);
+    assert_eq!(cfg.junit_family.as_deref(), Some("legacy"));
+    assert_eq!(cfg.junit_suite_name.as_deref(), Some("ci"));
+    assert_eq!(cfg.junit_logging.as_deref(), Some("all"));
+    assert!(!cfg.junit_log_passing_tests);
+    assert_eq!(cfg.junit_duration_report.as_deref(), Some("call"));
+    assert_eq!(cfg.env.len(), 1);
+    assert_eq!(cfg.env[0].key, "NEW_KEY");
+    assert_eq!(cfg.env[0].value, "a=b");
+    assert_eq!(
+        cfg.ini_values.get("custom_key").and_then(|v| v.as_str()),
+        Some("override_val")
+    );
+
+    // Malformed override without `=` returns a pytest-compatible usage error.
+    let err = cfg
+        .apply_overrides(&["no_equals_here".to_string()])
+        .unwrap_err();
+    assert!(
+        err.contains("-o/--override-ini expects option=value style"),
+        "{err}"
+    );
+}

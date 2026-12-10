@@ -6,7 +6,8 @@ import hashlib
 import pathlib
 import socket
 import sys
-from typing import TYPE_CHECKING, Dict, List
+import warnings
+from typing import TYPE_CHECKING, Any, Dict, List
 
 from kyto_worker.async_runtime import (
     VALID_LOOP_SCOPES,
@@ -17,6 +18,7 @@ from kyto_worker.async_runtime import (
     _make_unused_port_factory,
     _scoped_asyncio_runner_ctx,
     _unused_port,
+    _warning_cls,
 )
 from kyto_worker.capture import _CapFD, _CapSys
 from kyto_worker.fixtures import _FixtureDef
@@ -270,6 +272,64 @@ class _RunnerBuiltinFixturesMixin:
 
             builtins["doctest_namespace"] = _FixtureDef(
                 "doctest_namespace", fx_doctest_namespace, scope="session", is_builtin=True
+            )
+
+        if not getattr(self, "junitxml_disabled", False):
+            def _warn_incompat_xunit2(fixture_name: str) -> None:
+                if self.junitxml and self.junit_family not in ("legacy", "xunit1"):
+                    warnings.warn(
+                        _warning_cls("PytestWarning", UserWarning)(
+                            f"{fixture_name} is incompatible with junit_family "
+                            f"'{self.junit_family}' (use 'legacy' or 'xunit1')"
+                        ),
+                        stacklevel=3,
+                    )
+
+            def fx_record_property(request: _FixtureRequest):
+                """Add extra properties to the calling test for JUnit XML reports."""
+                _warn_incompat_xunit2("record_property")
+
+                def append_property(name: str, value: Any) -> None:
+                    request.node.user_properties.append((name, value))
+
+                return append_property
+
+            def fx_record_xml_attribute(request: _FixtureRequest):
+                """Add extra XML attributes to the calling test's `<testcase>` tag (legacy/xunit1)."""
+                warnings.warn(
+                    _warning_cls("PytestExperimentalApiWarning", UserWarning)(
+                        "record_xml_attribute is an experimental feature"
+                    ),
+                    stacklevel=2,
+                )
+                _warn_incompat_xunit2("record_xml_attribute")
+
+                def add_attr(name: str, value: Any) -> None:
+                    if self.junitxml:
+                        request.node._xml_attributes.append((str(name), str(value)))
+
+                return add_attr
+
+            def fx_record_testsuite_property():
+                """Record a new `<property>` tag as a child of the root `<testsuite>`."""
+                def record_func(name: str, value: Any) -> None:
+                    if not isinstance(name, str):
+                        raise TypeError(
+                            f"name parameter needs to be a string, but {type(name).__name__} given"
+                        )
+                    if self.junitxml:
+                        self._testsuite_properties.append((name, str(value)))
+
+                return record_func
+
+            builtins["record_property"] = _FixtureDef(
+                "record_property", fx_record_property, scope="function", is_builtin=True
+            )
+            builtins["record_xml_attribute"] = _FixtureDef(
+                "record_xml_attribute", fx_record_xml_attribute, scope="function", is_builtin=True
+            )
+            builtins["record_testsuite_property"] = _FixtureDef(
+                "record_testsuite_property", fx_record_testsuite_property, scope="session", is_builtin=True
             )
 
         django_plugin = getattr(self, "_django_plugin", None)

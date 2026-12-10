@@ -272,8 +272,25 @@ pub struct Cli {
     pub tb: TbStyle,
 
     /// Create JUnit-XML style report file at given path
-    #[arg(long = "junitxml", value_name = "PATH")]
+    #[arg(long = "junitxml", visible_alias = "junit-xml", value_name = "PATH")]
     pub junitxml: Option<PathBuf>,
+
+    /// Prepend prefix to classnames in JUnit-XML output
+    #[arg(
+        long = "junitprefix",
+        visible_alias = "junit-prefix",
+        value_name = "STR"
+    )]
+    pub junit_prefix: Option<String>,
+
+    /// Override configuration option with "option=value" style (repeatable)
+    #[arg(
+        short = 'o',
+        long = "override-ini",
+        value_name = "OPTION",
+        action = clap::ArgAction::Append
+    )]
+    pub override_ini: Vec<String>,
 
     /// Show N slowest setup/test durations (0 for all)
     #[arg(long = "durations", value_name = "N")]

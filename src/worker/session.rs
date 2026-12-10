@@ -274,5 +274,6 @@ where
         hit_maxfail,
         interrupted: was_interrupted,
         terminal_summary: shutdown.terminal_summary,
+        testsuite_properties: shutdown.testsuite_properties,
     })
 }

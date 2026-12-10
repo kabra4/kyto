@@ -246,6 +246,33 @@ impl KytoConfig {
                 self.doctest_encoding = s.to_string();
             }
         }
+        if let Some(s) = tbl.get("junit_family").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.junit_family = Some(s.to_string());
+            }
+        }
+        if let Some(s) = tbl.get("junit_suite_name").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.junit_suite_name = Some(s.to_string());
+            }
+        }
+        if let Some(s) = tbl.get("junit_logging").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.junit_logging = Some(s.to_string());
+            }
+        }
+        if let Some(b) = toml_bool(tbl.get("junit_log_passing_tests")) {
+            self.junit_log_passing_tests = b;
+        }
+        if let Some(s) = tbl.get("junit_duration_report").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.junit_duration_report = Some(s.to_string());
+            }
+        }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
                 for item in arr {

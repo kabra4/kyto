@@ -8,6 +8,24 @@ use super::words::{split_shell_words, split_ws_or_lines};
 use crate::cli::FallbackMode;
 
 impl KytoConfig {
+    /// Apply CLI `-o` / `--override-ini` entries (`option=value` style).
+    /// Last value wins if a key is overridden multiple times.
+    pub fn apply_overrides(&mut self, overrides: &[String]) -> std::result::Result<(), String> {
+        let mut parsed: Vec<(&str, &str)> = Vec::with_capacity(overrides.len());
+        for raw in overrides {
+            let Some((k, v)) = raw.split_once('=') else {
+                return Err(format!(
+                    "-o/--override-ini expects option=value style (got: {raw:?})."
+                ));
+            };
+            parsed.push((k, v));
+        }
+        for (k, v) in parsed {
+            self.apply_ini_kv(k, v, true);
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_ini(&mut self, content: &str) {
         let sections = parse_simple_ini(content);
         if let Some(map) = sections
@@ -19,179 +37,281 @@ impl KytoConfig {
                 self.ini_values
                     .insert(k.clone(), serde_json::Value::String(v.clone()));
             }
+            for (k, v) in map {
+                if k != "strict" && k != "strict_xfail" {
+                    self.apply_ini_kv(k, v, false);
+                }
+            }
+            // Apply aliases after `xfail_strict` so precedence matches pytest.
+            if let Some(v) = map.get("strict_xfail") {
+                self.xfail_strict = parse_ini_bool(v);
+            }
+            if let Some(v) = map.get("strict") {
+                if parse_ini_bool(v)
+                    && !self.ini_values.contains_key("xfail_strict")
+                    && !self.ini_values.contains_key("strict_xfail")
+                {
+                    self.xfail_strict = true;
+                }
+            }
+        }
+        self.apply_ini_coverage_sections(&sections);
+    }
 
-            if let Some(v) = map.get("testpaths") {
+    fn apply_ini_kv(&mut self, key: &str, v: &str, is_override: bool) {
+        if is_override {
+            self.ini_values
+                .insert(key.to_string(), serde_json::Value::String(v.to_string()));
+        }
+        match key {
+            "testpaths" => {
                 let items = split_ws_or_lines(v);
-                if !items.is_empty() {
+                if is_override || !items.is_empty() {
                     self.testpaths = items;
                 }
             }
-            if let Some(v) = map.get("python_files") {
+            "python_files" => {
                 let items = split_ws_or_lines(v);
-                if !items.is_empty() {
+                if is_override || !items.is_empty() {
                     self.python_files = items;
                 }
             }
-            if let Some(v) = map.get("python_classes") {
+            "python_classes" => {
                 let items = split_ws_or_lines(v);
-                if !items.is_empty() {
+                if is_override || !items.is_empty() {
                     self.python_classes = items;
                 }
             }
-            if let Some(v) = map.get("python_functions") {
+            "python_functions" => {
                 let items = split_ws_or_lines(v);
-                if !items.is_empty() {
+                if is_override || !items.is_empty() {
                     self.python_functions = items;
                 }
             }
-            if let Some(v) = map.get("norecursedirs") {
+            "norecursedirs" => {
                 let items = split_ws_or_lines(v);
-                if !items.is_empty() {
+                if is_override || !items.is_empty() {
                     self.norecursedirs = items;
                 }
             }
-            if let Some(v) = map.get("pythonpath") {
+            "pythonpath" => {
                 self.pythonpath = split_ws_or_lines(v);
             }
-            if let Some(v) = map.get("markers") {
+            "markers" => {
                 self.markers = v
                     .lines()
                     .map(|l| l.trim().to_string())
                     .filter(|l| !l.is_empty())
                     .collect();
             }
-            if let Some(v) = map.get("xfail_strict") {
+            "xfail_strict" | "strict_xfail" => {
                 self.xfail_strict = parse_ini_bool(v);
             }
-            if let Some(v) = map.get("strict_xfail") {
-                self.xfail_strict = parse_ini_bool(v);
+            "strict" => {
+                if !self.ini_values.contains_key("xfail_strict")
+                    && !self.ini_values.contains_key("strict_xfail")
+                {
+                    self.xfail_strict = parse_ini_bool(v);
+                }
             }
-            if map
-                .get("strict")
-                .map(|v| parse_ini_bool(v))
-                .unwrap_or(false)
-                && !self.ini_values.contains_key("xfail_strict")
-                && !self.ini_values.contains_key("strict_xfail")
-            {
-                self.xfail_strict = true;
-            }
-            if let Some(v) = map.get("timeout") {
-                if let Ok(t) = v.trim().parse::<f64>() {
+            "timeout" => {
+                let trimmed = v.trim();
+                if trimmed.is_empty() && is_override {
+                    self.timeout = None;
+                } else if let Ok(t) = trimmed.parse::<f64>() {
                     if t.is_finite() && t >= 0.0 {
                         self.timeout = Some(t);
                     }
                 }
             }
-            if let Some(v) = map.get("addopts") {
+            "addopts" => {
                 self.addopts = split_shell_words(v);
             }
-            if let Some(v) = map.get("filterwarnings") {
+            "randomly" => {
+                self.randomly = parse_ini_bool(v);
+            }
+            "randomly_seed" => {
+                let s = v.trim();
+                if s.is_empty() && is_override {
+                    self.randomly_seed = None;
+                } else if !s.is_empty() {
+                    self.randomly_seed = Some(s.to_string());
+                }
+            }
+            "filterwarnings" => {
                 self.filterwarnings = v
                     .lines()
                     .map(|l| l.trim().to_string())
                     .filter(|l| !l.is_empty())
                     .collect();
             }
-            if let Some(v) = map.get("import_mode") {
+            "import_mode" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.import_mode = None;
+                } else if !s.is_empty() {
                     self.import_mode = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("log_cli") {
-                self.log_cli = matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "true" | "1" | "yes" | "on"
-                );
+            "log_cli" => {
+                self.log_cli = parse_ini_bool(v);
             }
-            if let Some(v) = map.get("log_cli_level") {
+            "log_cli_level" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.log_cli_level = None;
+                } else if !s.is_empty() {
                     self.log_cli_level = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("log_cli_format") {
-                if !v.is_empty() {
-                    self.log_cli_format = Some(v.clone());
+            "log_cli_format" => {
+                if v.is_empty() && is_override {
+                    self.log_cli_format = None;
+                } else if !v.is_empty() {
+                    self.log_cli_format = Some(v.to_string());
                 }
             }
-            if let Some(v) = map.get("log_cli_date_format") {
-                if !v.is_empty() {
-                    self.log_cli_date_format = Some(v.clone());
+            "log_cli_date_format" => {
+                if v.is_empty() && is_override {
+                    self.log_cli_date_format = None;
+                } else if !v.is_empty() {
+                    self.log_cli_date_format = Some(v.to_string());
                 }
             }
-            if let Some(v) = map.get("log_level") {
+            "log_level" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.log_level = None;
+                } else if !s.is_empty() {
                     self.log_level = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("log_format") {
-                if !v.is_empty() {
-                    self.log_format = Some(v.clone());
+            "log_format" => {
+                if v.is_empty() && is_override {
+                    self.log_format = None;
+                } else if !v.is_empty() {
+                    self.log_format = Some(v.to_string());
                 }
             }
-            if let Some(v) = map.get("log_date_format") {
-                if !v.is_empty() {
-                    self.log_date_format = Some(v.clone());
+            "log_date_format" => {
+                if v.is_empty() && is_override {
+                    self.log_date_format = None;
+                } else if !v.is_empty() {
+                    self.log_date_format = Some(v.to_string());
                 }
             }
-            if let Some(v) = map.get("required_plugins") {
+            "required_plugins" => {
                 self.required_plugins = split_ws_or_lines(v);
             }
-            if let Some(v) = map.get("fallback") {
-                if let Some(m) = FallbackMode::parse_str(v) {
+            "fallback" => {
+                let s = v.trim();
+                if s.is_empty() && is_override {
+                    self.fallback = None;
+                } else if let Some(m) = FallbackMode::parse_str(s) {
                     self.fallback = Some(m);
+                } else if matches!(s.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on") {
+                    self.fallback = Some(FallbackMode::Auto);
+                } else if matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "false" | "0" | "no" | "off"
+                ) {
+                    self.fallback = Some(FallbackMode::Never);
                 }
             }
-            if let Some(v) = map.get("fallback_ignore_plugins") {
+            "fallback_ignore_plugins" => {
                 self.fallback_ignore_plugins = split_ws_or_lines(v);
             }
-            if let Some(v) = map.get("asyncio_mode") {
+            "asyncio_mode" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.asyncio_mode = None;
+                } else if !s.is_empty() {
                     self.asyncio_mode = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("asyncio_debug") {
+            "asyncio_debug" => {
                 self.asyncio_debug = parse_ini_bool(v);
             }
-            if let Some(v) = map.get("asyncio_default_fixture_loop_scope") {
+            "asyncio_default_fixture_loop_scope" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.asyncio_default_fixture_loop_scope = None;
+                } else if !s.is_empty() {
                     self.asyncio_default_fixture_loop_scope = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("asyncio_default_test_loop_scope") {
+            "asyncio_default_test_loop_scope" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.asyncio_default_test_loop_scope = None;
+                } else if !s.is_empty() {
                     self.asyncio_default_test_loop_scope = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("anyio_mode") {
+            "anyio_mode" => {
                 let s = v.trim();
-                if !s.is_empty() {
+                if s.is_empty() && is_override {
+                    self.anyio_mode = None;
+                } else if !s.is_empty() {
                     self.anyio_mode = Some(s.to_string());
                 }
             }
-            if let Some(v) = map.get("doctest_optionflags") {
+            "doctest_optionflags" => {
                 self.doctest_optionflags = split_ws_or_lines(v);
             }
-            if let Some(v) = map.get("doctest_encoding") {
+            "doctest_encoding" => {
                 let s = v.trim();
                 if !s.is_empty() {
                     self.doctest_encoding = s.to_string();
                 }
             }
-            if let Some(v) = map.get("env") {
+            "junit_family" => {
+                let s = v.trim();
+                if s.is_empty() && is_override {
+                    self.junit_family = None;
+                } else if !s.is_empty() {
+                    self.junit_family = Some(s.to_string());
+                }
+            }
+            "junit_suite_name" => {
+                let s = v.trim();
+                if s.is_empty() && is_override {
+                    self.junit_suite_name = None;
+                } else if !s.is_empty() {
+                    self.junit_suite_name = Some(s.to_string());
+                }
+            }
+            "junit_logging" => {
+                let s = v.trim();
+                if s.is_empty() && is_override {
+                    self.junit_logging = None;
+                } else if !s.is_empty() {
+                    self.junit_logging = Some(s.to_string());
+                }
+            }
+            "junit_log_passing_tests" => {
+                self.junit_log_passing_tests = parse_ini_bool(v);
+            }
+            "junit_duration_report" => {
+                let s = v.trim();
+                if s.is_empty() && is_override {
+                    self.junit_duration_report = None;
+                } else if !s.is_empty() {
+                    self.junit_duration_report = Some(s.to_string());
+                }
+            }
+            "env" => {
+                if is_override {
+                    self.env.clear();
+                }
                 for line in v.lines() {
                     if let Some(rule) = parse_env_line(line) {
                         self.env.push(rule);
                     }
                 }
             }
+            _ => {}
         }
-        self.apply_ini_coverage_sections(&sections);
     }
 
     pub(super) fn apply_ini_coverage(&mut self, content: &str) {

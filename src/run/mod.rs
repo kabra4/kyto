@@ -41,7 +41,9 @@ use crate::fallback::{
     scan_installed_pytest_plugins,
 };
 use crate::protocol::{DjangoOptions, TestOutcome};
-use crate::reporter::{GithubAnnotator, ReportFlags, TerminalReporter, write_junit_xml};
+use crate::reporter::{
+    GithubAnnotator, JunitOptions, ReportFlags, TerminalReporter, write_junit_xml,
+};
 use crate::rewrite::rewrite_assertions;
 use crate::worker::{
     WorkerFallbackRequired, WorkerInitError, build_worker_runtime_config, parse_custom_options,
@@ -67,11 +69,22 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         &initial_target_paths,
     )?;
 
+    // Apply CLI `-o` / `--override-ini` BEFORE reading `addopts` (matching pytest's
+    // `determine_setup`), so `-o addopts=""` or `-o addopts="-x"` overrides config `addopts`.
+    if !cli.override_ini.is_empty() {
+        if let Err(err_msg) = config.apply_overrides(&cli.override_ini) {
+            eprintln!("kyto: error: {err_msg}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    }
+
     let addopts_custom = if !config.addopts.is_empty() {
-        // Preserve CLI `-W` precedence over `addopts` `-W` by putting addopts warnings first.
+        // Preserve CLI `-W` / `-o` precedence over `addopts` by putting addopts values first.
         let cli_warnings = std::mem::take(&mut cli.pythonwarnings);
+        let cli_overrides = std::mem::take(&mut cli.override_ini);
         let custom = apply_addopts(&mut cli, &config.addopts);
         cli.pythonwarnings.extend(cli_warnings);
+        cli.override_ini.extend(cli_overrides);
         custom
     } else {
         Vec::new()
@@ -95,6 +108,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         cli.randomly_seed = None;
         config.randomly = false;
         config.randomly_seed = None;
+    }
+    let junitxml_disabled = pctx.is_disabled("junitxml");
+    if junitxml_disabled {
+        cli.junitxml = None;
     }
 
     let fallback_mode = cli.effective_fallback_mode(config.fallback);
@@ -354,6 +371,18 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             eprintln!("kyto: error: {err_msg}");
             return Ok(exit_code::USAGE_ERROR);
         }
+    };
+
+    let junit_options = if cli.junitxml.is_some() {
+        match JunitOptions::from_cli_and_config(&cli, &config) {
+            Ok(opts) => Some(opts),
+            Err(err_msg) => {
+                eprintln!("kyto: error: {err_msg}");
+                return Ok(exit_code::USAGE_ERROR);
+            }
+        }
+    } else {
+        None
     };
 
     if let Err(err_msg) = validate_async_options(&cli, &config, asyncio_disabled, anyio_disabled) {
@@ -717,14 +746,18 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             randomly_seed,
             &random_order_lines,
         );
+        let empty_elapsed = total_start.elapsed();
         reporter.print_final_summary(
             &[],
             0,
             discovery.static_deselected_count,
-            total_start.elapsed(),
+            empty_elapsed,
             false,
             interrupted.load(Ordering::SeqCst),
         );
+        if let (Some(xml_path), Some(jopts)) = (&cli.junitxml, &junit_options) {
+            write_junit_xml(xml_path, &[], &[], empty_elapsed, jopts)?;
+        }
         return Ok(if interrupted.load(Ordering::SeqCst) {
             exit_code::INTERRUPTED_OR_ERROR
         } else {
@@ -795,6 +828,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         django_opts.clone(),
     )?;
     runtime_cfg.stepwise_start = stepwise_plan.as_ref().and_then(|p| p.start.clone());
+    runtime_cfg.junitxml_disabled = junitxml_disabled;
     runtime_cfg.has_collection_modifyitems_hook = discovery.has_collection_modifyitems_hook;
     runtime_cfg.has_ignore_collect_hook = discovery.has_ignore_collect_hook;
     runtime_cfg.has_scoped_parametrized_fixture = discovery.has_scoped_parametrized_fixture;
@@ -950,8 +984,14 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
 
     // Write JUnit XML if requested
-    if let Some(ref xml_path) = cli.junitxml {
-        write_junit_xml(xml_path, &run_outcome.results, total_elapsed)?;
+    if let (Some(xml_path), Some(jopts)) = (&cli.junitxml, &junit_options) {
+        write_junit_xml(
+            xml_path,
+            &run_outcome.results,
+            &run_outcome.testsuite_properties,
+            total_elapsed,
+            jopts,
+        )?;
     }
 
     if run_outcome.interrupted {

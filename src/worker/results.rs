@@ -13,6 +13,8 @@ pub struct RunOutcome {
     pub interrupted: bool,
     /// Text written by `pytest_terminal_summary` hooks.
     pub terminal_summary: String,
+    /// Suite-level JUnit properties recorded via `record_testsuite_property`.
+    pub testsuite_properties: Vec<(String, String)>,
 }
 
 /// Results handed to `pytest_terminal_summary` as `terminalreporter.stats` (subtests left out).
@@ -71,6 +73,8 @@ pub(super) fn make_timeout_record(nodeid: &str, limit_secs: f64) -> TestResultRe
         is_subtest: false,
         subtest_context: None,
         subtest_passed_count: 0,
+        user_properties: Vec::new(),
+        xml_attributes: Vec::new(),
     }
 }
 
@@ -96,5 +100,7 @@ pub(super) fn make_crash_record(nodeid: &str) -> TestResultRecord {
         is_subtest: false,
         subtest_context: None,
         subtest_passed_count: 0,
+        user_properties: Vec::new(),
+        xml_attributes: Vec::new(),
     }
 }

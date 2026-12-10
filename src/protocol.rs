@@ -274,6 +274,21 @@ pub enum HostCommand {
         /// distribution names, e.g. `respx`, `pytest-freezer`).
         #[serde(default)]
         mock_plugins: Vec<String>,
+        /// `-o` / `--override-ini` values passed on CLI / addopts (exposed via `config.option.override_ini`).
+        #[serde(default)]
+        override_ini: Vec<String>,
+        /// `--junitxml` output path if active (exposed via `config.option.xmlpath`).
+        #[serde(default)]
+        junitxml: Option<String>,
+        /// `--junitprefix` / `--junit-prefix` (exposed via `config.option.junitprefix`).
+        #[serde(default)]
+        junit_prefix: Option<String>,
+        /// Effective `junit_family` (`"legacy"`, `"xunit1"`, or `"xunit2"`).
+        #[serde(default = "default_junit_family")]
+        junit_family: String,
+        /// True when `-p no:junitxml` disables the built-in junitxml plugin.
+        #[serde(default)]
+        junitxml_disabled: bool,
     },
     CollectModule {
         rel_path: String,
@@ -411,6 +426,12 @@ pub struct TestResultRecord {
     /// Count of passing subtests inside this parent test (aggregated into summary).
     #[serde(default)]
     pub subtest_passed_count: usize,
+    /// Per-test JUnit properties recorded via `record_property` / `item.user_properties`.
+    #[serde(default)]
+    pub user_properties: Vec<(String, String)>,
+    /// Per-test JUnit XML attributes recorded via `record_xml_attribute` (emitted for `legacy`/`xunit1`).
+    #[serde(default)]
+    pub xml_attributes: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +463,10 @@ fn default_doctest_optionflags() -> Vec<String> {
 
 fn default_doctest_encoding() -> String {
     "utf-8".to_string()
+}
+
+fn default_junit_family() -> String {
+    "xunit2".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -531,5 +556,8 @@ pub enum WorkerEvent {
         /// Text written by `pytest_terminal_summary` hooks.
         #[serde(default)]
         terminal_summary: String,
+        /// Suite-level JUnit properties recorded via `record_testsuite_property`.
+        #[serde(default)]
+        testsuite_properties: Vec<(String, String)>,
     },
 }

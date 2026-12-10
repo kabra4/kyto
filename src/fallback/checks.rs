@@ -15,11 +15,12 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
     let name = flag.split('=').next().unwrap_or(flag);
     match name {
         // Unsupported pytest core features. Some flags below (`--ignore`, `--deselect`, `-l`,
-        // `--sw`, `--fixtures`, `--setup-show`, `--doctest-modules`, `--doctest-glob`,
-        // `--doctest-continue-on-failure`, `--doctest-ignore-import-errors`, `--doctest-report`)
-        // are native kyto flags: clap parses them, so they never reach this list from the CLI or
-        // `addopts`. They still arrive here from `PYTEST_ADDOPTS`, which kyto does not apply, so
-        // pytest must run them. `--doctest-cython` belongs to `pytest-cython` and always falls back.
+        // `-o`, `--override-ini`, `--sw`, `--fixtures`, `--setup-show`, `--doctest-modules`,
+        // `--doctest-glob`, `--doctest-continue-on-failure`, `--doctest-ignore-import-errors`,
+        // `--doctest-report`) are native kyto flags: clap parses them, so they never reach this
+        // list from the CLI or `addopts`. They still arrive here from `PYTEST_ADDOPTS`, which kyto
+        // does not apply, so pytest must run them. `--doctest-cython` belongs to `pytest-cython`
+        // and always falls back.
         "--doctest-modules"
         | "--doctest-glob"
         | "--doctest-continue-on-failure"
@@ -704,5 +705,45 @@ mod tests {
                 .expect("third-party doctest flag should trigger fallback");
             assert!(reason.detail.contains(unsupported), "reason: {reason}");
         }
+    }
+
+    #[test]
+    fn override_ini_is_native_on_cli_while_pytest_addopts_still_falls_back() {
+        let mut cfg = KytoConfig::default();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult::default();
+
+        let cli = Cli::parse_from_with_extra_args(&[
+            "kyto".into(),
+            "-o".into(),
+            "junit_family=legacy".into(),
+            "--override-ini=xfail_strict=true".into(),
+            "-ojunit_suite_name=ci".into(),
+        ])
+        .unwrap();
+        cfg.apply_overrides(&cli.override_ini).unwrap();
+        assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
+
+        // Overriding a third-party plugin key via `-o` still triggers fallback.
+        let mut cfg_qt = KytoConfig::default();
+        cfg_qt.apply_overrides(&["qt_api=pyqt6".into()]).unwrap();
+        let reason = check_pre_discovery_fallback(&cli, &cfg_qt, &[], &pctx, &scan)
+            .expect("-o qt_api=pyqt6 should trigger fallback");
+        assert!(reason.detail.contains("qt_api"), "reason: {reason}");
+
+        // Clearing that key via `-o qt_api=` disables the fallback.
+        cfg_qt.apply_overrides(&["qt_api=".into()]).unwrap();
+        assert!(check_pre_discovery_fallback(&cli, &cfg_qt, &[], &pctx, &scan).is_none());
+
+        // `PYTEST_ADDOPTS="-o ..."` still falls back because kyto does not apply PYTEST_ADDOPTS.
+        let mut env_pctx = PluginContext::default();
+        env_pctx.extra_env_flags.push("-o".into());
+        let plain_cli = Cli::parse_from_with_extra_args(&["kyto".into()]).unwrap();
+        let env_reason = check_pre_discovery_fallback(&plain_cli, &cfg, &[], &env_pctx, &scan)
+            .expect("PYTEST_ADDOPTS -o should still trigger fallback");
+        assert!(
+            env_reason.detail.contains("override-ini"),
+            "reason: {env_reason}"
+        );
     }
 }

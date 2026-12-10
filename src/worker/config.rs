@@ -112,6 +112,11 @@ pub struct WorkerRuntimeConfig {
     pub django: DjangoOptions,
     pub vcr: VcrOptions,
     pub mock_plugins: Vec<String>,
+    pub override_ini: Vec<String>,
+    pub junitxml: Option<String>,
+    pub junit_prefix: Option<String>,
+    pub junit_family: String,
+    pub junitxml_disabled: bool,
     pub has_collection_modifyitems_hook: bool,
     pub has_ignore_collect_hook: bool,
     pub has_scoped_parametrized_fixture: bool,
@@ -265,6 +270,20 @@ pub fn build_worker_runtime_config(
         django,
         vcr: cli.vcr_options(),
         mock_plugins: cli.mock_plugins.clone(),
+        override_ini: cli.override_ini.clone(),
+        junitxml: cli
+            .junitxml
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+        junit_prefix: cli.junit_prefix.clone(),
+        junit_family: config
+            .junit_family
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("xunit2")
+            .to_string(),
+        junitxml_disabled: false,
         has_collection_modifyitems_hook: false,
         has_ignore_collect_hook: false,
         has_scoped_parametrized_fixture: false,
