@@ -1,0 +1,29 @@
+tests/integration/async_parity.rs
+  s_856c20520ef21d::t_ebaff2c49ac341 8,873,914
+tests/integration/common.rs
+  s_856c20520ef21d::t_53ee7a58787311 4,93-101
+tests/integration/doctests.rs
+  s_856c20520ef21d::t_a73903ddff22c6 7,678
+tests/integration/fallback.rs
+  s_856c20520ef21d::t_ea90c3f2ef4a70 6,60,92,127,156,175,196,234,267,303,340,381,402,434,456,484,494,529,575,589,614,626-632,640,669
+tests/integration/verify.rs
+  s_856c20520ef21d::t_047db8ca3c94fe 5,7,10
+tests/integration/xdist_scheduling.rs
+  s_856c20520ef21d::t_99cf26a0b08d10 32-40,42-45,78,225,344,656,728,770-776,779,851,893,910,929,954,966,1055,1301-1316
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "25f16e1515d6dbd311b222a4b3fb5b3b8c5b0f88",
+  "prompts": {},
+  "sessions": {
+    "s_856c20520ef21d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4aed993c-224c-42d2-a17b-42f1de404921",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
