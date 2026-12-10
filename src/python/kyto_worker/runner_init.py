@@ -228,6 +228,8 @@ class _RunnerInitMixin:
             self.randomly_reset_seed = bool(cmd.get("randomly_reset_seed", True))
             if self.randomly_seed is not None and self.randomly_reset_seed:
                 _reseed_random(self.randomly_seed)
+            self.random_order_bucket = cmd.get("random_order_bucket")
+            self.random_order_seed = cmd.get("random_order_seed")
 
             # 3. Start built-in coverage tracer BEFORE importing conftest.py or test modules
             # so module-level defs/imports inside target packages are measured!

@@ -16,6 +16,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-timeout", "timeout",
     "pytest-rerunfailures", "rerunfailures",
     "pytest-randomly", "randomly",
+    "pytest-random-order", "random-order",
     "pytest-env", "env",
     "pytest-subtests", "subtests", "subtests-plugin",
     "pytest-asyncio", "asyncio",

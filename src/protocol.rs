@@ -131,6 +131,10 @@ pub enum HostCommand {
         #[serde(default)]
         randomly_reset_seed: bool,
         #[serde(default)]
+        random_order_bucket: Option<String>,
+        #[serde(default)]
+        random_order_seed: Option<String>,
+        #[serde(default)]
         cov_enabled: bool,
         #[serde(default)]
         cov_source_roots: Vec<String>,

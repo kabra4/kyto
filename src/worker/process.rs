@@ -221,6 +221,8 @@ impl WorkerProcess {
             randomly_seed: cfg.randomly_seed,
             randomly_reorganize: cfg.randomly_reorganize,
             randomly_reset_seed: cfg.randomly_reset_seed,
+            random_order_bucket: cfg.random_order_bucket.clone(),
+            random_order_seed: cfg.random_order_seed.clone(),
             cov_enabled: cfg.cov_enabled,
             cov_source_roots: cfg.cov_source_roots.clone(),
             cov_omit: cfg.cov_omit.clone(),

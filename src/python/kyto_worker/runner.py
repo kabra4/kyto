@@ -102,6 +102,8 @@ class _WorkerRunner(
         self.randomly_seed: Optional[int] = None
         self.randomly_reorganize: bool = True
         self.randomly_reset_seed: bool = True
+        self.random_order_bucket: Optional[str] = None
+        self.random_order_seed: Optional[str] = None
         self.cov_tracer: Optional[_KytoCoverageTracer] = None
         self.worker_id: str = "master"
         self.is_xdist_worker: bool = False

@@ -79,6 +79,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "rerunfailures"
             | "pytest-randomly"
             | "randomly"
+            // `pytest-random-order` (entry point `random_order`)
+            | "pytest-random-order"
+            | "random-order"
             | "pytest-env"
             | "env"
             | "pytest-subtests"

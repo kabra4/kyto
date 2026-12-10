@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-env`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-sugar`, `pytest-rich`, and `pytest-github-actions-annotate-failures`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-sugar`, `pytest-rich`, and `pytest-github-actions-annotate-failures`.
 
 ---
 
@@ -35,7 +35,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 - [ ] **Rust scheduler / runner / reporter plugins**:
   - [ ] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting.
   - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.
-  - [ ] **`pytest-random-order`** (`transformers`) — Alternative to built-in `pytest-randomly`.
+  - [x] **`pytest-random-order`** (`transformers`) — Built in: `--random-order`, `--random-order-bucket` (all 7 buckets), `--random-order-seed`, `@pytest.mark.random_order(disabled=True)`, header lines; the same seed gives the plugin's order. With `--randomly` on too, random-order shuffles after it (as in pytest).
   - [ ] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`.
   - [ ] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold.
   - [ ] **`pytest-json-report`** (`sentry`) — Structured JSON test report output.

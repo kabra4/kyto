@@ -292,6 +292,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--randomly" => cli.randomly = true,
             "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
             "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
+            "--random-order" => cli.random_order = true,
             "--pdb" => cli.pdb = true,
             "--trace" => cli.trace = true,
             "--disable-warnings" | "--disable-pytest-warnings" => cli.disable_warnings = true,
@@ -555,6 +556,29 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             _ if tok.starts_with("--randomly-seed=") => {
                 if cli.randomly_seed.is_none() {
                     cli.randomly_seed = Some(tok["--randomly-seed=".len()..].to_string());
+                }
+            }
+            "--random-order-bucket" if i + 1 < addopts.len() => {
+                if cli.random_order_bucket.is_none() {
+                    cli.random_order_bucket = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--random-order-bucket=") => {
+                if cli.random_order_bucket.is_none() {
+                    cli.random_order_bucket =
+                        Some(tok["--random-order-bucket=".len()..].to_string());
+                }
+            }
+            "--random-order-seed" if i + 1 < addopts.len() => {
+                if cli.random_order_seed.is_none() {
+                    cli.random_order_seed = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--random-order-seed=") => {
+                if cli.random_order_seed.is_none() {
+                    cli.random_order_seed = Some(tok["--random-order-seed=".len()..].to_string());
                 }
             }
             "--maxfail" if i + 1 < addopts.len() => {

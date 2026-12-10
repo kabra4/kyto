@@ -51,6 +51,10 @@ pub struct WorkerRuntimeConfig {
     pub randomly_seed: Option<u64>,
     pub randomly_reorganize: bool,
     pub randomly_reset_seed: bool,
+    /// Resolved `--random-order-bucket` (`None` when pytest-random-order is off).
+    pub random_order_bucket: Option<String>,
+    /// Resolved `--random-order-seed`, passed to Python's `random.seed` as a string.
+    pub random_order_seed: Option<String>,
     pub cov_enabled: bool,
     pub cov_source_roots: Vec<String>,
     pub cov_omit: Vec<String>,
@@ -178,6 +182,8 @@ pub fn build_worker_runtime_config(
         randomly_seed,
         randomly_reorganize: !cli.randomly_dont_reorganize,
         randomly_reset_seed: !cli.randomly_dont_reset_seed,
+        random_order_bucket: cli.random_order_bucket.clone(),
+        random_order_seed: cli.random_order_seed.clone(),
         cov_enabled: cov_shard_dir.is_some(),
         cov_source_roots,
         cov_omit: config.coverage.omit.clone(),

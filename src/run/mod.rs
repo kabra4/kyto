@@ -23,7 +23,7 @@ use addopts::apply_addopts;
 use collect_only::run_collect_only;
 use delegate::fall_back;
 use fixtures::run_show_fixtures;
-use seed::resolve_randomly_seed;
+use seed::{random_order_header, resolve_random_order, resolve_randomly_seed};
 use select::{apply_static_deselect, static_nodeid_selected};
 
 use crate::cache::{CacheStore, hash_bytes};
@@ -256,6 +256,18 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         eprintln!("kyto: error: {err_msg}");
         return Ok(exit_code::USAGE_ERROR);
     }
+
+    if let Err(err_msg) = resolve_random_order(&mut cli, pctx.is_disabled("random_order")) {
+        eprintln!("kyto: error: {err_msg}");
+        return Ok(exit_code::USAGE_ERROR);
+    }
+    let random_order_lines = random_order_header(
+        &cli,
+        plugin_scan.installed.iter().any(|p| {
+            crate::fallback::normalize_plugin_name(&p.dist_name) == "pytest-random-order"
+                && !pctx.is_suppressed(&p.entry_point, &p.dist_name)
+        }),
+    );
 
     // Parse -k and -m expressions early so syntax errors return exit code 4 (UsageError).
     let k_expr = match &cli.keyword {
@@ -574,7 +586,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             discovery.cache_hits,
             discovery_dur,
             randomly_seed,
-            &[],
+            &random_order_lines,
         );
         reporter.print_final_summary(
             &[],
@@ -614,7 +626,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             || discovery.has_makereport_hook
             || discovery.has_scoped_parametrized_fixture
             || cli.interactive_debugger_enabled()
-            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
+            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize)
+            || cli.random_order_shuffles());
 
     let python_exe = match &resolved_py {
         Some(r) => r.path.clone(),
@@ -677,6 +690,12 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Arc::clone(&interrupted),
         Arc::clone(&in_pdb),
         |report_header, actual_workers| {
+            // Plugin header lines print after conftest ones (pytest calls the hook LIFO).
+            let report_header: Vec<String> = report_header
+                .iter()
+                .chain(&random_order_lines)
+                .cloned()
+                .collect();
             reporter.set_parallel(actual_workers > 1);
             reporter.print_header(
                 &config.rootdir,
@@ -689,7 +708,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 discovery.cache_hits,
                 discovery_dur,
                 randomly_seed,
-                report_header,
+                &report_header,
             );
             if let Some(plan) = stepwise_plan.as_ref().filter(|_| cli.quiet == 0) {
                 println!("stepwise: {}", plan.status);
@@ -922,6 +941,7 @@ const BUILTIN_MARKERS: &[&str] = &[
     "asyncio",
     "anyio",
     "xdist_group",
+    "random_order",
 ];
 
 /// Native `pytest-github-actions-annotate-failures`: active inside GitHub Actions when the plugin

@@ -107,6 +107,7 @@ kyto --junitxml report.xml --durations 10      # JUnit XML & slowest test timing
 kyto -n auto --cov=mypkg --cov-report=term-missing --cov-report=xml --cov-fail-under=80
 kyto --randomly tests/                         # Shuffle tests & reseed RNGs deterministically
 kyto --randomly-seed=last tests/               # Replay the previous random order
+kyto --random-order-bucket=package tests/      # pytest-random-order: shuffle within packages
 ```
 
 **Debugging, logs, warnings, import modes & fallback**
@@ -147,6 +148,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Per-test timeouts (`--timeout`) | `pytest-timeout` | Built-in |
 | Flaky retries (`--reruns`) | `pytest-rerunfailures` | Built-in |
 | Test randomization (`--randomly`, `--randomly-seed`) | `pytest-randomly` | Built-in |
+| Bucketed test order randomization (`--random-order`, `--random-order-bucket`, `--random-order-seed`, `@pytest.mark.random_order(disabled=True)`; same seed gives the plugin's order; runs after `--randomly` when both are on) | `pytest-random-order` | Built-in |
 | Environment rules (`env` in `pyproject.toml` / `pytest.ini`) | `pytest-env` | Built-in |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |

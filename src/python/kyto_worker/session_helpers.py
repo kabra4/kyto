@@ -71,6 +71,26 @@ def _randomly_shuffle_items(items: List["_TestNode"], seed: int) -> List["_TestN
     return out
 
 
+def _random_order_shuffle_items(items: List["_TestNode"], bucket_type: str, seed: str) -> List["_TestNode"]:
+    """
+    `pytest-random-order` shuffling (its `_shuffle_items`): group items into buckets of the same
+    bucket key and `random_order(disabled=True)` key, shuffle inside each enabled bucket, then
+    shuffle the buckets. Seeds the global `random` with the seed string like the plugin, so the
+    same seed gives the plugin's order for the same collected items.
+    """
+    random.seed(seed)
+    buckets: Dict[Any, List["_TestNode"]] = {}
+    for it in items:
+        key = (_random_order_bucket_key(it, bucket_type), _random_order_disabled_key(it))
+        buckets.setdefault(key, []).append(it)
+    for (_, disabled), group in buckets.items():
+        if not disabled:
+            random.shuffle(group)
+    keys = list(buckets)
+    random.shuffle(keys)
+    return [it for k in keys for it in buckets[k]]
+
+
 def _reseed_random(seed: int) -> None:
     """Reset Python stdlib `random` (and `numpy`/`faker` if already imported) to `seed`."""
     random.seed(seed)
@@ -86,3 +106,47 @@ def _reseed_random(seed: int) -> None:
             faker_mod.Faker.seed(seed)
         except Exception:
             pass
+
+
+def _random_order_bucket_key(item: "_TestNode", bucket_type: str) -> Any:
+    """Bucket key of `item` per `random_order.bucket_types` (node ids stand in for parent nodes)."""
+    if bucket_type == "global":
+        return None
+    python_item = not item.is_doctest and item.module is not None
+    if bucket_type == "package":
+        if not python_item:
+            return os.path.split(item.rel_path)[0]
+        return getattr(item.module, "__package__", None)
+    if bucket_type == "module":
+        return item.rel_path
+    if bucket_type == "class":
+        if not python_item:
+            return item.rel_path
+        if item.cls is not None:
+            return item.module.__name__, item.cls.__name__
+        return item.module.__name__
+    parent = _parent_nodeid(item)
+    if bucket_type == "parent":
+        return parent
+    # "grandparent": a class's parent is its module (or outer class); a module's is its directory.
+    if "::" in parent:
+        return parent.rsplit("::", 1)[0]
+    return os.path.dirname(parent)
+
+
+def _random_order_disabled_key(item: "_TestNode") -> Any:
+    """`@pytest.mark.random_order(disabled=True)`: the parent's name, so siblings keep their order."""
+    marker = item.get_closest_marker("random_order")
+    if marker is None or not marker.kwargs.get("disabled", False):
+        return False
+    parent = _parent_nodeid(item)
+    if "::" in parent:
+        return parent.rsplit("::", 1)[1]
+    return os.path.basename(parent)
+
+
+def _parent_nodeid(item: "_TestNode") -> str:
+    suffix = "::" + item.name
+    if item.nodeid.endswith(suffix):
+        return item.nodeid[: -len(suffix)]
+    return item.nodeid.rsplit("::", 1)[0]
