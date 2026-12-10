@@ -254,6 +254,18 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--pdb" => cli.pdb = true,
             "--trace" => cli.trace = true,
             "--disable-warnings" | "--disable-pytest-warnings" => cli.disable_warnings = true,
+            "--old-summary" => cli.old_summary = true,
+            "--force-sugar" => cli.force_sugar = true,
+            "--sugar-no-trace" => cli.sugar_no_trace = true,
+            "--rich" => cli.rich = true,
+            "--exclude-warning-annotations" => cli.exclude_warning_annotations = true,
+            "--sugar-trace-dir" if i + 1 < addopts.len() => {
+                cli.sugar_trace_dir = Some(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--sugar-trace-dir=") => {
+                cli.sugar_trace_dir = Some(tok["--sugar-trace-dir=".len()..].to_string());
+            }
             "--no-fallback" => {
                 if !cli_had_fallback {
                     cli.no_fallback = true;

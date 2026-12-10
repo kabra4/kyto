@@ -86,6 +86,13 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "pytest-asyncio"
             | "asyncio"
             | "anyio"
+            // Cosmetic terminal reporters: kyto keeps its own reporter (`pytest-sugar`,
+            // `pytest-rich`) and emits GitHub Actions annotations natively.
+            | "pytest-sugar"
+            | "sugar"
+            | "pytest-rich"
+            | "rich"
+            | "pytest-github-actions-annotate-failures"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"

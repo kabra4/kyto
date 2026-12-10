@@ -80,6 +80,7 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         "--json-report" | "--json-report-file" => {
             Some((&["json-report", "pytest-json-report"], "pytest-json-report"))
         }
+        "--rich-capture" => Some((&["rich", "pytest-rich"], "pytest-rich output capture")),
         "--alluredir" => Some((&["allure", "allure-pytest"], "allure-pytest")),
         _ => {
             if name.starts_with("--benchmark-") {

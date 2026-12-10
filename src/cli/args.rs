@@ -328,6 +328,30 @@ pub struct Cli {
     #[arg(long = "verify")]
     pub verify: bool,
 
+    /// pytest-sugar option, accepted and ignored (kyto keeps its own reporter)
+    #[arg(long = "old-summary", hide = true)]
+    pub old_summary: bool,
+
+    /// pytest-sugar option, accepted and ignored (kyto keeps its own reporter)
+    #[arg(long = "force-sugar", hide = true)]
+    pub force_sugar: bool,
+
+    /// pytest-sugar option, accepted and ignored (kyto keeps its own reporter)
+    #[arg(long = "sugar-trace-dir", value_name = "DIR", hide = true)]
+    pub sugar_trace_dir: Option<String>,
+
+    /// pytest-sugar option, accepted and ignored (kyto keeps its own reporter)
+    #[arg(long = "sugar-no-trace", hide = true)]
+    pub sugar_no_trace: bool,
+
+    /// pytest-rich option, accepted and ignored (kyto keeps its own reporter)
+    #[arg(long = "rich", hide = true)]
+    pub rich: bool,
+
+    /// Do not emit GitHub Actions warning annotations (pytest-github-actions-annotate-failures)
+    #[arg(long = "exclude-warning-annotations")]
+    pub exclude_warning_annotations: bool,
+
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,

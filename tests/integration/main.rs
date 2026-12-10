@@ -5,6 +5,7 @@ mod async_parity;
 mod builtin_plugins;
 mod common;
 mod conftest_hooks;
+mod cosmetic_reporters;
 mod coverage;
 mod doctests;
 mod doctor;

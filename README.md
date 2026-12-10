@@ -148,6 +148,8 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Test randomization (`--randomly`, `--randomly-seed`) | `pytest-randomly` | Built-in |
 | Environment rules (`env` in `pyproject.toml` / `pytest.ini`) | `pytest-env` | Built-in |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
+| GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
+| Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |
 | Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
 
 ---
@@ -243,6 +245,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **xdist scheduling parity** — `--dist load|loadscope|loadfile|loadgroup|worksteal|each|no`, `@pytest.mark.xdist_group`, `--maxprocesses`, `-n 0`/`-n 1`, `worker_id`/`testrun_uid`, `PYTEST_XDIST_*`, and `config.workerinput`
 - [x] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes (`function`/`class`/`module`/`package`/`session`), `asyncio_mode` / `anyio_mode` (`auto` | `strict`), `asyncio_default_{fixture,test}_loop_scope`, `--asyncio-debug`, `contextvars`, `event_loop_policy`, `anyio_backend` (asyncio & Trio), and port fixtures
 - [x] **Doctests** — `--doctest-modules`, `--doctest-glob`, `--doctest-report`, `--doctest-ignore-import-errors`, `--doctest-continue-on-failure`, `doctest_optionflags`, `doctest_encoding`, `doctest_namespace`, and `getfixture`
+- [x] **Cosmetic terminal reporters** — `pytest-sugar` and `pytest-rich` no longer force a fallback; GitHub Actions failure/warning annotations are native
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes
 - [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest -n auto`

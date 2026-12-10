@@ -27,7 +27,7 @@ use fixtures::run_show_fixtures;
 use select::{apply_static_deselect, static_nodeid_selected};
 
 use crate::cache::{CacheStore, hash_bytes};
-use crate::cli::{Cli, FallbackMode, TargetSpec};
+use crate::cli::{Cli, FallbackMode, TargetSpec, TbStyle};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
 use crate::discover::{
@@ -41,7 +41,7 @@ use crate::fallback::{
     scan_installed_pytest_plugins,
 };
 use crate::protocol::TestOutcome;
-use crate::reporter::{ReportFlags, TerminalReporter, write_junit_xml};
+use crate::reporter::{GithubAnnotator, ReportFlags, TerminalReporter, write_junit_xml};
 use crate::rewrite::rewrite_assertions;
 use crate::worker::{
     WorkerFallbackRequired, WorkerInitError, build_worker_runtime_config, parse_custom_options,
@@ -718,6 +718,11 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
 
     reporter.finish_progress_line();
+    if let Some(annotator) =
+        github_annotator(&cli, &config, &pctx, &plugin_scan, resolved_py.as_ref())
+    {
+        annotator.emit(&run_outcome.results, &run_outcome.warnings);
+    }
     reporter.print_failures(&run_outcome.results);
     reporter.print_passes_output(&run_outcome.results);
     reporter.print_warnings_summary(&run_outcome.warnings);
@@ -902,3 +907,40 @@ const BUILTIN_MARKERS: &[&str] = &[
     "anyio",
     "xdist_group",
 ];
+
+/// Native `pytest-github-actions-annotate-failures`: active inside GitHub Actions when the plugin
+/// is installed and not disabled (`-p no:...`), as with pytest.
+fn github_annotator(
+    cli: &Cli,
+    config: &KytoConfig,
+    pctx: &PluginContext,
+    scan: &PluginScanResult,
+    python: Option<&worker::ResolvedPython>,
+) -> Option<GithubAnnotator> {
+    const DIST: &str = "pytest-github-actions-annotate-failures";
+    let annotator = GithubAnnotator::from_env(
+        &config.rootdir,
+        cli.exclude_warning_annotations,
+        matches!(cli.tb, TbStyle::Long | TbStyle::Short),
+    )?;
+    if pctx.autoload_disabled {
+        return pctx.is_explicitly_enabled(DIST).then_some(annotator);
+    }
+    let rescan;
+    let scan = if scan.installed.is_empty() {
+        // `--fallback=never` skips the plugin scan; it is a cheap file walk, so run it here.
+        let py = python?;
+        rescan =
+            scan_installed_pytest_plugins(&py.path, &config.rootdir, &config.pythonpath, false);
+        &rescan
+    } else {
+        scan
+    };
+    scan.installed
+        .iter()
+        .any(|p| {
+            crate::fallback::normalize_plugin_name(&p.dist_name) == DIST
+                && !pctx.is_suppressed(&p.entry_point, &p.dist_name)
+        })
+        .then_some(annotator)
+}
