@@ -1,0 +1,86 @@
+README.md
+  h_6181359c4b34ed 150,243
+src/cli/args.rs
+  h_6181359c4b34ed 75-86
+src/cli/tests.rs
+  h_6181359c4b34ed 120-138
+src/config/ini_format.rs
+  h_6181359c4b34ed 150-176
+src/config/options.rs
+  h_6181359c4b34ed 52-56,111-115
+src/config/tests.rs
+  h_6181359c4b34ed 426-477
+src/config/toml_format.rs
+  h_6181359c4b34ed 207-239
+src/discover/mod.rs
+  h_6181359c4b34ed 36-46,54,390-410,442-443,448-450
+src/fallback/checks.rs
+  h_6181359c4b34ed 66-67,430-432,438,446-447,449-450,515-517,520,523-556
+src/fallback/context.rs
+  h_6181359c4b34ed 109-116
+src/fallback/plugins.rs
+  h_6181359c4b34ed 36,86-88,118,332,335
+src/protocol.rs
+  h_6181359c4b34ed 114-133
+src/python/kyto_worker/async_runtime.py
+  h_6181359c4b34ed 1-622
+src/python/kyto_worker/config.py
+  h_6181359c4b34ed 82,85,87-92
+src/python/kyto_worker/marks.py
+  h_6181359c4b34ed 24-25
+src/python/kyto_worker/nodes.py
+  h_6181359c4b34ed 122,141,195-197,200-201
+src/python/kyto_worker/plugins.py
+  h_6181359c4b34ed 21-22
+src/python/kyto_worker/runner.py
+  h_6181359c4b34ed 15,157-171
+src/python/kyto_worker/runner_builtins.py
+  h_6181359c4b34ed 6,10-19,139,159-248
+src/python/kyto_worker/runner_collect.py
+  h_6181359c4b34ed 11,14,152-153,161,171-173,177,179,191,195-201,204,211,238,248-297,300-302,371-385,444,448,466,547-549,574-670
+src/python/kyto_worker/runner_commands.py
+  h_6181359c4b34ed 574
+src/python/kyto_worker/runner_execute.py
+  h_6181359c4b34ed 6,15-22,323-327,627-643,645-653,683-703,706-731,734-764,789-793
+src/python/kyto_worker/runner_fixtures.py
+  h_6181359c4b34ed 5,13-22,295,316-320,451-618
+src/python/kyto_worker/runner_init.py
+  h_6181359c4b34ed 5,9,12,117-158,218,255,284-296,329-351
+src/python/kyto_worker/shim.py
+  h_6181359c4b34ed 13,130-141,162-165,168-179
+src/run/addopts.rs
+  h_6181359c4b34ed 198-220,697-716
+src/run/collect_only.rs
+  h_6181359c4b34ed 28-32,78-82,177-181
+src/run/fixtures.rs
+  h_6181359c4b34ed 26-30,62-66
+src/run/mod.rs
+  h_6181359c4b34ed 33-35,228-237,302-313,322,410-428,438-442,465-469,591-595,790-836,850-851
+src/worker/collect.rs
+  h_6181359c4b34ed 122-159,191-223,251-270
+src/worker/config.rs
+  h_6181359c4b34ed 62-71,88-92,173-185
+src/worker/pool.rs
+  h_6181359c4b34ed 202-208
+src/worker/process.rs
+  h_6181359c4b34ed 12,38-39,137,235-244,247-265,268-282
+src/worker/script.rs
+  h_6181359c4b34ed 30
+src/worker/session.rs
+  h_6181359c4b34ed 50
+tests/integration/async_parity.rs
+  h_6181359c4b34ed 1-892
+tests/integration/main.rs
+  h_6181359c4b34ed 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "80773041cd20d6f51af1b85221596e8b0f4e5b14",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
