@@ -1,0 +1,45 @@
+src/run/addopts.rs
+  s_856c20520ef21d::t_b31c95eedaa849 310-320
+src/python/kyto_worker/plugins.py
+  s_856c20520ef21d::t_d1e02efac67f33 27
+tests/integration/dotenv.rs
+  s_856c20520ef21d::t_0cad24ff39927e 1-222
+src/fallback/plugins.rs
+  s_856c20520ef21d::t_473ce2d1db1cc7 98-99
+docs/plugin-roadmap.md
+  s_856c20520ef21d::t_047063dab1e3fe 5
+  s_856c20520ef21d::t_811b1d9ba136ae 39
+src/config/dotenv.rs
+  s_856c20520ef21d::t_a9ffd3084949b6 1-104,106-186,191-390
+  s_856c20520ef21d::t_fadee894b8fa2c 391-503,506-582
+  s_856c20520ef21d::t_c50d6d650dc067 504-505
+  s_856c20520ef21d::t_20306755f5b45d 105,187-190,583-587
+src/config/mod.rs
+  s_856c20520ef21d::t_9d5356b27effdf 4
+src/run/mod.rs
+  s_856c20520ef21d::t_1a9cdbc0a241b4 1017-1044
+  s_856c20520ef21d::t_d7cd5a41dcb660 151-162
+  s_856c20520ef21d::t_c06c8675981693 187-196
+README.md
+  s_856c20520ef21d::t_a40fa0334a9c56 151
+src/cli/args.rs
+  s_856c20520ef21d::t_bf995522eb1196 392-395
+tests/integration/main.rs
+  s_856c20520ef21d::t_2402882110951d 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5b8bad91426d82c68c3e1ee9c7f929d616294bbd",
+  "prompts": {},
+  "sessions": {
+    "s_856c20520ef21d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4aed993c-224c-42d2-a17b-42f1de404921",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
