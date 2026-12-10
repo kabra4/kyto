@@ -1,6 +1,7 @@
 //! Config loading: finds the pytest/kyto config file and applies its options to `KytoConfig`.
 
 mod discovery;
+mod dotenv;
 mod env;
 mod ini_format;
 mod options;

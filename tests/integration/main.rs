@@ -10,6 +10,7 @@ mod coverage;
 mod django;
 mod doctests;
 mod doctor;
+mod dotenv;
 mod fallback;
 mod fixtures;
 mod import_modes;

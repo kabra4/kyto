@@ -148,6 +148,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Flaky retries (`--reruns`) | `pytest-rerunfailures` | Built-in |
 | Test randomization (`--randomly`, `--randomly-seed`) | `pytest-randomly` | Built-in |
 | Environment rules (`env` in `pyproject.toml` / `pytest.ini`) | `pytest-env` | Built-in |
+| `.env` files (`env_files`, `env_override_existing_values`, `--envfile`) | `pytest-dotenv` | Built-in (when installed) |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |

@@ -95,6 +95,8 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "pytest-rich"
             | "rich"
             | "pytest-github-actions-annotate-failures"
+            | "pytest-dotenv"
+            | "dotenv"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"

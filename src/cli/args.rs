@@ -389,6 +389,10 @@ pub struct Cli {
     #[arg(long = "exclude-warning-annotations")]
     pub exclude_warning_annotations: bool,
 
+    /// Load this .env file, overriding existing environment variables (pytest-dotenv)
+    #[arg(long = "envfile", value_name = "PATH")]
+    pub envfile: Option<String>,
+
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,

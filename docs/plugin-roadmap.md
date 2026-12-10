@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-env`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-sugar`, `pytest-rich`, and `pytest-github-actions-annotate-failures`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-env`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, and `pytest-dotenv`.
 
 ---
 
@@ -36,7 +36,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
   - [ ] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting.
   - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.
   - [ ] **`pytest-random-order`** (`transformers`) — Alternative to built-in `pytest-randomly`.
-  - [ ] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`.
+  - [x] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`: `env_files` (searched upward from the cwd), `env_override_existing_values`, `--envfile`, python-dotenv parsing and `${VAR:-default}` interpolation.
   - [ ] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold.
   - [ ] **`pytest-json-report`** (`sentry`) — Structured JSON test report output.
   - [ ] **`pytest-flakefinder`** (`pytorch`) — Repeat tests N times to detect flakes.

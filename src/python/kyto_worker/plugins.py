@@ -24,6 +24,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-sugar", "sugar",
     "pytest-rich", "rich",
     "pytest-github-actions-annotate-failures",
+    "pytest-dotenv", "dotenv",
     "cacheprovider", "capture", "logging", "junitxml", "warnings",
     "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
     "unittest", "skipping", "debugging", "assertion", "terminal",

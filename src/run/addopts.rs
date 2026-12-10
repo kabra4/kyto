@@ -307,6 +307,17 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             _ if tok.starts_with("--sugar-trace-dir=") => {
                 cli.sugar_trace_dir = Some(tok["--sugar-trace-dir=".len()..].to_string());
             }
+            "--envfile" if i + 1 < addopts.len() => {
+                if cli.envfile.is_none() {
+                    cli.envfile = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--envfile=") => {
+                if cli.envfile.is_none() {
+                    cli.envfile = Some(tok["--envfile=".len()..].to_string());
+                }
+            }
             "--no-fallback" => {
                 if !cli_had_fallback {
                     cli.no_fallback = true;
