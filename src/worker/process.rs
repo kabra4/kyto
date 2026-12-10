@@ -244,6 +244,8 @@ impl WorkerProcess {
             strict_markers: cfg.strict_markers,
             showlocals: cfg.showlocals,
             setup_show: cfg.setup_show,
+            fail_slow: cfg.fail_slow,
+            fail_slow_setup: cfg.fail_slow_setup,
             stepwise_start: cfg.stepwise_start.clone(),
             shard_id: cfg.shard.map_or(0, |s| s.id),
             num_shards: cfg.shard.map_or(0, |s| s.total),

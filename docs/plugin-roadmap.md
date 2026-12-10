@@ -37,7 +37,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
   - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.
   - [ ] **`pytest-random-order`** (`transformers`) — Alternative to built-in `pytest-randomly`.
   - [ ] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`.
-  - [ ] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold.
+  - [x] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold: `--fail-slow`, `--fail-slow-setup`, `@pytest.mark.fail_slow` / `fail_slow_setup`.
   - [ ] **`pytest-json-report`** (`sentry`) — Structured JSON test report output.
   - [ ] **`pytest-flakefinder`** (`pytorch`) — Repeat tests N times to detect flakes.
   - [ ] **`pytest-picked`** (`home-assistant`) — Run tests for git-modified files (aligns with planned `--affected`).

@@ -25,6 +25,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-rich", "rich",
     "pytest-github-actions-annotate-failures",
     "pytest-shard", "shard",
+    "pytest-fail-slow", "fail-slow",
     "cacheprovider", "capture", "logging", "junitxml", "warnings",
     "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
     "unittest", "skipping", "debugging", "assertion", "terminal",

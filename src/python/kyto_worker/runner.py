@@ -72,6 +72,9 @@ class _WorkerRunner(
         self.shard_dropped: int = 0
         self.strict_markers: bool = False
         self.setup_show: bool = False
+        # Built-in `pytest-fail-slow`: `--fail-slow` / `--fail-slow-setup` in seconds
+        self.fail_slow: Optional[float] = None
+        self.fail_slow_setup: Optional[float] = None
 
         (
             self.skipped_types,

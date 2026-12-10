@@ -208,6 +208,8 @@ class _RunnerInitMixin:
             self.num_shards = int(cmd.get("num_shards") or 0)
             self.strict_markers = bool(cmd.get("strict_markers", False))
             self.setup_show = bool(cmd.get("setup_show", False))
+            self.fail_slow = cmd.get("fail_slow")
+            self.fail_slow_setup = cmd.get("fail_slow_setup")
             tracebacks.SHOW_LOCALS = bool(cmd.get("showlocals", False))
 
             # Configure sys.path respecting `--import-mode` and explicit `pythonpath`

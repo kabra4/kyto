@@ -501,6 +501,15 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     }
                 }
             }
+            "--fail-slow" | "--fail-slow-setup" if i + 1 < addopts.len() => {
+                set_fail_slow(cli, tok, &addopts[i + 1]);
+                i += 1;
+            }
+            _ if tok.starts_with("--fail-slow=") || tok.starts_with("--fail-slow-setup=") => {
+                if let Some((flag, value)) = tok.split_once('=') {
+                    set_fail_slow(cli, flag, value);
+                }
+            }
             "--cov" => {
                 if i + 1 < addopts.len() && !addopts[i + 1].starts_with('-') {
                     cli.cov.push(addopts[i + 1].clone());
@@ -660,6 +669,18 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
         i += 1;
     }
     custom_tokens
+}
+
+/// `--fail-slow` / `--fail-slow-setup` from addopts; a value given on the CLI wins.
+fn set_fail_slow(cli: &mut Cli, flag: &str, value: &str) {
+    let slot = if flag == "--fail-slow" {
+        &mut cli.fail_slow
+    } else {
+        &mut cli.fail_slow_setup
+    };
+    if slot.is_none() {
+        *slot = crate::cli::parse_fail_slow_duration(value).ok();
+    }
 }
 
 #[cfg(test)]

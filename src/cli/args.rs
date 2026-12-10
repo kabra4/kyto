@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use crate::protocol::DjangoOptions;
 
 use super::options::{
-    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture, TbStyle,
+    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
+    TbStyle, parse_fail_slow_duration,
 };
 
 /// Resolved pytest-xdist execution plan after validating `-n`, `--dist`, and `--maxprocesses`.
@@ -281,6 +282,14 @@ pub struct Cli {
     /// Per-test wall-clock timeout in seconds
     #[arg(long = "timeout", value_name = "SECS")]
     pub timeout: Option<f64>,
+
+    /// Fail tests that take more than this long to run (pytest-fail-slow)
+    #[arg(long = "fail-slow", value_name = "DURATION", value_parser = parse_fail_slow_duration)]
+    pub fail_slow: Option<f64>,
+
+    /// Fail tests that take more than this long to set up (pytest-fail-slow)
+    #[arg(long = "fail-slow-setup", value_name = "DURATION", value_parser = parse_fail_slow_duration)]
+    pub fail_slow_setup: Option<f64>,
 
     /// Number of times to rerun failing tests
     #[arg(long = "reruns", value_name = "N", default_value_t = 0)]
