@@ -12,9 +12,11 @@ import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kyto_worker.async_runtime import _parse_asyncio_marker, _warning_cls
+from kyto_worker.doctest_runner import find_module_doctests, parse_textfile_doctest
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, _canonical_param_key, _extract_fixture_def
 from kyto_worker.marks import _check_registered_marks, _extract_marks, _format_param_id, _is_param_set, _normalize_mark
 from kyto_worker.nodes import _Metafunc, _TestNode
+from kyto_worker.outcomes import _KytoSkipped
 from kyto_worker.session_helpers import _randomly_shuffle_items
 from kyto_worker.shim_types import _ShimMark
 
@@ -117,6 +119,68 @@ class _RunnerCollectMixin:
             cases.append((d_all, i_all, s_all, m_all, id_parts, sk_all))
         return cases
 
+    def _effective_doctest_optionflags(self) -> List[str]:
+        if self.config_obj is not None:
+            try:
+                val = self.config_obj.getini("doctest_optionflags")
+                if isinstance(val, list):
+                    return [str(x) for x in val]
+                if isinstance(val, str):
+                    return val.split()
+            except Exception:
+                pass
+        return list(self.doctest_optionflags)
+
+    def _effective_doctest_encoding(self) -> str:
+        if self.config_obj is not None:
+            try:
+                val = self.config_obj.getini("doctest_encoding")
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+            except Exception:
+                pass
+        return self.doctest_encoding
+
+    def _make_doctest_node(
+        self,
+        rel_path: str,
+        abs_path: str,
+        mod: Optional[Any],
+        conftests: List[Dict[str, Any]],
+        dtest: Any,
+        runner: Any,
+        mod_marks: List[Any],
+    ) -> _TestNode:
+        item_name = str(dtest.name)
+        full_nodeid = f"{rel_path}::{item_name}"
+        fmap = self._collect_fixture_map(conftests, mod, None)
+        autouse_names = [
+            name for name, stack in fmap.items() if any(fd.autouse for fd in stack)
+        ]
+        if "doctest_namespace" in fmap and "doctest_namespace" not in autouse_names:
+            autouse_names.append("doctest_namespace")
+        return _TestNode(
+            nodeid=full_nodeid,
+            name=item_name,
+            rel_path=rel_path,
+            abs_path=abs_path,
+            module=mod,
+            cls=None,
+            func=None,
+            marks=list(mod_marks),
+            callspec_params={},
+            indirect_params={},
+            fixture_param_choices={},
+            is_unittest=False,
+            config=self.config_obj,
+            session=self.session,
+            conftests=conftests,
+            fixturenames=autouse_names,
+            is_doctest=True,
+            doctest_obj=dtest,
+            doctest_runner=runner,
+        )
+
     def _collect_module_nodes(
         self,
         rel_path: str,
@@ -126,6 +190,7 @@ class _RunnerCollectMixin:
         allowed_base_nodeids: List[str],
         node_selectors: List[str],
         apply_hooks: bool = True,
+        kind: str = "python_test",
     ) -> Tuple[List[_TestNode], int]:
         prev_warn_nid = self._current_warning_nodeid
         self._current_warning_nodeid = rel_path
@@ -133,10 +198,104 @@ class _RunnerCollectMixin:
             cf_mods = self._load_conftests(conftests)
             if self._ignored_by_hook(abs_path, cf_mods):
                 return [], 0
-            mod = self._load_test_module(abs_path, rewritten_source)
+
+            if kind == "doctest_textfile":
+                if self.doctest_disabled:
+                    return [], 0
+                dt_nodes: List[_TestNode] = []
+                dt_deselected = 0
+                outcome_types = (
+                    self.skipped_types + self.failed_types + self.xfailed_types + self.exit_types
+                )
+                continue_on_fail = self.doctest_continue_on_failure and not self.pdb_enabled
+                parsed = parse_textfile_doctest(
+                    abs_path,
+                    self._effective_doctest_encoding(),
+                    self._effective_doctest_optionflags(),
+                    continue_on_fail,
+                    outcome_types,
+                )
+                if parsed is not None:
+                    dtest, runner = parsed
+                    node = self._make_doctest_node(
+                        rel_path, abs_path, None, conftests, dtest, runner, []
+                    )
+                    keep = True
+                    if node_selectors:
+                        node_tail = (
+                            node.nodeid.split("::", 1)[1] if "::" in node.nodeid else node.name
+                        )
+                        if not any(
+                            node_tail == sel or node_tail.startswith(sel + "[")
+                            for sel in node_selectors
+                        ):
+                            keep = False
+                            dt_deselected += 1
+                    if keep and self.lastfailed_set is not None and node.nodeid not in self.lastfailed_set:
+                        keep = False
+                        dt_deselected += 1
+                    if keep:
+                        dt_nodes.append(node)
+                if apply_hooks:
+                    dt_nodes, hook_desel = self._apply_collection_hooks(dt_nodes)
+                    dt_deselected += hook_desel
+                return dt_nodes, dt_deselected
+
+            try:
+                mod = self._load_test_module(abs_path, rewritten_source)
+            except BaseException as exc:
+                if isinstance(exc, self.skipped_types):
+                    raise
+                if (
+                    kind == "doctest_module"
+                    and self.doctest_ignore_import_errors
+                    and not isinstance(exc, (KeyboardInterrupt, SystemExit))
+                ):
+                    raise _KytoSkipped(
+                        f"unable to import module {abs_path!r}", allow_module_level=True
+                    ) from exc
+                raise
         finally:
             self._current_warning_nodeid = prev_warn_nid
         mod_marks = _extract_marks(mod)
+
+        nodes: List[_TestNode] = []
+        deselected = 0
+
+        if kind in ("doctest_module", "python_test_and_doctest") and not self.doctest_disabled:
+            outcome_types = (
+                self.skipped_types + self.failed_types + self.xfailed_types + self.exit_types
+            )
+            continue_on_fail = self.doctest_continue_on_failure and not self.pdb_enabled
+            for dtest, runner in find_module_doctests(
+                mod,
+                self._effective_doctest_optionflags(),
+                continue_on_fail,
+                outcome_types,
+            ):
+                node = self._make_doctest_node(
+                    rel_path, abs_path, mod, conftests, dtest, runner, mod_marks
+                )
+                if node_selectors:
+                    node_tail = (
+                        node.nodeid.split("::", 1)[1] if "::" in node.nodeid else node.name
+                    )
+                    if not any(
+                        node_tail == sel or node_tail.startswith(sel + "[")
+                        for sel in node_selectors
+                    ):
+                        deselected += 1
+                        continue
+                if self.lastfailed_set is not None and node.nodeid not in self.lastfailed_set:
+                    deselected += 1
+                    continue
+                nodes.append(node)
+
+        if kind == "doctest_module":
+            if apply_hooks:
+                nodes, hook_deselected = self._apply_collection_hooks(nodes)
+                deselected += hook_deselected
+            return nodes, deselected
 
         generate_hooks = []
         for cfm in cf_mods:
@@ -204,9 +363,6 @@ class _RunnerCollectMixin:
                             raw_targets.append((base, cls, parts[2], fn, is_ut, is_st))
             order_map = {b: i for i, b in enumerate(allowed_base_nodeids)}
             raw_targets.sort(key=lambda r: order_map.get(r[0], 10**9))
-
-        nodes: List[_TestNode] = []
-        deselected = 0
 
         for base_nodeid, cls, func_name, func_obj, is_ut, is_st in raw_targets:
             fmap = self._collect_fixture_map(conftests, mod, cls)
@@ -578,7 +734,7 @@ class _RunnerCollectMixin:
         expanded_any = False
         out: List[_TestNode] = []
         for node in nodes:
-            if node.is_unittest or not inspect.iscoroutinefunction(node.function):
+            if node.is_unittest or node.is_doctest or not inspect.iscoroutinefunction(node.function):
                 out.append(node)
                 continue
             if (

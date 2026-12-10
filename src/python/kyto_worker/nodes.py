@@ -104,9 +104,9 @@ class _TestNode:
         name: str,
         rel_path: str,
         abs_path: str,
-        module: types.ModuleType,
+        module: Optional[types.ModuleType],
         cls: Optional[type],
-        func: Callable[..., Any],
+        func: Optional[Callable[..., Any]],
         marks: List[Any],
         callspec_params: Dict[str, Any],
         indirect_params: Dict[str, Any],
@@ -120,6 +120,9 @@ class _TestNode:
         scoped_param_keys: Optional[Dict[str, List[Any]]] = None,
         active_param_keys: Optional[Dict[Any, Any]] = None,
         is_asyncio_item: bool = False,
+        is_doctest: bool = False,
+        doctest_obj: Any = None,
+        doctest_runner: Any = None,
     ) -> None:
         self.nodeid = nodeid
         self.name = name
@@ -138,6 +141,12 @@ class _TestNode:
         self.scoped_param_keys: Dict[str, List[Any]] = dict(scoped_param_keys or {})
         self.active_param_keys: Dict[Any, Any] = dict(active_param_keys or {})
         self.is_unittest = is_unittest
+        self.is_doctest = bool(is_doctest)
+        self._doctest_obj = doctest_obj
+        self._doctest_runner = doctest_runner
+        self._doctest_orig_globs: Dict[str, Any] = (
+            dict(doctest_obj.globs) if doctest_obj is not None else {}
+        )
         self._is_asyncio_item = bool(is_asyncio_item)
         self.config = config
         self.session = session
@@ -147,11 +156,15 @@ class _TestNode:
         self.stash = _Stash()
         self._instance: Any = None
 
-        try:
-            _, lineno = inspect.getsourcelines(func)
-        except Exception:
-            lineno = None
-        domain = f"{cls.__name__}.{name}" if cls is not None else name
+        if self.is_doctest and doctest_obj is not None:
+            lineno = doctest_obj.lineno
+            domain = f"[doctest] {name}"
+        else:
+            try:
+                _, lineno = inspect.getsourcelines(func) if func is not None else (None, None)
+            except Exception:
+                lineno = None
+            domain = f"{cls.__name__}.{name}" if cls is not None else name
         self.location: Tuple[str, Optional[int], str] = (rel_path, lineno, domain)
 
         merged_params = dict(callspec_params)

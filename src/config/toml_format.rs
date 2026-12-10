@@ -237,6 +237,15 @@ impl KytoConfig {
                 self.anyio_mode = Some(s.to_string());
             }
         }
+        if let Some(v) = toml_string_list(tbl.get("doctest_optionflags")) {
+            self.doctest_optionflags = v;
+        }
+        if let Some(s) = tbl.get("doctest_encoding").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.doctest_encoding = s.to_string();
+            }
+        }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
                 for item in arr {

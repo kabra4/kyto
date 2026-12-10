@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cache::hash_bytes;
-use crate::cli::{DistMode, XdistPlan};
+use crate::cli::{DistMode, DoctestReport, XdistPlan};
 use crate::config::{EnvRule, KytoConfig};
 use crate::ipc::IpcTransportKind;
 
@@ -92,6 +92,14 @@ pub struct WorkerRuntimeConfig {
     pub numprocesses_opt: Option<usize>,
     pub maxprocesses_opt: Option<usize>,
     pub xdist_disabled: bool,
+    pub doctest_modules: bool,
+    pub doctest_glob: Vec<String>,
+    pub doctest_report: DoctestReport,
+    pub doctest_ignore_import_errors: bool,
+    pub doctest_continue_on_failure: bool,
+    pub doctest_optionflags: Vec<String>,
+    pub doctest_encoding: String,
+    pub doctest_disabled: bool,
     pub has_collection_modifyitems_hook: bool,
     pub has_ignore_collect_hook: bool,
     pub has_scoped_parametrized_fixture: bool,
@@ -118,6 +126,8 @@ pub fn build_worker_runtime_config(
     anyio_explicitly_enabled: bool,
     xdist_plan: XdistPlan,
     xdist_disabled: bool,
+    doctest_report: DoctestReport,
+    doctest_disabled: bool,
 ) -> Result<WorkerRuntimeConfig> {
     let import_mode = cli
         .import_mode
@@ -222,6 +232,18 @@ pub fn build_worker_runtime_config(
         numprocesses_opt: xdist_plan.numprocesses_opt,
         maxprocesses_opt: xdist_plan.maxprocesses_opt,
         xdist_disabled,
+        doctest_modules: !doctest_disabled && cli.doctest_modules,
+        doctest_glob: if doctest_disabled {
+            Vec::new()
+        } else {
+            cli.doctest_glob.clone()
+        },
+        doctest_report,
+        doctest_ignore_import_errors: !doctest_disabled && cli.doctest_ignore_import_errors,
+        doctest_continue_on_failure: !doctest_disabled && cli.doctest_continue_on_failure,
+        doctest_optionflags: config.doctest_optionflags.clone(),
+        doctest_encoding: config.doctest_encoding.clone(),
+        doctest_disabled,
         has_collection_modifyitems_hook: false,
         has_ignore_collect_hook: false,
         has_scoped_parametrized_fixture: false,

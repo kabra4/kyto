@@ -110,6 +110,14 @@ class _WorkerRunner(
         self.numprocesses_opt: Optional[int] = None
         self.maxprocesses_opt: Optional[int] = None
         self.xdist_disabled: bool = False
+        self.doctest_modules: bool = False
+        self.doctest_glob: List[str] = []
+        self.doctest_report: str = "udiff"
+        self.doctest_ignore_import_errors: bool = False
+        self.doctest_continue_on_failure: bool = False
+        self.doctest_optionflags: List[str] = ["ELLIPSIS"]
+        self.doctest_encoding: str = "utf-8"
+        self.doctest_disabled: bool = False
 
         # Per-worker collection caches for scheduled `RunItems` execution
         self._collected_modules_cache: Dict[str, Dict[str, Any]] = {}

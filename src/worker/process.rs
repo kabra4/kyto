@@ -259,6 +259,14 @@ impl WorkerProcess {
             numprocesses_opt: cfg.numprocesses_opt,
             maxprocesses_opt: cfg.maxprocesses_opt,
             xdist_disabled: cfg.xdist_disabled,
+            doctest_modules: cfg.doctest_modules,
+            doctest_glob: cfg.doctest_glob.clone(),
+            doctest_report: cfg.doctest_report.as_str().to_string(),
+            doctest_ignore_import_errors: cfg.doctest_ignore_import_errors,
+            doctest_continue_on_failure: cfg.doctest_continue_on_failure,
+            doctest_optionflags: cfg.doctest_optionflags.clone(),
+            doctest_encoding: cfg.doctest_encoding.clone(),
+            doctest_disabled: cfg.doctest_disabled,
         })?;
 
         loop {

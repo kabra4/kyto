@@ -21,6 +21,12 @@ from kyto_worker.async_runtime import (
     _warning_cls,
 )
 from kyto_worker.capture import _CapSys
+from kyto_worker.doctest_runner import (
+    _MultipleDoctestFailures,
+    check_all_skipped,
+    format_doctest_failure,
+    is_doctest_failure,
+)
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef
 from kyto_worker.log_capture import _CapLog
 from kyto_worker.nodes import _CallInfo, _TestNode, _TestReport
@@ -45,7 +51,7 @@ class _RunnerExecuteMixin:
             if m.name == "skipif":
                 cond = m.args[0] if m.args else m.kwargs.get("condition", False)
                 if isinstance(cond, str):
-                    cond = bool(eval(cond, vars(node.module)))
+                    cond = bool(eval(cond, vars(node.module) if node.module is not None else {}))
                 if cond:
                     reason = m.kwargs.get("reason")
                     if reason is None and len(m.args) > 1:
@@ -58,7 +64,7 @@ class _RunnerExecuteMixin:
             if m.name == "xfail":
                 cond = m.args[0] if m.args else m.kwargs.get("condition", True)
                 if isinstance(cond, str):
-                    cond = bool(eval(cond, vars(node.module)))
+                    cond = bool(eval(cond, vars(node.module) if node.module is not None else {}))
                 if not cond:
                     continue
                 reason = m.kwargs.get("reason")
@@ -137,6 +143,9 @@ class _RunnerExecuteMixin:
                     message, longrepr = _format_traceback(
                         type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir
                     )
+            elif is_doctest_failure(exc):
+                outcome = "failed"
+                message, longrepr = format_doctest_failure(exc, self.doctest_report)
             else:
                 outcome = "failed"
                 message, longrepr = _format_traceback(
@@ -628,9 +637,10 @@ class _RunnerExecuteMixin:
             _apply_parsed_warning_filters(mark_filters)
 
         # 1. Run module/class xunit hooks & unittest class/module hooks in proper scope order
-        self._ensure_xunit_module_setup(node)
-        if node.cls is not None:
-            self._ensure_xunit_class_setup(node)
+        if not node.is_doctest:
+            self._ensure_xunit_module_setup(node)
+            if node.cls is not None:
+                self._ensure_xunit_class_setup(node)
 
         # 2. Run autouse fixtures in scope order (session -> package -> module -> class -> function)
         autouse_tops: List[_FixtureDef] = []
@@ -648,6 +658,18 @@ class _RunnerExecuteMixin:
             if m.name == "usefixtures":
                 for fx_name in m.args:
                     self.resolve_fixture(str(fx_name), node, requesting_scope="function")
+
+        if node.is_doctest and node._doctest_obj is not None:
+            globs = dict(node._doctest_orig_globs)
+            globs["getfixture"] = lambda name: self.resolve_fixture(
+                name, node, requesting_scope="function"
+            )
+            if "doctest_namespace" in self._current_fixture_map:
+                ns = self.resolve_fixture("doctest_namespace", node, requesting_scope="function")
+                if isinstance(ns, dict):
+                    globs.update(ns)
+            node._doctest_obj.globs = globs
+            return
 
         # 3b. Ensure async runtime fixtures (`anyio_backend` or `_{loop_scope}_scoped_runner`) are set up
         if not node.is_unittest:
@@ -696,6 +718,13 @@ class _RunnerExecuteMixin:
         subtests_obj: _Subtests,
     ) -> Any:
         """kyto's own call phase: run the test function and return its result."""
+        if node.is_doctest and node._doctest_obj is not None and node._doctest_runner is not None:
+            check_all_skipped(node._doctest_obj)
+            failures: List[Any] = []
+            node._doctest_runner.run(node._doctest_obj, out=failures)
+            if failures:
+                raise _MultipleDoctestFailures(failures)
+            return None
         if node.is_unittest and node.cls is not None:
             self._run_unittest_method(node, call_kwargs, ut_class_setup_done, subtests_obj)
             return None

@@ -25,12 +25,17 @@ class _RunnerImportMixin:
     def _compute_module_name(self, abs_path: str) -> Tuple[str, str]:
         """Determine dotted module name respecting `__init__.py` packages, plus sys.path root."""
         p = pathlib.Path(abs_path).resolve()
-        parts = [p.stem]
+        if p.name == "__init__.py":
+            parts: List[str] = []
+        else:
+            parts = [p.stem]
         cur = p.parent
         while (cur / "__init__.py").is_file():
             parts.append(cur.name)
             cur = cur.parent
         parts.reverse()
+        if not parts:
+            parts = [p.stem]
         return ".".join(parts), str(cur)
 
     @staticmethod
@@ -73,7 +78,10 @@ class _RunnerImportMixin:
                 mod_name, pkg_root = self._compute_module_name(abs_path)
                 return mod_name, pathlib.Path(pkg_root)
 
-        rel = p.relative_to(best_base).with_suffix("")
+        if p.name == "__init__.py" and p.parent != best_base:
+            rel = p.parent.relative_to(best_base)
+        else:
+            rel = p.relative_to(best_base).with_suffix("")
         parts = [self._sanitize_mod_part(part) for part in rel.parts]
         return ".".join(parts), best_base
 
@@ -178,10 +186,19 @@ class _RunnerImportMixin:
                     except Exception:
                         pass
 
+        is_pkg_init = os.path.basename(abs_path) == "__init__.py"
         mod = types.ModuleType(mod_name)
         mod.__file__ = abs_path
-        mod.__package__ = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
-        spec = importlib.util.spec_from_file_location(mod_name, abs_path)
+        if is_pkg_init:
+            pkg_dir = os.path.dirname(abs_path)
+            mod.__path__ = [pkg_dir]
+            mod.__package__ = mod_name
+            spec = importlib.util.spec_from_file_location(
+                mod_name, abs_path, submodule_search_locations=[pkg_dir]
+            )
+        else:
+            mod.__package__ = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
+            spec = importlib.util.spec_from_file_location(mod_name, abs_path)
         if spec is not None:
             mod.__spec__ = spec
         mod.__dict__["__kyto_rt__"] = __kyto_rt__
@@ -273,6 +290,8 @@ class _RunnerImportMixin:
 
     def _load_test_module(self, abs_path: str, rewritten_source: Optional[str]) -> types.ModuleType:
         real = os.path.realpath(abs_path)
+        if real in self.conftest_cache:
+            return self.conftest_cache[real]
         if self.import_mode == "importlib":
             mod_name, anchor = self._compute_importlib_module_name(abs_path)
             existing = sys.modules.get(mod_name)

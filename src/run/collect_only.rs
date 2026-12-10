@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::select::static_nodeid_selected;
 use crate::cache::CacheStore;
-use crate::cli::{Cli, XdistPlan};
+use crate::cli::{Cli, DoctestReport, XdistPlan};
 use crate::config::KytoConfig;
 use crate::expr::FilterExpr;
 use crate::fallback::{FallbackReason, delegate_to_pytest};
@@ -32,6 +32,8 @@ pub(super) fn run_collect_only(
     anyio_explicitly_enabled: bool,
     xdist_plan: XdistPlan,
     xdist_disabled: bool,
+    doctest_report: DoctestReport,
+    doctest_disabled: bool,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     discovery_dur: std::time::Duration,
@@ -84,6 +86,8 @@ pub(super) fn run_collect_only(
             anyio_explicitly_enabled,
             xdist_plan,
             xdist_disabled,
+            doctest_report,
+            doctest_disabled,
         )?;
         let session_res = match collect_session_modules(
             &runtime_cfg,
@@ -185,6 +189,8 @@ pub(super) fn run_collect_only(
             anyio_explicitly_enabled,
             xdist_plan,
             xdist_disabled,
+            doctest_report,
+            doctest_disabled,
         )?;
         match collect_dynamic_modules(&runtime_cfg, &dynamic_mods, cache, interrupted) {
             Ok(r) => r,

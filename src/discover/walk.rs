@@ -1,11 +1,13 @@
 //! File system walking: test files, conftest.py lookup, and rootdir-relative paths.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::{absolutize, canonicalize_lossy};
+use crate::protocol::ModuleKind;
 
 /// `--ignore` / `--ignore-glob`: paths skipped while walking target directories. Like pytest,
 /// paths given explicitly as targets are never ignored.
@@ -53,12 +55,136 @@ impl IgnoreRules {
     }
 }
 
+/// Doctest file discovery configuration (`--doctest-modules`, `--doctest-glob`, `-p no:doctest`).
+#[derive(Debug, Clone)]
+pub(super) struct DoctestWalkRules {
+    pub enabled: bool,
+    pub modules: bool,
+    rootdir: PathBuf,
+    basename_globs: Option<GlobSet>,
+    path_globs: Option<GlobSet>,
+}
+
+impl DoctestWalkRules {
+    pub fn new(rootdir: &Path, enabled: bool, modules: bool, globs: &[String]) -> Result<Self> {
+        if !enabled {
+            return Ok(Self {
+                enabled: false,
+                modules: false,
+                rootdir: rootdir.to_path_buf(),
+                basename_globs: None,
+                path_globs: None,
+            });
+        }
+        let effective: Vec<&str> = if globs.is_empty() {
+            vec!["test*.txt"]
+        } else {
+            globs.iter().map(String::as_str).collect()
+        };
+        let mut base_b = GlobSetBuilder::new();
+        let mut has_base = false;
+        let mut path_b = GlobSetBuilder::new();
+        let mut has_path = false;
+        for raw in effective {
+            let pat = raw.replace('\\', "/");
+            if pat.contains('/') {
+                let trimmed = pat.strip_prefix("./").unwrap_or(&pat);
+                let g1 = GlobBuilder::new(trimmed)
+                    .literal_separator(false)
+                    .backslash_escape(false)
+                    .case_insensitive(cfg!(windows))
+                    .build()
+                    .with_context(|| format!("invalid --doctest-glob pattern: {raw}"))?;
+                path_b.add(g1);
+                if !trimmed.starts_with('*') && !trimmed.starts_with('/') {
+                    let g2 = GlobBuilder::new(&format!("*/{trimmed}"))
+                        .literal_separator(false)
+                        .backslash_escape(false)
+                        .case_insensitive(cfg!(windows))
+                        .build()
+                        .with_context(|| format!("invalid --doctest-glob pattern: {raw}"))?;
+                    path_b.add(g2);
+                }
+                has_path = true;
+            } else {
+                let g = GlobBuilder::new(&pat)
+                    .literal_separator(false)
+                    .backslash_escape(false)
+                    .case_insensitive(cfg!(windows))
+                    .build()
+                    .with_context(|| format!("invalid --doctest-glob pattern: {raw}"))?;
+                base_b.add(g);
+                has_base = true;
+            }
+        }
+        Ok(Self {
+            enabled: true,
+            modules,
+            rootdir: canonicalize_lossy(rootdir),
+            basename_globs: if has_base { Some(base_b.build()?) } else { None },
+            path_globs: if has_path { Some(path_b.build()?) } else { None },
+        })
+    }
+
+    pub fn matches_textfile(&self, abs_path: &Path) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if let Some(ref bg) = self.basename_globs {
+            if let Some(name) = abs_path.file_name().and_then(|n| n.to_str()) {
+                if bg.is_match(name) {
+                    return true;
+                }
+            }
+        }
+        if let Some(ref pg) = self.path_globs {
+            let rel = make_rel_path(&self.rootdir, abs_path);
+            if pg.is_match(&rel) || pg.is_match(abs_path.to_string_lossy().replace('\\', "/")) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn matches_explicit_textfile(&self, abs_path: &Path) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let ext = abs_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if matches!(ext.as_deref(), Some("txt" | "rst")) {
+            return true;
+        }
+        self.matches_textfile(abs_path)
+    }
+}
+
+/// Match pytest's `_is_setup_py` and `_is_main_py` exclusions for `--doctest-modules`.
+pub(super) fn is_excluded_doctest_py(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name == "__main__.py" {
+        return true;
+    }
+    if name == "setup.py" {
+        if let Ok(bytes) = fs::read(path) {
+            return bytes.windows(b"setuptools".len()).any(|w| w == b"setuptools")
+                || bytes.windows(b"distutils".len()).any(|w| w == b"distutils");
+        }
+    }
+    false
+}
+
 pub(super) fn walk_test_files_and_conftests(
     dir: &Path,
     file_globs: &GlobSet,
     norecurse_globs: &GlobSet,
     ignore_rules: &IgnoreRules,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    doctest_rules: &DoctestWalkRules,
+) -> Result<(Vec<(PathBuf, ModuleKind)>, Vec<PathBuf>)> {
     let mut found = Vec::new();
     let mut conftests = Vec::new();
     let norecurse = norecurse_globs.clone();
@@ -90,14 +216,35 @@ pub(super) fn walk_test_files_and_conftests(
             continue;
         }
         let name = entry.file_name().to_string_lossy();
+        let is_py = name.ends_with(".py");
         if name == "conftest.py" {
-            conftests.push(canonicalize_lossy(entry.path()));
+            let canon = canonicalize_lossy(entry.path());
+            if doctest_rules.modules {
+                found.push((canon.clone(), ModuleKind::DoctestModule));
+            }
+            conftests.push(canon);
         } else if file_globs.is_match(name.as_ref()) {
-            found.push(canonicalize_lossy(entry.path()));
+            let canon = canonicalize_lossy(entry.path());
+            let kind = if is_py && doctest_rules.modules && !is_excluded_doctest_py(&canon) {
+                ModuleKind::PythonTestAndDoctest
+            } else {
+                ModuleKind::PythonTest
+            };
+            found.push((canon, kind));
+        } else if is_py && doctest_rules.modules {
+            let canon = canonicalize_lossy(entry.path());
+            if !is_excluded_doctest_py(&canon) {
+                found.push((canon, ModuleKind::DoctestModule));
+            }
+        } else if !is_py && doctest_rules.enabled {
+            let canon = canonicalize_lossy(entry.path());
+            if doctest_rules.matches_textfile(&canon) {
+                found.push((canon, ModuleKind::DoctestTextfile));
+            }
         }
     }
 
-    found.sort();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     conftests.sort();
     Ok((found, conftests))
 }

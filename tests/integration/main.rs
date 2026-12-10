@@ -6,6 +6,7 @@ mod builtin_plugins;
 mod common;
 mod conftest_hooks;
 mod coverage;
+mod doctests;
 mod doctor;
 mod fallback;
 mod fixtures;

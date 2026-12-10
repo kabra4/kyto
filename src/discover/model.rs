@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use crate::protocol::ModuleKind;
+
 pub const SUPPORTED_PYTEST_HOOKS: &[&str] = &[
     "pytest_addoption",
     "pytest_configure",
@@ -183,6 +185,7 @@ pub struct SelectedModule {
     pub parse_error: Option<String>,
     pub needs_runtime_collection: bool,
     pub has_dynamic_xdist_group: bool,
+    pub kind: ModuleKind,
 }
 
 #[derive(Debug, Clone)]

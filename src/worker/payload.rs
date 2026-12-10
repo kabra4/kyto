@@ -71,13 +71,16 @@ pub(super) fn prepare_module_payloads(
                     .collect(),
                 allowed_base_nodeids: m.items.iter().map(|i| i.base_nodeid.clone()).collect(),
                 node_selectors: m.node_selectors.clone(),
+                kind: m.kind,
             })
             .collect();
     }
 
     let mut unique_files: HashSet<PathBuf> = HashSet::new();
     for m in modules {
-        unique_files.insert(m.abs_path.clone());
+        if m.kind.has_python_tests() {
+            unique_files.insert(m.abs_path.clone());
+        }
         for cf in &m.conftests {
             unique_files.insert(cf.clone());
         }
@@ -105,7 +108,11 @@ pub(super) fn prepare_module_payloads(
         .map(|m| ModulePayload {
             rel_path: m.rel_path.clone(),
             abs_path: m.abs_path.to_string_lossy().to_string(),
-            rewritten_source: rewritten_map.get(&m.abs_path).cloned().flatten(),
+            rewritten_source: if m.kind.has_python_tests() {
+                rewritten_map.get(&m.abs_path).cloned().flatten()
+            } else {
+                None
+            },
             conftests: m
                 .conftests
                 .iter()
@@ -116,6 +123,7 @@ pub(super) fn prepare_module_payloads(
                 .collect(),
             allowed_base_nodeids: m.items.iter().map(|i| i.base_nodeid.clone()).collect(),
             node_selectors: m.node_selectors.clone(),
+            kind: m.kind,
         })
         .collect()
 }

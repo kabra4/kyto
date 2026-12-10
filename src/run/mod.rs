@@ -31,7 +31,8 @@ use crate::cli::{Cli, FallbackMode, TargetSpec};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
 use crate::discover::{
-    AsyncDiscoveryHints, IgnoreRules, discover_tests, find_initial_conftests_for_addoption,
+    AsyncDiscoveryHints, DoctestDiscoveryOptions, IgnoreRules, discover_tests,
+    find_initial_conftests_for_addoption,
 };
 use crate::expr::FilterExpr;
 use crate::fallback::{
@@ -228,11 +229,20 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     let asyncio_disabled = pctx.is_disabled("asyncio");
     let anyio_disabled = pctx.is_disabled("anyio");
     let xdist_disabled = pctx.is_disabled("xdist");
+    let doctest_disabled = pctx.is_disabled("doctest");
     let asyncio_explicitly_enabled = pctx.is_explicitly_enabled("asyncio");
     let anyio_explicitly_enabled = pctx.is_explicitly_enabled("anyio");
 
     let xdist_plan = match cli.resolve_xdist_plan(xdist_disabled) {
         Ok(p) => p,
+        Err(err_msg) => {
+            eprintln!("kyto: error: {err_msg}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    };
+
+    let doctest_report = match cli.resolve_doctest_report() {
+        Ok(r) => r,
         Err(err_msg) => {
             eprintln!("kyto: error: {err_msg}");
             return Ok(exit_code::USAGE_ERROR);
@@ -320,6 +330,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         anyio_disabled,
     };
 
+    let doctest_opts = DoctestDiscoveryOptions {
+        enabled: !doctest_disabled,
+        modules: !doctest_disabled && cli.doctest_modules,
+        globs: if doctest_disabled {
+            Vec::new()
+        } else {
+            cli.doctest_glob.clone()
+        },
+    };
+
     let disc_start = Instant::now();
     let mut discovery = match discover_tests(
         &config,
@@ -329,6 +349,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         lf_filter,
         &ignore_rules,
         async_hints,
+        &doctest_opts,
         &mut cache,
     ) {
         Ok(d) => d,
@@ -358,6 +379,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     // Debug helper: --show-rewrite prints Rust-rewritten Python for discovered files.
     if cli.show_rewrite && !cli.doctor {
         for m in &discovery.modules {
+            if !m.kind.has_python_tests() {
+                continue;
+            }
             println!("# === {} ===", m.rel_path);
             let src = fs::read_to_string(&m.abs_path)?;
             println!("{}", rewrite_assertions(&src));
@@ -451,6 +475,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             anyio_explicitly_enabled,
             xdist_plan,
             xdist_disabled,
+            doctest_report,
+            doctest_disabled,
             &discovery,
             &cache,
             &interrupted,
@@ -480,6 +506,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             anyio_explicitly_enabled,
             xdist_plan,
             xdist_disabled,
+            doctest_report,
+            doctest_disabled,
             &discovery,
             &cache,
             discovery_dur,
@@ -609,6 +637,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         anyio_explicitly_enabled,
         xdist_plan,
         xdist_disabled,
+        doctest_report,
+        doctest_disabled,
     )?;
     runtime_cfg.stepwise_start = stepwise_plan.as_ref().and_then(|p| p.start.clone());
     runtime_cfg.has_collection_modifyitems_hook = discovery.has_collection_modifyitems_hook;

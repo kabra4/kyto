@@ -242,7 +242,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, `pytest_runtest_logstart`/`logfinish`/`logreport`, hook wrappers, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary` (`pytest_collect_file` still falls back to pytest: kyto collects only Python test files)
 - [x] **xdist scheduling parity** — `--dist load|loadscope|loadfile|loadgroup|worksteal|each|no`, `@pytest.mark.xdist_group`, `--maxprocesses`, `-n 0`/`-n 1`, `worker_id`/`testrun_uid`, `PYTEST_XDIST_*`, and `config.workerinput`
 - [x] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes (`function`/`class`/`module`/`package`/`session`), `asyncio_mode` / `anyio_mode` (`auto` | `strict`), `asyncio_default_{fixture,test}_loop_scope`, `--asyncio-debug`, `contextvars`, `event_loop_policy`, `anyio_backend` (asyncio & Trio), and port fixtures
-- [ ] **Doctests** — `--doctest-modules` and `--doctest-glob`
+- [x] **Doctests** — `--doctest-modules`, `--doctest-glob`, `--doctest-report`, `--doctest-ignore-import-errors`, `--doctest-continue-on-failure`, `doctest_optionflags`, `doctest_encoding`, `doctest_namespace`, and `getfixture`
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes
 - [ ] **Real-world benchmarks** — wall-clock times on the parity-matrix projects vs `pytest -n auto`

@@ -113,6 +113,19 @@ class _RunnerInitMixin:
             self.worker_id = str(cmd.get("worker_id") or "master")
             os.environ["KYTO_WORKER_ID"] = self.worker_id
             self.xdist_disabled = bool(cmd.get("xdist_disabled", False))
+            self.doctest_disabled = bool(cmd.get("doctest_disabled", False))
+            self.doctest_modules = (not self.doctest_disabled) and bool(cmd.get("doctest_modules", False))
+            self.doctest_glob = [] if self.doctest_disabled else list(cmd.get("doctest_glob") or [])
+            self.doctest_report = str(cmd.get("doctest_report") or "udiff")
+            self.doctest_ignore_import_errors = (not self.doctest_disabled) and bool(
+                cmd.get("doctest_ignore_import_errors", False)
+            )
+            self.doctest_continue_on_failure = (not self.doctest_disabled) and bool(
+                cmd.get("doctest_continue_on_failure", False)
+            )
+            raw_dt_flags = cmd.get("doctest_optionflags")
+            self.doctest_optionflags = list(raw_dt_flags) if raw_dt_flags is not None else ["ELLIPSIS"]
+            self.doctest_encoding = str(cmd.get("doctest_encoding") or "utf-8")
             self.is_xdist_worker = bool(cmd.get("is_xdist_worker", False)) and not self.xdist_disabled
             self.worker_count = int(cmd.get("worker_count") or 0)
             self.testrun_uid = str(cmd.get("testrun_uid") or "") or uuid.uuid4().hex
@@ -231,6 +244,7 @@ class _RunnerInitMixin:
             )
             self._seed_async_config_options()
             self._seed_xdist_config_options(cmd.get("raw_args") or [])
+            self._seed_doctest_config_options()
             self.session = _Session(self.config_obj)
             self._extra_args = list(cmd.get("extra_args", []))
             self._config_filterwarnings = list(cmd.get("filterwarnings", []))
@@ -269,6 +283,7 @@ class _RunnerInitMixin:
                 self.config_obj.set_parsed_options(ns)
                 self._seed_async_config_options()
                 self._seed_xdist_config_options(cmd.get("raw_args") or [])
+                self._seed_doctest_config_options()
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]
@@ -392,6 +407,44 @@ class _RunnerInitMixin:
                 "testrunuid": self.testrun_uid,
                 "mainargv": list(raw_args),
             }
+
+    def _seed_doctest_config_options(self) -> None:
+        """Expose built-in `doctest` options, INI specs, and plugin registration."""
+        assert self.config_obj is not None
+        if self.doctest_disabled:
+            return
+        self.parser._ini_specs.setdefault("doctest_optionflags", ("args", ["ELLIPSIS"]))
+        self.parser._ini_specs.setdefault("doctest_encoding", ("string", "utf-8"))
+        opt = self.config_obj.option
+        if not hasattr(opt, "doctestmodules"):
+            opt.doctestmodules = self.doctest_modules
+        if not hasattr(opt, "doctestreport"):
+            opt.doctestreport = self.doctest_report
+        if not hasattr(opt, "doctestglob"):
+            opt.doctestglob = list(self.doctest_glob)
+        if not hasattr(opt, "doctest_ignore_import_errors"):
+            opt.doctest_ignore_import_errors = self.doctest_ignore_import_errors
+        if not hasattr(opt, "doctest_continue_on_failure"):
+            opt.doctest_continue_on_failure = self.doctest_continue_on_failure
+        self.parser._opt_to_dest.setdefault("--doctest-modules", "doctestmodules")
+        self.parser._opt_to_dest.setdefault("doctestmodules", "doctestmodules")
+        self.parser._opt_to_dest.setdefault("--doctest-report", "doctestreport")
+        self.parser._opt_to_dest.setdefault("doctestreport", "doctestreport")
+        self.parser._opt_to_dest.setdefault("--doctest-glob", "doctestglob")
+        self.parser._opt_to_dest.setdefault("doctestglob", "doctestglob")
+        self.parser._opt_to_dest.setdefault(
+            "--doctest-ignore-import-errors", "doctest_ignore_import_errors"
+        )
+        self.parser._opt_to_dest.setdefault(
+            "doctest_ignore_import_errors", "doctest_ignore_import_errors"
+        )
+        self.parser._opt_to_dest.setdefault(
+            "--doctest-continue-on-failure", "doctest_continue_on_failure"
+        )
+        self.parser._opt_to_dest.setdefault(
+            "doctest_continue_on_failure", "doctest_continue_on_failure"
+        )
+        self.config_obj.pluginmanager._plugins.setdefault("doctest", object())
 
     def _report_header_lines(self) -> List[str]:
         """Lines from `pytest_report_header(config, start_path)`, shown under kyto's session header."""

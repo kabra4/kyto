@@ -10,7 +10,8 @@ mod tests;
 
 pub use args::{Cli, XdistPlan};
 pub use options::{
-    CaptureMode, ColorWhen, DistMode, FallbackMode, ImportMode, ShowCapture, TbStyle,
+    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
+    TbStyle,
 };
 pub use parse::looks_like_target_path;
 pub use target::TargetSpec;

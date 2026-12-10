@@ -218,6 +218,28 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.anyio_mode = Some(tok["--anyio-mode=".len()..].to_string());
                 }
             }
+            "--doctest-modules" => cli.doctest_modules = true,
+            "--doctest-ignore-import-errors" => cli.doctest_ignore_import_errors = true,
+            "--doctest-continue-on-failure" => cli.doctest_continue_on_failure = true,
+            "--doctest-glob" if i + 1 < addopts.len() => {
+                cli.doctest_glob.push(addopts[i + 1].clone());
+                i += 1;
+            }
+            _ if tok.starts_with("--doctest-glob=") => {
+                cli.doctest_glob
+                    .push(tok["--doctest-glob=".len()..].to_string());
+            }
+            "--doctest-report" if i + 1 < addopts.len() => {
+                if cli.doctest_report.is_none() {
+                    cli.doctest_report = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--doctest-report=") => {
+                if cli.doctest_report.is_none() {
+                    cli.doctest_report = Some(tok["--doctest-report=".len()..].to_string());
+                }
+            }
             "--lf" | "--last-failed" => cli.last_failed = true,
             "--ff" | "--failed-first" => cli.failed_first = true,
             "--collect-only" | "--co" => cli.collect_only = true,
@@ -757,5 +779,35 @@ mod tests {
         assert_eq!(cli_xdist_ovr.numprocesses.as_deref(), Some("0"));
         assert_eq!(cli_xdist_ovr.dist.as_deref(), Some("loadgroup"));
         assert_eq!(cli_xdist_ovr.maxprocesses.as_deref(), Some("2"));
+
+        // doctest flags in addopts and CLI precedence
+        let mut cli_dt = parse_cli(&[]);
+        let custom_dt = apply_addopts(
+            &mut cli_dt,
+            &to_strings(&[
+                "--doctest-modules",
+                "--doctest-glob=*.rst",
+                "--doctest-glob",
+                "*.md",
+                "--doctest-report=cdiff",
+                "--doctest-ignore-import-errors",
+                "--doctest-continue-on-failure",
+            ]),
+        );
+        assert!(custom_dt.is_empty());
+        assert!(cli_dt.doctest_modules);
+        assert_eq!(cli_dt.doctest_glob, vec!["*.rst", "*.md"]);
+        assert_eq!(cli_dt.doctest_report.as_deref(), Some("cdiff"));
+        assert!(cli_dt.doctest_ignore_import_errors);
+        assert!(cli_dt.doctest_continue_on_failure);
+
+        let mut cli_dt_ovr = parse_cli(&["--doctest-report=none", "--doctest-glob=*.txt"]);
+        let custom_dt_ovr = apply_addopts(
+            &mut cli_dt_ovr,
+            &to_strings(&["--doctest-report", "ndiff", "--doctest-glob=*.rst"]),
+        );
+        assert!(custom_dt_ovr.is_empty());
+        assert_eq!(cli_dt_ovr.doctest_report.as_deref(), Some("none"));
+        assert_eq!(cli_dt_ovr.doctest_glob, vec!["*.txt", "*.rst"]);
     }
 }

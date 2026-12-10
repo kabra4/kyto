@@ -262,6 +262,15 @@ class _RunnerBuiltinFixturesMixin:
             builtins["worker_id"] = _FixtureDef("worker_id", fx_worker_id, scope="session", is_builtin=True)
             builtins["testrun_uid"] = _FixtureDef("testrun_uid", fx_testrun_uid, scope="session", is_builtin=True)
 
+        if not getattr(self, "doctest_disabled", False):
+            def fx_doctest_namespace():
+                """Fixture that returns a dict that will be injected into the namespace of doctests."""
+                return {}
+
+            builtins["doctest_namespace"] = _FixtureDef(
+                "doctest_namespace", fx_doctest_namespace, scope="session", is_builtin=True
+            )
+
         return builtins
 
     def _register_builtin_filter_plugin(self) -> None:

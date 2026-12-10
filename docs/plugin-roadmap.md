@@ -29,7 +29,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 
 ### High Priority — Highest ROI & Quick Native Wins
 
-- [ ] **Built-in `doctest`** (`transformers`, `scikit-learn`, `pandas`) — `--doctest-modules`, `--doctest-glob`, `doctest_optionflags`, `doctest_namespace`.
+- [x] **Built-in `doctest`** (`transformers`, `scikit-learn`, `pandas`) — `--doctest-modules`, `--doctest-glob`, `--doctest-report`, `--doctest-ignore-import-errors`, `--doctest-continue-on-failure`, `doctest_optionflags`, `doctest_encoding`, `doctest_namespace`, `getfixture`.
 - [ ] **Cosmetic terminal reporters** (`fastapi`, `home-assistant`, `transformers`) — `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`. Currently trigger **Eager** fallback merely by being installed; supporting or handling them benignly immediately unblocks FastAPI and Home Assistant.
 - [ ] **`pytest-socket`** (`langchain`, `home-assistant`) — Network blocking (`--disable-socket`, `--allow-hosts`, `@pytest.mark.enable_socket`). Small Python surface area.
 - [ ] **Rust scheduler / runner / reporter plugins**:

@@ -231,3 +231,39 @@ fn parses_and_validates_xdist_scheduling_flags() {
     assert!(parse(&["-n", "bogus"]).resolve_xdist_plan(false).is_err());
     assert!(parse(&["-n", "4", "--maxprocesses=0"]).resolve_xdist_plan(false).is_err());
 }
+
+#[test]
+fn parses_and_validates_doctest_flags() {
+    let parse = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once("kyto")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        Cli::parse_from_with_extra_args(&argv).unwrap()
+    };
+
+    let cli = parse(&[
+        "--doctest-modules",
+        "--doctest-glob=*.rst",
+        "--doctest-glob",
+        "docs/*.md",
+        "--doctest-report=NDIFF",
+        "--doctest-ignore-import-errors",
+        "--doctest-continue-on-failure",
+    ]);
+    assert!(cli.doctest_modules);
+    assert_eq!(cli.doctest_glob, vec!["*.rst", "docs/*.md"]);
+    assert!(cli.doctest_ignore_import_errors);
+    assert!(cli.doctest_continue_on_failure);
+    assert_eq!(cli.resolve_doctest_report().unwrap(), DoctestReport::Ndiff);
+    assert!(cli.extra_args.is_empty());
+
+    assert_eq!(parse(&[]).resolve_doctest_report().unwrap(), DoctestReport::Udiff);
+    assert_eq!(
+        parse(&["--doctest-report=only_first_failure"])
+            .resolve_doctest_report()
+            .unwrap(),
+        DoctestReport::OnlyFirstFailure
+    );
+    assert!(parse(&["--doctest-report=bogus"]).resolve_doctest_report().is_err());
+}

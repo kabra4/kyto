@@ -81,13 +81,13 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
 
     // 4. Unsupported CLI flag under `--fallback=never`: warns, exit 1.
     let out = Command::new(kyto_bin())
-        .args(["doctor", "--no-cache", "--fallback=never", "--doctest-modules"])
+        .args(["doctor", "--no-cache", "--fallback=never", "--runxfail"])
         .arg(fixture_suite_dir())
         .output()
         .unwrap();
     let so = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{so}");
-    assert!(so.contains("fallback is off") && so.contains("--doctest-modules"), "{so}");
+    assert!(so.contains("fallback is off") && so.contains("--runxfail"), "{so}");
 
     // 5. No tests match: exit 5, like a real run.
     let out = Command::new(kyto_bin())

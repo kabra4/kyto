@@ -328,6 +328,7 @@ where
                                 conftests: job.conftests.clone(),
                                 allowed_base_nodeids: job.allowed_base_nodeids.clone(),
                                 node_selectors: job.node_selectors.clone(),
+                                kind: job.kind,
                                 skip_nodeids: completed_nodeids.clone(),
                                 reruns: cfg.reruns,
                                 maxfail_remaining,

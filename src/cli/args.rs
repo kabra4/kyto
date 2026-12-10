@@ -4,7 +4,8 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use super::options::{
-    CaptureMode, ColorWhen, DistMode, FallbackMode, ImportMode, ShowCapture, TbStyle,
+    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
+    TbStyle,
 };
 
 /// Resolved pytest-xdist execution plan after validating `-n`, `--dist`, and `--maxprocesses`.
@@ -100,6 +101,26 @@ pub struct Cli {
     /// AnyIO plugin mode: auto or strict
     #[arg(long = "anyio-mode", value_name = "MODE")]
     pub anyio_mode: Option<String>,
+
+    /// Run doctests in all .py modules
+    #[arg(long = "doctest-modules")]
+    pub doctest_modules: bool,
+
+    /// Doctests file matching pattern, default: test*.txt (repeatable)
+    #[arg(long = "doctest-glob", value_name = "PAT", action = clap::ArgAction::Append)]
+    pub doctest_glob: Vec<String>,
+
+    /// Output format for diffs on doctest failure: none, cdiff, ndiff, udiff, only_first_failure
+    #[arg(long = "doctest-report", value_name = "FORMAT")]
+    pub doctest_report: Option<String>,
+
+    /// Ignore doctest collection import errors
+    #[arg(long = "doctest-ignore-import-errors")]
+    pub doctest_ignore_import_errors: bool,
+
+    /// For a given doctest, continue to run after the first failure
+    #[arg(long = "doctest-continue-on-failure")]
+    pub doctest_continue_on_failure: bool,
 
     /// Increase verbosity (-v, -vv)
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
@@ -491,6 +512,18 @@ impl Cli {
 
     pub fn randomly_enabled(&self) -> bool {
         self.randomly || self.randomly_seed.is_some()
+    }
+
+    pub fn resolve_doctest_report(&self) -> Result<DoctestReport, String> {
+        match self.doctest_report.as_deref() {
+            None => Ok(DoctestReport::Udiff),
+            Some(raw) => DoctestReport::parse_str(raw).ok_or_else(|| {
+                format!(
+                    "argument --doctest-report: invalid choice: {raw:?} (choose from {})",
+                    DoctestReport::VALID_NAMES.join(", ")
+                )
+            }),
+        }
     }
 
     pub fn effective_fallback_mode(&self, config_mode: Option<FallbackMode>) -> FallbackMode {

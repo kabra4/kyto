@@ -15,15 +15,17 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
     let name = flag.split('=').next().unwrap_or(flag);
     match name {
         // Unsupported pytest core features. Some flags below (`--ignore`, `--deselect`, `-l`,
-        // `--sw`, `--fixtures`, `--setup-show`) are native kyto flags: clap parses them, so they
-        // never reach this list from the CLI or `addopts`. They still arrive here from
-        // `PYTEST_ADDOPTS`, which kyto does not apply, so pytest must run them.
+        // `--sw`, `--fixtures`, `--setup-show`, `--doctest-modules`, `--doctest-glob`,
+        // `--doctest-continue-on-failure`, `--doctest-ignore-import-errors`, `--doctest-report`)
+        // are native kyto flags: clap parses them, so they never reach this list from the CLI or
+        // `addopts`. They still arrive here from `PYTEST_ADDOPTS`, which kyto does not apply, so
+        // pytest must run them. `--doctest-cython` belongs to `pytest-cython` and always falls back.
         "--doctest-modules"
         | "--doctest-glob"
         | "--doctest-continue-on-failure"
         | "--doctest-ignore-import-errors"
-        | "--doctest-report"
-        | "--doctest-cython" => Some((&["doctest"], "doctest mode")),
+        | "--doctest-report" => Some((&["doctest"], "doctest mode")),
+        "--doctest-cython" => Some((&["pytest-cython", "cython"], "pytest-cython doctest mode")),
         "--fixtures" | "--funcargs" | "--fixtures-per-test" => {
             Some((&[], "pytest fixture listing"))
         }
@@ -335,7 +337,7 @@ pub fn check_post_discovery_fallback(
     }
 
     // 3. Built-in pytest plugin fixtures kyto does not implement (if not locally defined)
-    for builtin_unsupported_fx in ["pytester", "testdir", "doctest_namespace"] {
+    for builtin_unsupported_fx in ["pytester", "testdir"] {
         if signals.requested_fixtures.contains(builtin_unsupported_fx)
             && !signals.defined_fixtures.contains(builtin_unsupported_fx)
         {
@@ -624,6 +626,36 @@ mod tests {
             let cli = Cli::parse_from_with_extra_args(&["kyto".into(), unsupported.into()]).unwrap();
             let reason = check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan)
                 .expect("unsupported xdist flag should trigger fallback");
+            assert!(reason.detail.contains(unsupported), "reason: {reason}");
+        }
+    }
+
+    #[test]
+    fn doctest_flags_and_namespace_are_native_while_cython_falls_back() {
+        let cfg = KytoConfig::default();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult::default();
+
+        let cli = Cli::parse_from_with_extra_args(&[
+            "kyto".into(),
+            "--doctest-modules".into(),
+            "--doctest-glob=*.rst".into(),
+            "--doctest-report=ndiff".into(),
+            "--doctest-ignore-import-errors".into(),
+            "--doctest-continue-on-failure".into(),
+        ])
+        .unwrap();
+        assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
+
+        let mut signals = DiscoveryFallbackSignals::default();
+        signals.requested_fixtures.insert("doctest_namespace".into());
+        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
+
+        for unsupported in ["--doctest-cython", "--doctest-plus"] {
+            let cli_bad =
+                Cli::parse_from_with_extra_args(&["kyto".into(), unsupported.into()]).unwrap();
+            let reason = check_pre_discovery_fallback(&cli_bad, &cfg, &[], &pctx, &scan)
+                .expect("third-party doctest flag should trigger fallback");
             assert!(reason.detail.contains(unsupported), "reason: {reason}");
         }
     }

@@ -475,3 +475,41 @@ anyio_mode = auto
     );
     assert_eq!(cfg_ini.anyio_mode.as_deref(), Some("auto"));
 }
+
+#[test]
+fn parses_doctest_options_in_toml_and_ini() {
+    let def = KytoConfig::default();
+    assert_eq!(def.doctest_optionflags, vec!["ELLIPSIS"]);
+    assert_eq!(def.doctest_encoding, "utf-8");
+
+    let mut cfg_toml = KytoConfig::default();
+    cfg_toml
+        .apply_toml(
+            r#"
+[tool.pytest.ini_options]
+doctest_optionflags = ["NORMALIZE_WHITESPACE", "NUMBER", "ALLOW_UNICODE"]
+doctest_encoding = "latin-1"
+"#,
+            Path::new("pyproject.toml"),
+        )
+        .unwrap();
+    assert_eq!(
+        cfg_toml.doctest_optionflags,
+        vec!["NORMALIZE_WHITESPACE", "NUMBER", "ALLOW_UNICODE"]
+    );
+    assert_eq!(cfg_toml.doctest_encoding, "latin-1");
+
+    let mut cfg_ini = KytoConfig::default();
+    cfg_ini.apply_ini(
+        r#"
+[pytest]
+doctest_optionflags = ELLIPSIS IGNORE_EXCEPTION_DETAIL
+doctest_encoding = utf-16
+"#,
+    );
+    assert_eq!(
+        cfg_ini.doctest_optionflags,
+        vec!["ELLIPSIS", "IGNORE_EXCEPTION_DETAIL"]
+    );
+    assert_eq!(cfg_ini.doctest_encoding, "utf-16");
+}

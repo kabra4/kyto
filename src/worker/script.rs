@@ -31,6 +31,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("capture.py"),
     worker_file!("config.py"),
     worker_file!("cov_tracer.py"),
+    worker_file!("doctest_runner.py"),
     worker_file!("filter_expr.py"),
     worker_file!("fixtures.py"),
     worker_file!("hooks.py"),

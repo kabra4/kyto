@@ -20,6 +20,30 @@ pub struct ScheduledItemInfo {
     pub xdist_group: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleKind {
+    /// Regular Python test module (`test_*.py`, `*_test.py`, or explicit `.py` target).
+    #[default]
+    PythonTest,
+    /// Python module collected only for doctests (`--doctest-modules` on non-test `.py`).
+    DoctestModule,
+    /// Python test module collected for both regular tests and doctests (`--doctest-modules`).
+    PythonTestAndDoctest,
+    /// Non-Python doctest text file (`test*.txt`, `--doctest-glob`, or explicit `.txt`/`.rst`).
+    DoctestTextfile,
+}
+
+impl ModuleKind {
+    pub fn has_doctests(self) -> bool {
+        !matches!(self, ModuleKind::PythonTest)
+    }
+
+    pub fn has_python_tests(self) -> bool {
+        matches!(self, ModuleKind::PythonTest | ModuleKind::PythonTestAndDoctest)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModulePayload {
     pub rel_path: String,
@@ -28,6 +52,8 @@ pub struct ModulePayload {
     pub conftests: Vec<ConftestPayload>,
     pub allowed_base_nodeids: Vec<String>,
     pub node_selectors: Vec<String>,
+    #[serde(default)]
+    pub kind: ModuleKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +182,22 @@ pub enum HostCommand {
         maxprocesses_opt: Option<usize>,
         #[serde(default)]
         xdist_disabled: bool,
+        #[serde(default)]
+        doctest_modules: bool,
+        #[serde(default)]
+        doctest_glob: Vec<String>,
+        #[serde(default = "default_doctest_report")]
+        doctest_report: String,
+        #[serde(default)]
+        doctest_ignore_import_errors: bool,
+        #[serde(default)]
+        doctest_continue_on_failure: bool,
+        #[serde(default = "default_doctest_optionflags")]
+        doctest_optionflags: Vec<String>,
+        #[serde(default = "default_doctest_encoding")]
+        doctest_encoding: String,
+        #[serde(default)]
+        doctest_disabled: bool,
     },
     CollectModule {
         rel_path: String,
@@ -164,6 +206,8 @@ pub enum HostCommand {
         conftests: Vec<ConftestPayload>,
         allowed_base_nodeids: Vec<String>,
         node_selectors: Vec<String>,
+        #[serde(default)]
+        kind: ModuleKind,
     },
     /// Collect all modules in one session so `pytest_collection_modifyitems` and `--randomly`
     /// operate across the entire test suite.
@@ -181,6 +225,8 @@ pub enum HostCommand {
         conftests: Vec<ConftestPayload>,
         allowed_base_nodeids: Vec<String>,
         node_selectors: Vec<String>,
+        #[serde(default)]
+        kind: ModuleKind,
         skip_nodeids: Vec<String>,
         reruns: usize,
         maxfail_remaining: Option<usize>,
@@ -308,6 +354,18 @@ fn default_phase() -> String {
 
 fn default_import_mode() -> String {
     "prepend".to_string()
+}
+
+fn default_doctest_report() -> String {
+    "udiff".to_string()
+}
+
+fn default_doctest_optionflags() -> Vec<String> {
+    vec!["ELLIPSIS".to_string()]
+}
+
+fn default_doctest_encoding() -> String {
+    "utf-8".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

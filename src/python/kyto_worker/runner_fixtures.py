@@ -65,7 +65,7 @@ class _RunnerFixturesMixin:
     def _collect_fixture_map(
         self,
         conftests: List[Dict[str, Any]],
-        module: types.ModuleType,
+        module: Optional[types.ModuleType],
         cls: Optional[type],
     ) -> Dict[str, List[_FixtureDef]]:
         """Build per-fixture-name precedence stacks (lowest -> highest) supporting shadowing."""
@@ -85,19 +85,20 @@ class _RunnerFixturesMixin:
 
         # Cache module/class _FixtureDef objects per (container, attr) so id(fd) stays stable
         # across collection and execution for scoped fixture caching & grouping!
-        mod_fxs = getattr(module, "_kyto_cached_fixtures", None)
-        if mod_fxs is None:
-            mod_fxs = []
-            for aname, val in vars(module).items():
-                fd = _extract_fixture_def(aname, val, owner_order=100, is_method=False)
-                if fd is not None:
-                    mod_fxs.append(fd)
-            try:
-                setattr(module, "_kyto_cached_fixtures", mod_fxs)
-            except Exception:
-                pass
-        for fd in mod_fxs:
-            _push(fd)
+        if module is not None:
+            mod_fxs = getattr(module, "_kyto_cached_fixtures", None)
+            if mod_fxs is None:
+                mod_fxs = []
+                for aname, val in vars(module).items():
+                    fd = _extract_fixture_def(aname, val, owner_order=100, is_method=False)
+                    if fd is not None:
+                        mod_fxs.append(fd)
+                try:
+                    setattr(module, "_kyto_cached_fixtures", mod_fxs)
+                except Exception:
+                    pass
+            for fd in mod_fxs:
+                _push(fd)
 
         if cls is not None:
             for base_idx, base in enumerate(reversed(cls.__mro__)):

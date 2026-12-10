@@ -156,3 +156,45 @@ impl DistMode {
         }
     }
 }
+
+/// Output diff format for doctest failures (`--doctest-report`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DoctestReport {
+    None,
+    Cdiff,
+    Ndiff,
+    #[default]
+    Udiff,
+    OnlyFirstFailure,
+}
+
+impl DoctestReport {
+    pub const VALID_NAMES: &'static [&'static str] = &[
+        "none",
+        "cdiff",
+        "ndiff",
+        "udiff",
+        "only_first_failure",
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DoctestReport::None => "none",
+            DoctestReport::Cdiff => "cdiff",
+            DoctestReport::Ndiff => "ndiff",
+            DoctestReport::Udiff => "udiff",
+            DoctestReport::OnlyFirstFailure => "only_first_failure",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(DoctestReport::None),
+            "cdiff" => Some(DoctestReport::Cdiff),
+            "ndiff" => Some(DoctestReport::Ndiff),
+            "udiff" => Some(DoctestReport::Udiff),
+            "only_first_failure" => Some(DoctestReport::OnlyFirstFailure),
+            _ => None,
+        }
+    }
+}

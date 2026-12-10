@@ -21,6 +21,7 @@ use crate::cache::{CacheStore, CachedFileEntry, file_stat_key, hash_bytes};
 use crate::cli::TargetSpec;
 use crate::config::{KytoConfig, absolutize, canonicalize_lossy};
 use crate::expr::FilterExpr;
+use crate::protocol::ModuleKind;
 
 pub use conftest::find_initial_conftests_for_addoption;
 pub use model::{
@@ -31,7 +32,28 @@ pub use parse::parse_file_discovery;
 pub use walk::{IgnoreRules, find_ancestor_conftests, make_rel_path};
 
 use select::matches_node_selector;
-use walk::walk_test_files_and_conftests;
+use walk::{DoctestWalkRules, is_excluded_doctest_py, walk_test_files_and_conftests};
+
+#[derive(Debug, Clone, Default)]
+pub struct DoctestDiscoveryOptions {
+    pub enabled: bool,
+    pub modules: bool,
+    pub globs: Vec<String>,
+}
+
+fn merge_module_kind(a: ModuleKind, b: ModuleKind) -> ModuleKind {
+    match (a, b) {
+        (ModuleKind::PythonTestAndDoctest, _) | (_, ModuleKind::PythonTestAndDoctest) => {
+            ModuleKind::PythonTestAndDoctest
+        }
+        (ModuleKind::PythonTest, ModuleKind::DoctestModule)
+        | (ModuleKind::DoctestModule, ModuleKind::PythonTest) => ModuleKind::PythonTestAndDoctest,
+        (ModuleKind::DoctestTextfile, _) | (_, ModuleKind::DoctestTextfile) => {
+            ModuleKind::DoctestTextfile
+        }
+        (x, _) => x,
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AsyncDiscoveryHints {
@@ -52,12 +74,19 @@ pub fn discover_tests(
     lastfailed_only: Option<&[String]>,
     ignore_rules: &IgnoreRules,
     async_hints: AsyncDiscoveryHints,
+    doctest_opts: &DoctestDiscoveryOptions,
     cache: &mut CacheStore,
 ) -> Result<DiscoverySummary> {
     let file_globs = config.build_file_globset()?;
     let class_globs = config.build_class_globset()?;
     let func_globs = config.build_function_globset()?;
     let norecurse_globs = config.build_norecurse_globset()?;
+    let doctest_rules = DoctestWalkRules::new(
+        &config.rootdir,
+        doctest_opts.enabled,
+        doctest_opts.modules,
+        &doctest_opts.globs,
+    )?;
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
@@ -82,8 +111,9 @@ pub fn discover_tests(
         raw_targets.iter().map(|s| TargetSpec::parse(s)).collect()
     };
 
-    // Map canonical file path -> list of optional node_suffix selectors (empty means whole file).
+    // Map canonical file path -> (ModuleKind, list of optional node_suffix selectors).
     let mut file_selectors: BTreeMap<PathBuf, Vec<Option<String>>> = BTreeMap::new();
+    let mut file_kinds: HashMap<PathBuf, ModuleKind> = HashMap::new();
     // Track extra `conftest.py` files inside target directories (so custom file collectors like
     // `pytest_collect_file` are still detected even when a directory has 0 `test_*.py` files).
     let mut extra_dir_conftests: BTreeSet<PathBuf> = BTreeSet::new();
@@ -95,14 +125,49 @@ pub fn discover_tests(
         }
         let canon = canonicalize_lossy(&abs);
         if canon.is_file() {
+            let ext = canon
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            let name = canon.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let kind = if ext.as_deref() == Some("py") {
+                if doctest_rules.modules && !is_excluded_doctest_py(&canon) {
+                    if name == "conftest.py" {
+                        ModuleKind::DoctestModule
+                    } else {
+                        ModuleKind::PythonTestAndDoctest
+                    }
+                } else {
+                    ModuleKind::PythonTest
+                }
+            } else if doctest_rules.matches_explicit_textfile(&canon) {
+                ModuleKind::DoctestTextfile
+            } else if !doctest_rules.enabled && matches!(ext.as_deref(), Some("txt" | "rst")) {
+                continue;
+            } else {
+                ModuleKind::PythonTest
+            };
+            file_kinds
+                .entry(canon.clone())
+                .and_modify(|k| *k = merge_module_kind(*k, kind))
+                .or_insert(kind);
             file_selectors
                 .entry(canon)
                 .or_default()
                 .push(spec.node_suffix.clone());
         } else if canon.is_dir() {
-            let (found_tests, found_conftests) =
-                walk_test_files_and_conftests(&canon, &file_globs, &norecurse_globs, ignore_rules)?;
-            for found in found_tests {
+            let (found_tests, found_conftests) = walk_test_files_and_conftests(
+                &canon,
+                &file_globs,
+                &norecurse_globs,
+                ignore_rules,
+                &doctest_rules,
+            )?;
+            for (found, kind) in found_tests {
+                file_kinds
+                    .entry(found.clone())
+                    .and_modify(|k| *k = merge_module_kind(*k, kind))
+                    .or_insert(kind);
                 file_selectors.entry(found).or_default().push(None);
             }
             for cf in found_conftests {
@@ -115,11 +180,19 @@ pub fn discover_tests(
     let total_files_scanned = candidate_files.len();
 
     // Check stat cache first on main thread, collect misses to parse in parallel via Rayon.
+    // Pure doctest modules & doctest textfiles do not need Rust Python-test AST parsing.
     let mut discoveries: HashMap<PathBuf, FileDiscovery> = HashMap::with_capacity(total_files_scanned);
     let mut to_parse: Vec<(PathBuf, String, Option<(u64, u32, u64)>)> = Vec::new();
     let mut cache_hits = 0usize;
 
     for abs_path in &candidate_files {
+        let kind = file_kinds
+            .get(abs_path)
+            .copied()
+            .unwrap_or(ModuleKind::PythonTest);
+        if !kind.has_python_tests() {
+            continue;
+        }
         let rel = make_rel_path(&config.rootdir, abs_path);
         let stat = file_stat_key(abs_path);
         if let Some((ms, mn, sz)) = stat {
@@ -322,8 +395,43 @@ pub fn discover_tests(
     let mut static_deselected_count = 0usize;
 
     for abs_path in candidate_files {
-        let disc = discoveries.remove(&abs_path).unwrap();
+        let kind = file_kinds
+            .get(&abs_path)
+            .copied()
+            .unwrap_or(ModuleKind::PythonTest);
         let conftests = conftests_by_file.remove(&abs_path).unwrap_or_default();
+
+        if !kind.has_python_tests() {
+            let rel_path = make_rel_path(&config.rootdir, &abs_path);
+            let raw_sels = file_selectors.get(&abs_path).cloned().unwrap_or_default();
+            let whole_file = raw_sels.iter().any(|s| s.is_none());
+            let explicit_sels: Vec<String> = if whole_file {
+                Vec::new()
+            } else {
+                raw_sels.into_iter().flatten().collect()
+            };
+            if let Some(ref lf_set) = lastfailed_set {
+                let prefix = format!("{rel_path}::");
+                if !lf_set.iter().any(|id| id == &rel_path || id.starts_with(&prefix)) {
+                    continue;
+                }
+            }
+            modules.push(SelectedModule {
+                abs_path,
+                rel_path,
+                content_hash: String::new(),
+                conftests,
+                items: Vec::new(),
+                node_selectors: explicit_sels,
+                parse_error: None,
+                needs_runtime_collection: true,
+                has_dynamic_xdist_group: false,
+                kind,
+            });
+            continue;
+        }
+
+        let disc = discoveries.remove(&abs_path).unwrap();
         if let Some(ref err) = disc.parse_error {
             parse_errors.push((disc.file_rel.clone(), err.clone()));
             modules.push(SelectedModule {
@@ -336,6 +444,7 @@ pub fn discover_tests(
                 parse_error: Some(err.clone()),
                 needs_runtime_collection: false,
                 has_dynamic_xdist_group: false,
+                kind,
             });
             continue;
         }
@@ -381,7 +490,8 @@ pub fn discover_tests(
         };
 
         let mut selected_items = Vec::new();
-        let mut needs_runtime = disc.has_generate_tests_hook
+        let mut needs_runtime = kind.has_doctests()
+            || disc.has_generate_tests_hook
             || disc.has_module_level_skip
             || has_conftest_generate_hook
             || has_autouse_param_fx
@@ -490,7 +600,15 @@ pub fn discover_tests(
             selected_items.push(item);
         }
 
-        if !selected_items.is_empty() || disc.has_generate_tests_hook {
+        let keep_for_doctests = kind.has_doctests()
+            && lastfailed_set.as_ref().map_or(true, |lf_set| {
+                let prefix = format!("{}::", disc.file_rel);
+                lf_set
+                    .iter()
+                    .any(|id| id == &disc.file_rel || id.starts_with(&prefix))
+            });
+
+        if !selected_items.is_empty() || disc.has_generate_tests_hook || keep_for_doctests {
             if !disc.pytest_plugins.is_empty() || disc.has_dynamic_pytest_plugins {
                 fallback_signals.module_pytest_plugins.push((
                     disc.file_rel.clone(),
@@ -544,6 +662,17 @@ pub fn discover_tests(
             }
             let has_dynamic_xdist_group = disc.has_dynamic_pytestmark
                 || selected_items.iter().any(|it| it.has_dynamic_xdist_group);
+            // If every regular Python test in this file was statically filtered out (e.g. by
+            // `-k`, `-m`, `--lf`, or explicit doctest node selector), downgrade to `DoctestModule`
+            // so the worker collects only doctests and does not re-collect deselected regular tests.
+            let effective_kind = if kind == ModuleKind::PythonTestAndDoctest
+                && selected_items.is_empty()
+                && !disc.has_generate_tests_hook
+            {
+                ModuleKind::DoctestModule
+            } else {
+                kind
+            };
             modules.push(SelectedModule {
                 abs_path,
                 rel_path: disc.file_rel,
@@ -554,6 +683,7 @@ pub fn discover_tests(
                 parse_error: None,
                 needs_runtime_collection: needs_runtime,
                 has_dynamic_xdist_group,
+                kind: effective_kind,
             });
         }
     }

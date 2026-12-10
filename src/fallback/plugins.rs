@@ -110,6 +110,7 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "helpconfig"
             | "reports"
             | "recwarn"
+            | "doctest"
             | "subtests-plugin"
     )
 }

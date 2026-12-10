@@ -54,6 +54,8 @@ pub struct KytoConfig {
     pub asyncio_default_fixture_loop_scope: Option<String>,
     pub asyncio_default_test_loop_scope: Option<String>,
     pub anyio_mode: Option<String>,
+    pub doctest_optionflags: Vec<String>,
+    pub doctest_encoding: String,
     pub ini_values: HashMap<String, serde_json::Value>,
     pub coverage: CoverageFileConfig,
 }
@@ -113,6 +115,8 @@ impl Default for KytoConfig {
             asyncio_default_fixture_loop_scope: None,
             asyncio_default_test_loop_scope: None,
             anyio_mode: None,
+            doctest_optionflags: vec!["ELLIPSIS".into()],
+            doctest_encoding: "utf-8".into(),
             ini_values: HashMap::new(),
             coverage: CoverageFileConfig::default(),
         }

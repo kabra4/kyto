@@ -118,6 +118,7 @@ pub fn collect_dynamic_modules(
             conftests: job.conftests,
             allowed_base_nodeids: job.allowed_base_nodeids,
             node_selectors: job.node_selectors,
+            kind: job.kind,
         })?;
         loop {
             match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {

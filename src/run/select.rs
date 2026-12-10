@@ -2,6 +2,7 @@
 
 use crate::discover;
 use crate::expr::FilterExpr;
+use crate::protocol::ModuleKind;
 
 /// Fine-grained `-k`, `--deselect` and explicit node selector check on a statically expanded
 /// node id.
@@ -62,9 +63,14 @@ pub(super) fn apply_static_deselect(
             discovery.static_selected_count = discovery.static_selected_count.saturating_sub(n);
             false
         });
-        // An empty item list tells the worker to collect the whole module, so drop it.
+        // An empty item list tells the worker to collect the whole module, so drop it
+        // (or downgrade to `DoctestModule` if the file also collects doctests).
         if before > 0 && m.items.is_empty() && m.parse_error.is_none() {
-            emptied.push(idx);
+            if m.kind == ModuleKind::PythonTestAndDoctest {
+                m.kind = ModuleKind::DoctestModule;
+            } else {
+                emptied.push(idx);
+            }
         }
     }
     for idx in emptied.into_iter().rev() {

@@ -36,6 +36,7 @@ class _RunnerCommandsMixin:
                 allowed_base_nodeids=cmd.get("allowed_base_nodeids", []),
                 node_selectors=cmd.get("node_selectors", []),
                 apply_hooks=True,
+                kind=cmd.get("kind", "python_test"),
             )
             self.send(
                 {
@@ -96,6 +97,7 @@ class _RunnerCommandsMixin:
                     allowed_base_nodeids=m.get("allowed_base_nodeids", []),
                     node_selectors=m.get("node_selectors", []),
                     apply_hooks=False,
+                    kind=m.get("kind", "python_test"),
                 )
                 all_nodes.extend(nodes)
                 total_deselected += desel
@@ -137,6 +139,8 @@ class _RunnerCommandsMixin:
             rel_path = m["rel_path"]
             try:
                 self._load_conftests(m.get("conftests", []))
+                if m.get("kind") == "doctest_textfile":
+                    continue
                 mod = self._load_test_module(m["abs_path"], m.get("rewritten_source"))
             except self.skipped_types:
                 continue
@@ -227,6 +231,7 @@ class _RunnerCommandsMixin:
                 allowed_base_nodeids=cmd.get("allowed_base_nodeids", []),
                 node_selectors=cmd.get("node_selectors", []),
                 apply_hooks=True,
+                kind=cmd.get("kind", "python_test"),
             )
         except self.skipped_types as exc:
             if not self._is_module_level_skip_allowed(exc):
@@ -326,6 +331,7 @@ class _RunnerCommandsMixin:
                     allowed_base_nodeids=m.get("allowed_base_nodeids", []),
                     node_selectors=m.get("node_selectors", []),
                     apply_hooks=False,
+                    kind=m.get("kind", "python_test"),
                 )
                 all_nodes.extend(nodes)
                 total_deselected += desel
@@ -463,6 +469,7 @@ class _RunnerCommandsMixin:
                         allowed_base_nodeids=m.get("allowed_base_nodeids", []),
                         node_selectors=m.get("node_selectors", []),
                         apply_hooks=False,
+                        kind=m.get("kind", "python_test"),
                     )
                     all_nodes.extend(nodes)
                     total_deselected += desel
@@ -493,6 +500,7 @@ class _RunnerCommandsMixin:
                         allowed_base_nodeids=m.get("allowed_base_nodeids", []),
                         node_selectors=m.get("node_selectors", []),
                         apply_hooks=True,
+                        kind=m.get("kind", "python_test"),
                     )
                     self._collected_modules_cache[rel_path] = {n.nodeid: n for n in nodes}
                     total_deselected += desel
@@ -536,6 +544,7 @@ class _RunnerCommandsMixin:
                             allowed_base_nodeids=m.get("allowed_base_nodeids", []),
                             node_selectors=m.get("node_selectors", []),
                             apply_hooks=False,
+                            kind=m.get("kind", "python_test"),
                         )
                         all_nodes.extend(nodes)
                     except BaseException:
@@ -565,6 +574,7 @@ class _RunnerCommandsMixin:
                         allowed_base_nodeids=m.get("allowed_base_nodeids", []),
                         node_selectors=m.get("node_selectors", []),
                         apply_hooks=True,
+                        kind=m.get("kind", "python_test"),
                     )
                     self._collected_modules_cache[rel_path] = {n.nodeid: n for n in nodes}
                     if desel > 0:

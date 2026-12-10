@@ -373,32 +373,26 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     );
     assert!(!eb.contains("falling back to pytest"), "STDERR:\n{eb}");
 
-    // 2. Unsupported CLI flag `--doctest-modules` delegates cleanly to pytest and runs doctests!
-    let tmp_doc = temp_dir();
+    // 2. Unsupported CLI flag `--runxfail` delegates cleanly to pytest!
+    let tmp_rxf = temp_dir();
     fs::write(
-        tmp_doc.path().join("math_doc.py"),
-        r#"def add(a, b):
-    """
-    >>> add(2, 3)
-    5
-    """
-    return a + b
-"#,
+        tmp_rxf.path().join("test_rxf.py"),
+        "import pytest\n\n@pytest.mark.xfail(reason='ignored under --runxfail')\ndef test_passes():\n    assert 2 + 3 == 5\n",
     )
     .unwrap();
-    let out_doc = Command::new(kyto_bin())
-        .args(["--python", &py_exe, "--doctest-modules", "--no-cache", "--color=no"])
-        .arg(tmp_doc.path())
+    let out_rxf = Command::new(kyto_bin())
+        .args(["--python", &py_exe, "--runxfail", "--no-cache", "--color=no"])
+        .arg(tmp_rxf.path())
         .output()
         .unwrap();
-    let sdoc = String::from_utf8_lossy(&out_doc.stdout);
-    let edoc = String::from_utf8_lossy(&out_doc.stderr);
-    assert!(out_doc.status.success(), "STDOUT:\n{sdoc}\nSTDERR:\n{edoc}");
+    let srxf = String::from_utf8_lossy(&out_rxf.stdout);
+    let erxf = String::from_utf8_lossy(&out_rxf.stderr);
+    assert!(out_rxf.status.success(), "STDOUT:\n{srxf}\nSTDERR:\n{erxf}");
     assert!(
-        edoc.contains("falling back to pytest") && edoc.contains("--doctest-modules"),
-        "STDERR:\n{edoc}"
+        erxf.contains("falling back to pytest") && erxf.contains("--runxfail"),
+        "STDERR:\n{erxf}"
     );
-    assert!(sdoc.contains("1 passed"), "STDOUT:\n{sdoc}");
+    assert!(srxf.contains("1 passed"), "STDOUT:\n{srxf}");
 
     // 2b. Explicit `-p <plugin>` and `PYTEST_PLUGINS` delegate cleanly to pytest
     let tmp_p = temp_dir();
