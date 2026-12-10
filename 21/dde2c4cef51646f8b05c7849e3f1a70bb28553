@@ -1,0 +1,154 @@
+src/python/kyto_worker/django_plugin.py
+  s_75f014a2c4335d::t_2d9230cb079a50 1-1358
+tests/integration/django.rs
+  s_75f014a2c4335d::t_63c205254a32e4 1-532
+  s_75f014a2c4335d::t_5a471d9feaf33a 533-585
+.github/workflows/ci.yml
+  s_75f014a2c4335d::t_6cdadedddea09a 41-47
+README.md
+  s_75f014a2c4335d::t_5d03ab7abf9d83 32,123-124,155,241,251
+ci/Dockerfile
+  s_75f014a2c4335d::t_da2f1021efcda7 2,4-5,8
+ci/local.sh
+  s_75f014a2c4335d::t_e9e5a9784cdcc6 26,28-29,31
+docs/plugin-roadmap.md
+  s_75f014a2c4335d::t_4381db5327feb9 57
+src/cli/args.rs
+  s_75f014a2c4335d::t_c4685f5b513799 6-7,9,106-141,419-433
+src/cli/mod.rs
+  s_75f014a2c4335d::t_ad9b8f4651af81 13
+src/cli/options.rs
+  s_75f014a2c4335d::t_9a82d8a68eb041 172-173
+src/cli/parse.rs
+  s_75f014a2c4335d::t_0b1dd624ae677e 109-114,173-175
+src/cli/tests.rs
+  s_75f014a2c4335d::t_42b1ccbc892658 69-72,233-237,239-243,272-275,282-286
+src/coverage/mod.rs
+  s_75f014a2c4335d::t_d8c2a00e198087 104-108,131,176
+src/discover/hooks.rs
+  s_75f014a2c4335d::t_5223795c09bae7 55-58
+src/discover/mod.rs
+  s_75f014a2c4335d::t_dd32e532733f37 59-61,78,186-187,418-421,520,534-536,561-562,567,574-578,595-596
+src/discover/parametrize.rs
+  s_75f014a2c4335d::t_7a4ce2039035cc 13-24,34-43,45-50,52-53,55-57,180-184
+src/discover/parse.rs
+  s_75f014a2c4335d::t_296e99debbbba9 230-235,369-372,375-380,506-509,574-593,595-605,671-674,676-687,693-696
+src/discover/skip.rs
+  s_75f014a2c4335d::t_cafcc57921b0cd 13,77
+src/discover/walk.rs
+  s_75f014a2c4335d::t_b1b83eedeaf9ca 124-133,182-184
+src/fallback/checks.rs
+  s_75f014a2c4335d::t_a6c12878a29820 58-61,63,73-75,79-82,124-128,131-140,558,564-566,568-569,571-585,617-619,625-627,637-645,661-662,687-689
+src/fallback/plugins.rs
+  s_75f014a2c4335d::t_ef284845df053a 89-90,337-340,353,363-370
+src/fallback/scan.rs
+  s_75f014a2c4335d::t_942f27c28209fe 224-225,287-291,346-348
+src/ipc.rs
+  s_75f014a2c4335d::t_60aac499b5a297 67-68
+src/protocol.rs
+  s_75f014a2c4335d::t_0e499b77da7d49 23-47,68-71,102-103,231-232
+src/python/kyto_worker/config.py
+  s_75f014a2c4335d::t_7f45617a8093d0 61-64
+src/python/kyto_worker/django_asserts.py
+  s_75f014a2c4335d::t_9ab708bfe743a9 1-36
+src/python/kyto_worker/django_shim.py
+  s_75f014a2c4335d::t_9caffd9eef22cc 1-61
+src/python/kyto_worker/nodes.py
+  s_75f014a2c4335d::t_30cb8f50575f23 248-256
+src/python/kyto_worker/plugins.py
+  s_75f014a2c4335d::t_085c0d5b05524e 23
+src/python/kyto_worker/runner.py
+  s_75f014a2c4335d::t_6ee094f9a18ef6 16,193-195
+src/python/kyto_worker/runner_builtins.py
+  s_75f014a2c4335d::t_524c42952ebab6 274-277
+src/python/kyto_worker/runner_execute.py
+  s_75f014a2c4335d::t_cff564cd0fa751 643-644
+src/python/kyto_worker/runner_init.py
+  s_75f014a2c4335d::t_7c4f6efc5f8488 16-17,68-73,191-193,247-248,262-265,304-305,318-320,481-489
+src/python/kyto_worker/runner_xunit.py
+  s_75f014a2c4335d::t_70f48570885096 9,185-190,215-217
+src/reporter/junit.rs
+  s_75f014a2c4335d::t_6530504e395df9 17,50-51
+src/reporter/summary.rs
+  s_75f014a2c4335d::t_ce38adffba6688 375-378,408-411
+src/reporter/terminal.rs
+  s_75f014a2c4335d::t_dc98b4da2eecfa 47
+src/rewrite.rs
+  s_75f014a2c4335d::t_32e3037ae4e0ce 17-19
+src/run/addopts.rs
+  s_75f014a2c4335d::t_a14ef1e6be69cc 20-31,69,196-197,213-239,616-618,801-806,873-919
+src/run/collect_only.rs
+  s_75f014a2c4335d::t_2bf5f76183fe2a 14,38,93,95-116,118,193
+src/run/fixtures.rs
+  s_75f014a2c4335d::t_fb256e6d52ff01 11,36,77
+src/run/mod.rs
+  s_75f014a2c4335d::t_3d4f1f50fbd261 26,34,43,175-180,193,208,329-336,490,522,569-571,597-598,653,670-672,843-845,963-994
+src/run/seed.rs
+  s_75f014a2c4335d::t_5df0677f2e8fd4 41-43
+src/worker/collect.rs
+  s_75f014a2c4335d::t_f87e1b0e9398d1 14,30,67,108-115,196-203,264-271
+src/worker/config.rs
+  s_75f014a2c4335d::t_8a7ad38406e71a 13,104,133,250
+src/worker/pool.rs
+  s_75f014a2c4335d::t_6a873e180bf602 150,282-283,312-314,618-619,640-642,680-681,862-869,1015-1016,1122-1125,1238-1239,1292-1294,1580
+src/worker/process.rs
+  s_75f014a2c4335d::t_49b0d87b7503ea 93-96,273,363-366
+src/worker/schedule.rs
+  s_75f014a2c4335d::t_da474a39bae13e 157-161,164-167,311-315,345-349
+src/worker/script.rs
+  s_75f014a2c4335d::t_50465a9683b1cb 34-36
+src/worker/session.rs
+  s_75f014a2c4335d::t_828146bc1360ba 37-44
+tests/integration/assertions.rs
+  s_75f014a2c4335d::t_fcde49cc752c65 52-59,67-70,201-204,213-216,218-221
+tests/integration/async_parity.rs
+  s_75f014a2c4335d::t_cdfeef818868dc 92-95,157-161,416-419,549-560,570-574,628-632,737-741,786-791
+tests/integration/builtin_plugins.rs
+  s_75f014a2c4335d::t_86c887e21afd1b 254-257,262-267,286-289,366-377
+tests/integration/conftest_hooks.rs
+  s_75f014a2c4335d::t_c2e5de3b7b6dec 74,200-204,296-299,302-305,316-319
+tests/integration/coverage.rs
+  s_75f014a2c4335d::t_8aafb56e1c84b1 119-122
+tests/integration/doctests.rs
+  s_75f014a2c4335d::t_2298f74a124ff9 73,124-130,152-159,180-187,230-234,245-248,284-291,293-296,403-406,473-476,480-485,492-495,499-505,512-515,568-571,697-700
+tests/integration/doctor.rs
+  s_75f014a2c4335d::t_ea60f5208cf231 21-24,34-38,67-70,89-92,103-106
+tests/integration/fallback.rs
+  s_75f014a2c4335d::t_7a87d757a8ad34 128-135,165-168,176-182,356-359,403-409,435-442,472,476,491-492,495-502,508-511,514,517,521,597-600
+tests/integration/fixtures.rs
+  s_75f014a2c4335d::t_6d55274dfcd3f7 171-174,270-273,278-281,349-352,574-577
+tests/integration/import_modes.rs
+  s_75f014a2c4335d::t_6f0b735ddaa8e0 90-99,113-117
+tests/integration/interop.rs
+  s_75f014a2c4335d::t_ce3c987029d7ae 202-205
+tests/integration/ipc_signals.rs
+  s_75f014a2c4335d::t_1c29b96fa764f6 115-118
+tests/integration/main.rs
+  s_75f014a2c4335d::t_5cb938d434c4ac 10
+tests/integration/regressions.rs
+  s_75f014a2c4335d::t_c9629966c748b3 115-117,284-289,305-309
+tests/integration/reporting.rs
+  s_75f014a2c4335d::t_85282c85043428 57-64,66-73,88-91,121-128,132-138,145-148
+tests/integration/runner.rs
+  s_75f014a2c4335d::t_14a2feb025738d 68-71,106-109,112-115,148-151,183-186
+tests/integration/warnings.rs
+  s_75f014a2c4335d::t_676c40597f2f11 52-55,57-64,73-76
+tests/integration/xdist_scheduling.rs
+  s_75f014a2c4335d::t_6d47667a3bc2df 133-134,521-522,575-578,649-650,747-748,1037-1048,1052-1055,1074,1076-1083,1142-1151,1163-1172,1236-1239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "21dde2c4cef51646f8b05c7849e3f1a70bb28553",
+  "prompts": {},
+  "sessions": {
+    "s_75f014a2c4335d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f45c68e1-3716-47be-8b5c-c17c9b94f731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
