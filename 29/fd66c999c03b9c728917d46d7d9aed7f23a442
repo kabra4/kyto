@@ -1,0 +1,19 @@
+README.md
+  s_346a51389103d9::t_b313b5b9f8910a 247,249,262-265,268,271-281,283-286
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "29fd66c999c03b9c728917d46d7d9aed7f23a442",
+  "prompts": {},
+  "sessions": {
+    "s_346a51389103d9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3cdd0c10-c9e3-49b6-a7cf-25c90c19c511",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
