@@ -203,6 +203,10 @@ class _WorkerRunner(
         self._django_plugin: Optional[DjangoPlugin] = None
         # Built-in `pytest-recording` / `pytest-vcr` plugin (set in `handle_init` when active)
         self._vcr_plugin: Optional[Any] = None
+        # Built-in HTTP / time mocking plugins (set in `handle_init` from the installed ones)
+        self._mock_plugins: List[Any] = []
+        # (mark, fixture): a test with the mark requests the fixture before all others
+        self._marker_fixtures: List[Tuple[str, str]] = []
 
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()

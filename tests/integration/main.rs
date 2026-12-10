@@ -17,6 +17,7 @@ mod fixtures;
 mod import_modes;
 mod interop;
 mod ipc_signals;
+mod mocking;
 mod pytest_flags;
 mod random_order;
 mod regressions;

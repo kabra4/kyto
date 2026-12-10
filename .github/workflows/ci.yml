@@ -39,8 +39,8 @@ jobs:
           cache: pip
           cache-dependency-path: .github/workflows/ci.yml
       - name: Install pytest, Django and vcrpy for parity checks
-        # pytest-django, pytest-recording and pytest-vcr go to side dirs: only their own tests put
-        # them on PYTHONPATH.
+        # pytest-django, pytest-recording, pytest-vcr and the HTTP / time mocking plugins go to
+        # side dirs: only their own tests put them on PYTHONPATH.
         shell: bash
         run: |
           python -m pip install pytest django vcrpy
@@ -48,7 +48,12 @@ jobs:
           python -m pip install --no-deps --target "$RUNNER_TEMP/vcr-plugins/pytest-recording" pytest-recording
           python -m pip install --no-deps --target "$RUNNER_TEMP/vcr-plugins/pytest-vcr" pytest-vcr
           echo "KYTO_TEST_PYTEST_DJANGO_DIR=$RUNNER_TEMP/pytest-django" >> "$GITHUB_ENV"
+          python -m pip install --target "$RUNNER_TEMP/mock-plugins/libs" responses requests-mock respx httpx time-machine freezegun
+          for p in pytest-responses pytest-freezer pytest-freezegun; do
+            python -m pip install --no-deps --target "$RUNNER_TEMP/mock-plugins/$p" "$p"
+          done
           echo "KYTO_TEST_VCR_PLUGINS_DIR=$RUNNER_TEMP/vcr-plugins" >> "$GITHUB_ENV"
+          echo "KYTO_TEST_MOCK_PLUGINS_DIR=$RUNNER_TEMP/mock-plugins" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable

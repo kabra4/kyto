@@ -278,6 +278,7 @@ impl WorkerProcess {
             doctest_disabled: cfg.doctest_disabled,
             django: cfg.django.clone(),
             vcr: cfg.vcr.clone(),
+            mock_plugins: cfg.mock_plugins.clone(),
         })?;
 
         loop {

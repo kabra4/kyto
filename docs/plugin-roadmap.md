@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, and `pytest-vcr`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, and `pytest-freezegun`.
 
 ---
 
@@ -42,13 +42,13 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
   - [ ] **`pytest-flakefinder`** (`pytorch`) — Repeat tests N times to detect flakes.
   - [ ] **`pytest-picked`** (`home-assistant`) — Run tests for git-modified files (aligns with planned `--affected`).
   - [ ] **`pytest-forked`** (`vllm`) — Per-test subprocess isolation (`--forked`).
-- [ ] **HTTP & time mocking plugins**:
+- [x] **HTTP & time mocking plugins**:
   - [x] **`pytest-recording`** / **`pytest-vcr`** — VCR.py cassettes from `@pytest.mark.vcr` (vcrpy records and replays), their fixtures, flags and marks, `pytest_recording_configure`, and `--block-network` / `block_network` socket and pycurl blocking.
-  - [ ] **`responses`** (`langchain`, `vllm`, `sentry`)
-  - [ ] **`requests-mock`** (`langchain`, `home-assistant`)
-  - [ ] **`respx`** (`home-assistant`)
-  - [ ] **`time-machine`** (`sentry`)
-  - [ ] **`pytest-freezer`** (`home-assistant`)
+  - [x] **`responses`** (`langchain`, `vllm`, `sentry`) — pytest-responses: every test runs under `responses` unless marked `withoutresponses`; `responses` fixture.
+  - [x] **`requests-mock`** (`langchain`, `home-assistant`) — `requests_mock` fixture, `requests_mock_case_sensitive` ini.
+  - [x] **`respx`** (`home-assistant`) — `respx_mock` fixture configured by the `respx` mark.
+  - [x] **`time-machine`** (`sentry`) — `time_machine` fixture and mark.
+  - [x] **`pytest-freezer`** (`home-assistant`) — `freezer` fixture and `freeze_time` mark; `pytest-freezegun` too. Frozen clocks don't reach kyto's test timing.
 
 ### Medium Priority — High Ecosystem Demand, Larger Effort
 
@@ -76,6 +76,6 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 
 Before implementing these natively, adding them to `DORMANT_PLUGINS` in `src/fallback/plugins.rs` prevents unnecessary fallback when they are installed in a test environment but unused during a given run:
 
-- [ ] **`pytest-freezer`** (`src/fallback/plugins.rs` currently lists `pytest-freezegun`, not `pytest-freezer`)
-- [ ] **`requests-mock`** (`responses`, `respx`, and `pytest-httpx` are already dormant, but `requests-mock` is not)
+- [x] **`pytest-freezer`** — now built in (see above).
+- [x] **`requests-mock`** — now built in, with `responses` and `respx` (see above).
 - [ ] **`pytest-codspeed`** (dormant unless `--codspeed` or `benchmark` fixture is used)

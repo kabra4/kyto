@@ -280,6 +280,9 @@ class _RunnerBuiltinFixturesMixin:
         if vcr_plugin is not None:
             builtins.update(vcr_plugin.make_fixtures())
 
+        for mock_plugin in getattr(self, "_mock_plugins", None) or ():
+            builtins.update(mock_plugin.make_fixtures())
+
         return builtins
 
     def _register_builtin_filter_plugin(self) -> None:

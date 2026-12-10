@@ -465,6 +465,11 @@ pub struct Cli {
     #[arg(skip)]
     pub vcr_plugin: Option<String>,
 
+    /// Active built-in HTTP / time mocking plugins (normalized distribution names), set after
+    /// the plugin scan.
+    #[arg(skip)]
+    pub mock_plugins: Vec<String>,
+
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,

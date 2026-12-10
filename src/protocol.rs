@@ -270,6 +270,10 @@ pub enum HostCommand {
         django: DjangoOptions,
         #[serde(default)]
         vcr: VcrOptions,
+        /// Built-in HTTP / time mocking plugins that are installed and active (normalized
+        /// distribution names, e.g. `respx`, `pytest-freezer`).
+        #[serde(default)]
+        mock_plugins: Vec<String>,
     },
     CollectModule {
         rel_path: String,
