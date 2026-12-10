@@ -37,6 +37,11 @@ fn needs_session_collect(cfg: &WorkerRuntimeConfig) -> bool {
         || cfg.has_scoped_parametrized_fixture
         || cfg.stepwise_start.is_some()
         || (cfg.randomly_seed.is_some() && cfg.randomly_reorganize)
+        || (cfg.random_order_seed.is_some()
+            && cfg
+                .random_order_bucket
+                .as_deref()
+                .is_some_and(|b| b != "none"))
 }
 
 /// Execute all selected modules across a pool of warm Python worker processes,

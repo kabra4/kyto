@@ -341,6 +341,19 @@ pub struct Cli {
     #[arg(long = "randomly-dont-reset-seed")]
     pub randomly_dont_reset_seed: bool,
 
+    /// Randomise test order within buckets (pytest-random-order compatibility)
+    #[arg(long = "random-order")]
+    pub random_order: bool,
+
+    /// Bucket to shuffle tests within: global, package, module (default), class, parent,
+    /// grandparent, none. Turns random order on.
+    #[arg(long = "random-order-bucket", value_name = "BUCKET")]
+    pub random_order_bucket: Option<String>,
+
+    /// Seed for --random-order. Turns random order on.
+    #[arg(long = "random-order-seed", value_name = "SEED")]
+    pub random_order_seed: Option<String>,
+
     /// Path to Python interpreter to use for test workers
     #[arg(long = "python", value_name = "PATH", env = "KYTO_PYTHON")]
     pub python: Option<PathBuf>,
@@ -612,6 +625,21 @@ impl Cli {
 
     pub fn randomly_enabled(&self) -> bool {
         self.randomly || self.randomly_seed.is_some()
+    }
+
+    /// pytest-random-order is on with `--random-order` or an explicit bucket or seed.
+    pub fn random_order_enabled(&self) -> bool {
+        self.random_order || self.random_order_bucket.is_some() || self.random_order_seed.is_some()
+    }
+
+    /// True when resolved pytest-random-order options reorder tests (`--random-order-bucket=none`
+    /// keeps the order).
+    pub fn random_order_shuffles(&self) -> bool {
+        self.random_order_seed.is_some()
+            && self
+                .random_order_bucket
+                .as_deref()
+                .is_some_and(|b| b != "none")
     }
 
     pub fn resolve_doctest_report(&self) -> Result<DoctestReport, String> {

@@ -35,7 +35,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 - [ ] **Rust scheduler / runner / reporter plugins**:
   - [x] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting. Built in, from the CLI and `addopts`, with the plugin's sha256 split, applied before `-k` / `-m` / `--deselect` as in pytest.
   - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.
-  - [ ] **`pytest-random-order`** (`transformers`) — Alternative to built-in `pytest-randomly`.
+  - [x] **`pytest-random-order`** (`transformers`) — Built in: `--random-order`, `--random-order-bucket` (all 7 buckets), `--random-order-seed`, `@pytest.mark.random_order(disabled=True)`, header lines; the same seed gives the plugin's order. With `--randomly` on too, random-order shuffles after it (as in pytest).
   - [ ] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`.
   - [x] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold: `--fail-slow`, `--fail-slow-setup`, `@pytest.mark.fail_slow` / `fail_slow_setup`.
   - [ ] **`pytest-json-report`** (`sentry`) — Structured JSON test report output.

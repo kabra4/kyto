@@ -26,6 +26,7 @@ _BUILTIN_MARKERS = frozenset(
         "xdist_group",
         "fail_slow",
         "fail_slow_setup",
+        "random_order",
     }
 )
 
