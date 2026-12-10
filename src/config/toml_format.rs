@@ -204,6 +204,39 @@ impl KytoConfig {
         if let Some(v) = toml_string_list(tbl.get("fallback_ignore_plugins")) {
             self.fallback_ignore_plugins = v;
         }
+        if let Some(s) = tbl.get("asyncio_mode").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.asyncio_mode = Some(s.to_string());
+            }
+        }
+        if let Some(b) = toml_bool(tbl.get("asyncio_debug")) {
+            self.asyncio_debug = b;
+        }
+        if let Some(s) = tbl
+            .get("asyncio_default_fixture_loop_scope")
+            .and_then(|v| v.as_str())
+        {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.asyncio_default_fixture_loop_scope = Some(s.to_string());
+            }
+        }
+        if let Some(s) = tbl
+            .get("asyncio_default_test_loop_scope")
+            .and_then(|v| v.as_str())
+        {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.asyncio_default_test_loop_scope = Some(s.to_string());
+            }
+        }
+        if let Some(s) = tbl.get("anyio_mode").and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                self.anyio_mode = Some(s.to_string());
+            }
+        }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
                 for item in arr {

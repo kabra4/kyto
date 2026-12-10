@@ -147,7 +147,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Test randomization (`--randomly`, `--randomly-seed`) | `pytest-randomly` | Built-in |
 | Environment rules (`env` in `pyproject.toml` / `pytest.ini`) | `pytest-env` | Built-in |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
-| Async tests/fixtures & `unittest.IsolatedAsyncioTestCase` | `unittest` / native `async` | Built-in |
+| Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
 
 ---
 
@@ -240,7 +240,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
 - [x] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, `pytest_runtest_logstart`/`logfinish`/`logreport`, hook wrappers, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary` (`pytest_collect_file` still falls back to pytest: kyto collects only Python test files)
 - [ ] **xdist scheduling parity** — `--dist loadscope|loadfile|loadgroup` and `@pytest.mark.xdist_group`
-- [ ] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes and `asyncio_mode = "auto" | "strict"`
+- [x] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes (`function`/`class`/`module`/`package`/`session`), `asyncio_mode` / `anyio_mode` (`auto` | `strict`), `asyncio_default_{fixture,test}_loop_scope`, `--asyncio-debug`, `contextvars`, `event_loop_policy`, `anyio_backend` (asyncio & Trio), and port fixtures
 - [ ] **Doctests** — `--doctest-modules` and `--doctest-glob`
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned
 - [ ] **IDE setup guides** — VS Code and PyCharm; plus tox, nox, pre-commit and GitHub Actions recipes

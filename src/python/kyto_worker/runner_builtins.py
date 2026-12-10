@@ -3,9 +3,20 @@
 from __future__ import annotations
 
 import pathlib
+import socket
 import sys
 from typing import TYPE_CHECKING, Dict, List
 
+from kyto_worker.async_runtime import (
+    VALID_LOOP_SCOPES,
+    _FreePortFactory,
+    _extract_anyio_backend_and_options,
+    _get_available_anyio_backends,
+    _get_event_loop_policy,
+    _make_unused_port_factory,
+    _scoped_asyncio_runner_ctx,
+    _unused_port,
+)
 from kyto_worker.capture import _CapFD, _CapSys
 from kyto_worker.fixtures import _FixtureDef
 from kyto_worker.log_capture import _CapLog
@@ -125,7 +136,7 @@ class _RunnerBuiltinFixturesMixin:
             """Session-scoped fixture that returns the session's :class:`pytest.Config` object."""
             return self.config_obj
 
-        return {
+        builtins: Dict[str, _FixtureDef] = {
             "tmp_path_factory": _FixtureDef("tmp_path_factory", fx_tmp_path_factory, scope="session", is_builtin=True),
             "tmp_path": _FixtureDef("tmp_path", fx_tmp_path, scope="function", is_builtin=True),
             "tmpdir_factory": _FixtureDef("tmpdir_factory", fx_tmpdir_factory, scope="session", is_builtin=True),
@@ -144,6 +155,96 @@ class _RunnerBuiltinFixturesMixin:
             "subtests": _FixtureDef("subtests", fx_subtests, scope="function", is_builtin=True),
             "pytestconfig": _FixtureDef("pytestconfig", fx_pytestconfig, scope="session", is_builtin=True),
         }
+
+        if not getattr(self, "asyncio_disabled", False):
+            def fx_event_loop_policy():
+                """Return an instance of the policy used to create asyncio event loops."""
+                return _get_event_loop_policy()
+
+            builtins["event_loop_policy"] = _FixtureDef(
+                "event_loop_policy", fx_event_loop_policy, scope="session", is_builtin=True
+            )
+
+            def _make_scoped_runner_fx(scope_name: str):
+                def _scoped_runner(event_loop_policy):
+                    """Scoped asyncio.Runner fixture for pytest-asyncio loop scopes."""
+                    with _scoped_asyncio_runner_ctx(event_loop_policy, self.asyncio_debug) as runner:
+                        yield runner
+
+                _scoped_runner.__name__ = f"_{scope_name}_scoped_runner"
+                return _scoped_runner
+
+            for sc in VALID_LOOP_SCOPES:
+                rname = f"_{sc}_scoped_runner"
+                builtins[rname] = _FixtureDef(
+                    rname, _make_scoped_runner_fx(sc), scope=sc, is_builtin=True
+                )
+
+            def fx_unused_tcp_port():
+                """Return an unused localhost TCP port."""
+                return _unused_port(socket.SOCK_STREAM)
+
+            def fx_unused_udp_port():
+                """Return an unused localhost UDP port."""
+                return _unused_port(socket.SOCK_DGRAM)
+
+            def fx_unused_tcp_port_factory():
+                """A factory function producing different unused localhost TCP ports."""
+                return _make_unused_port_factory(socket.SOCK_STREAM)
+
+            def fx_unused_udp_port_factory():
+                """A factory function producing different unused localhost UDP ports."""
+                return _make_unused_port_factory(socket.SOCK_DGRAM)
+
+            builtins["unused_tcp_port"] = _FixtureDef("unused_tcp_port", fx_unused_tcp_port, scope="function", is_builtin=True)
+            builtins["unused_udp_port"] = _FixtureDef("unused_udp_port", fx_unused_udp_port, scope="function", is_builtin=True)
+            builtins["unused_tcp_port_factory"] = _FixtureDef("unused_tcp_port_factory", fx_unused_tcp_port_factory, scope="session", is_builtin=True)
+            builtins["unused_udp_port_factory"] = _FixtureDef("unused_udp_port_factory", fx_unused_udp_port_factory, scope="session", is_builtin=True)
+
+        if not getattr(self, "anyio_disabled", False):
+            def fx_anyio_backend(request: _FixtureRequest):
+                """AnyIO async backend (default: available backends, module-scoped)."""
+                return request.param
+
+            def fx_anyio_backend_name(anyio_backend):
+                """The name of the currently active AnyIO backend."""
+                return _extract_anyio_backend_and_options(anyio_backend)[0]
+
+            def fx_anyio_backend_options(anyio_backend):
+                """The options dict for the currently active AnyIO backend."""
+                return _extract_anyio_backend_and_options(anyio_backend)[1]
+
+            def fx_free_tcp_port_factory():
+                """Return a factory producing unbound TCP ports (AnyIO)."""
+                return _FreePortFactory(socket.SOCK_STREAM)
+
+            def fx_free_udp_port_factory():
+                """Return a factory producing unbound UDP ports (AnyIO)."""
+                return _FreePortFactory(socket.SOCK_DGRAM)
+
+            def fx_free_tcp_port(free_tcp_port_factory):
+                """Return an unbound TCP port (AnyIO)."""
+                return free_tcp_port_factory()
+
+            def fx_free_udp_port(free_udp_port_factory):
+                """Return an unbound UDP port (AnyIO)."""
+                return free_udp_port_factory()
+
+            builtins["anyio_backend"] = _FixtureDef(
+                "anyio_backend",
+                fx_anyio_backend,
+                scope="module",
+                params=list(_get_available_anyio_backends()),
+                is_builtin=True,
+            )
+            builtins["anyio_backend_name"] = _FixtureDef("anyio_backend_name", fx_anyio_backend_name, scope="function", is_builtin=True)
+            builtins["anyio_backend_options"] = _FixtureDef("anyio_backend_options", fx_anyio_backend_options, scope="function", is_builtin=True)
+            builtins["free_tcp_port_factory"] = _FixtureDef("free_tcp_port_factory", fx_free_tcp_port_factory, scope="session", is_builtin=True)
+            builtins["free_udp_port_factory"] = _FixtureDef("free_udp_port_factory", fx_free_udp_port_factory, scope="session", is_builtin=True)
+            builtins["free_tcp_port"] = _FixtureDef("free_tcp_port", fx_free_tcp_port, scope="function", is_builtin=True)
+            builtins["free_udp_port"] = _FixtureDef("free_udp_port", fx_free_udp_port, scope="function", is_builtin=True)
+
+        return builtins
 
     def _register_builtin_filter_plugin(self) -> None:
         runner = self

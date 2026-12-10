@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
-use crate::protocol::{ConftestPayload, HostCommand, TestResultRecord, WorkerEvent};
+use crate::protocol::{ConftestPayload, HostCommand, TestResultRecord, WarningRecord, WorkerEvent};
 
 use super::config::WorkerRuntimeConfig;
 use super::errors::{WorkerFallbackRequired, WorkerInitError};
@@ -35,6 +35,8 @@ pub(super) struct WorkerProcess {
     pub(super) report_header: Vec<String>,
     /// A loaded conftest or plugin implements `pytest_terminal_summary`.
     pub(super) has_terminal_summary: bool,
+    /// Warnings emitted during `handle_init` (e.g. `pytest_configure` / config warnings).
+    pub(super) init_warnings: Vec<WarningRecord>,
 }
 
 /// What a worker sends back when its session is torn down.
@@ -132,6 +134,7 @@ impl WorkerProcess {
             python_version: String::new(),
             report_header: Vec::new(),
             has_terminal_summary: false,
+            init_warnings: Vec::new(),
             pytest_version: None,
         };
 
@@ -229,38 +232,54 @@ impl WorkerProcess {
             showlocals: cfg.showlocals,
             setup_show: cfg.setup_show,
             stepwise_start: cfg.stepwise_start.clone(),
+            asyncio_mode: cfg.asyncio_mode.clone(),
+            asyncio_debug: cfg.asyncio_debug,
+            asyncio_default_fixture_loop_scope: cfg.asyncio_default_fixture_loop_scope.clone(),
+            asyncio_default_test_loop_scope: cfg.asyncio_default_test_loop_scope.clone(),
+            anyio_mode: cfg.anyio_mode.clone(),
+            anyio_active_in_suite: cfg.anyio_active_in_suite,
+            asyncio_disabled: cfg.asyncio_disabled,
+            anyio_disabled: cfg.anyio_disabled,
+            asyncio_explicitly_enabled: cfg.asyncio_explicitly_enabled,
+            anyio_explicitly_enabled: cfg.anyio_explicitly_enabled,
         })?;
 
-        match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
-            ReadEventResult::Event(WorkerEvent::InitOk {
-                report_header,
-                has_terminal_summary,
-            }) => {
-                worker.report_header = report_header;
-                worker.has_terminal_summary = has_terminal_summary;
-                Ok(worker)
-            }
-            ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
-                worker.kill_and_wait();
-                Err(anyhow::Error::new(WorkerFallbackRequired { reason }))
-            }
-            ReadEventResult::Event(WorkerEvent::InitError {
-                message,
-                usage_error,
-            }) => {
-                worker.kill_and_wait();
-                Err(anyhow::Error::new(WorkerInitError {
+        loop {
+            match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
+                ReadEventResult::Event(WorkerEvent::Warning(w)) => {
+                    worker.init_warnings.push(w);
+                }
+                ReadEventResult::Event(WorkerEvent::LiveLog { .. }) => {}
+                ReadEventResult::Event(WorkerEvent::InitOk {
+                    report_header,
+                    has_terminal_summary,
+                }) => {
+                    worker.report_header = report_header;
+                    worker.has_terminal_summary = has_terminal_summary;
+                    return Ok(worker);
+                }
+                ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
+                    worker.kill_and_wait();
+                    return Err(anyhow::Error::new(WorkerFallbackRequired { reason }));
+                }
+                ReadEventResult::Event(WorkerEvent::InitError {
                     message,
                     usage_error,
-                }))
-            }
-            ReadEventResult::Interrupted => {
-                worker.kill_and_wait();
-                bail!("interrupted during worker init");
-            }
-            _ => {
-                worker.kill_and_wait();
-                bail!("Python worker exited unexpectedly during init");
+                }) => {
+                    worker.kill_and_wait();
+                    return Err(anyhow::Error::new(WorkerInitError {
+                        message,
+                        usage_error,
+                    }));
+                }
+                ReadEventResult::Interrupted => {
+                    worker.kill_and_wait();
+                    bail!("interrupted during worker init");
+                }
+                _ => {
+                    worker.kill_and_wait();
+                    bail!("Python worker exited unexpectedly during init");
+                }
             }
         }
     }

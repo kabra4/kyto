@@ -63,8 +63,8 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         | "--migrations"
         | "--liveserver"
         | "--fail-on-template-vars" => Some((&["django", "pytest-django"], "pytest-django")),
-        "--asyncio-mode" => Some((&["asyncio", "pytest-asyncio"], "pytest-asyncio")),
-        "--anyio-backends" => Some((&["anyio"], "anyio")),
+        "--asyncio-mode" | "--asyncio-debug" => Some((&["asyncio", "pytest-asyncio"], "pytest-asyncio")),
+        "--anyio-mode" | "--anyio-backends" => Some((&["anyio"], "anyio")),
         "--snapshot-update" => Some((&["syrupy", "snapshot"], "syrupy / snapshot plugin")),
         "--inline-snapshot" => Some((&["inline-snapshot"], "inline-snapshot")),
         "--vcr-record" | "--record-mode" | "--block-network" | "--disable-recording" => {
@@ -114,9 +114,6 @@ fn check_unsupported_config_options(
         ("django_find_project", &["django", "pytest-django"], "pytest-django"),
         ("django_debug_mode", &["django", "pytest-django"], "pytest-django"),
         ("django_db_setup", &["django", "pytest-django"], "pytest-django"),
-        ("asyncio_mode", &["asyncio", "pytest-asyncio"], "pytest-asyncio"),
-        ("asyncio_default_fixture_loop_scope", &["asyncio", "pytest-asyncio"], "pytest-asyncio"),
-        ("asyncio_default_test_loop_scope", &["asyncio", "pytest-asyncio"], "pytest-asyncio"),
         ("bdd_features_base_dir", &["bdd", "pytest-bdd"], "pytest-bdd"),
         ("qt_api", &["qt", "pytest-qt"], "pytest-qt"),
         ("qt_no_exception_capture", &["qt", "pytest-qt"], "pytest-qt"),
@@ -133,17 +130,6 @@ fn check_unsupported_config_options(
                     "config sets {label} option '{key}'"
                 )));
             }
-        }
-    }
-
-    if let Some(val) = config.ini_values.get("anyio_mode") {
-        if val
-            .as_str()
-            .map(|s| s.trim().eq_ignore_ascii_case("auto"))
-            .unwrap_or(false)
-            && !pctx.is_suppressed("anyio", "anyio")
-        {
-            return Some(FallbackReason::new("config sets anyio_mode = \"auto\""));
         }
     }
 
@@ -426,9 +412,6 @@ fn dormant_plugin_activation_reason(
             return Some(format!("import '{imp}'"));
         }
     }
-    if spec.trigger_on_async && signals.has_async {
-        return Some("async test or fixture".to_string());
-    }
     None
 }
 
@@ -444,15 +427,15 @@ mod tests {
         let pctx = PluginContext::default();
         let scan = PluginScanResult {
             installed: vec![InstalledPlugin {
-                entry_point: "anyio".into(),
-                value: "anyio.pytest_plugin".into(),
-                dist_name: "anyio".into(),
+                entry_point: "respx".into(),
+                value: "respx.plugin".into(),
+                dist_name: "respx".into(),
             }],
             site_packages: Vec::new(),
             pytest_detected: true,
         };
 
-        // Pre-discovery: dormant anyio without CLI/INI activation does NOT trigger
+        // Pre-discovery: dormant respx without CLI/INI activation does NOT trigger
         assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
 
         // Post-discovery: unrelated tests do NOT trigger
@@ -460,11 +443,11 @@ mod tests {
         signals.markers.insert("slow".into());
         assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
 
-        // Post-discovery: `@pytest.mark.anyio` DOES trigger
-        signals.markers.insert("anyio".into());
+        // Post-discovery: `@pytest.mark.respx` DOES trigger
+        signals.markers.insert("respx".into());
         let reason = check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan)
-            .expect("should trigger fallback when @pytest.mark.anyio is used");
-        assert!(reason.detail.contains("anyio"), "reason: {reason}");
+            .expect("should trigger fallback when @pytest.mark.respx is used");
+        assert!(reason.detail.contains("respx"), "reason: {reason}");
     }
 
     #[test]
@@ -529,20 +512,48 @@ mod tests {
             );
         }
 
-        // Third-party plugin options in pytest 9 native config still trigger fallback.
-        let mut cfg_asyncio = KytoConfig::default();
-        cfg_asyncio
+        // Native async plugin options (pytest-asyncio / anyio) no longer trigger fallback.
+        let mut cfg_async = KytoConfig::default();
+        cfg_async
             .ini_values
             .insert("minversion".into(), serde_json::json!("9.0"));
-        cfg_asyncio
-            .ini_values
-            .insert("strict_xfail".into(), serde_json::json!(true));
-        cfg_asyncio
+        cfg_async
             .ini_values
             .insert("asyncio_mode".into(), serde_json::json!("auto"));
-        let reason = check_pre_discovery_fallback(&cli, &cfg_asyncio, &[], &pctx, &scan)
-            .expect("asyncio_mode should still trigger fallback");
-        assert!(reason.detail.contains("asyncio_mode"), "reason: {reason}");
+        cfg_async.ini_values.insert(
+            "asyncio_default_fixture_loop_scope".into(),
+            serde_json::json!("module"),
+        );
+        cfg_async.ini_values.insert(
+            "asyncio_default_test_loop_scope".into(),
+            serde_json::json!("module"),
+        );
+        cfg_async
+            .ini_values
+            .insert("anyio_mode".into(), serde_json::json!("auto"));
+        assert!(
+            check_pre_discovery_fallback(&cli, &cfg_async, &[], &pctx, &scan).is_none(),
+            "native asyncio/anyio config keys should not trigger fallback"
+        );
+
+        // Unsupported third-party plugin options in pytest 9 native config still trigger fallback.
+        let mut cfg_django = KytoConfig::default();
+        cfg_django
+            .ini_values
+            .insert("minversion".into(), serde_json::json!("9.0"));
+        cfg_django
+            .ini_values
+            .insert("strict_xfail".into(), serde_json::json!(true));
+        cfg_django.ini_values.insert(
+            "DJANGO_SETTINGS_MODULE".into(),
+            serde_json::json!("myproj.settings"),
+        );
+        let reason = check_pre_discovery_fallback(&cli, &cfg_django, &[], &pctx, &scan)
+            .expect("DJANGO_SETTINGS_MODULE should still trigger fallback");
+        assert!(
+            reason.detail.contains("DJANGO_SETTINGS_MODULE"),
+            "reason: {reason}"
+        );
     }
 
     #[test]

@@ -111,6 +111,26 @@ pub enum HostCommand {
         setup_show: bool,
         #[serde(default)]
         stepwise_start: Option<String>,
+        #[serde(default)]
+        asyncio_mode: Option<String>,
+        #[serde(default)]
+        asyncio_debug: bool,
+        #[serde(default)]
+        asyncio_default_fixture_loop_scope: Option<String>,
+        #[serde(default)]
+        asyncio_default_test_loop_scope: Option<String>,
+        #[serde(default)]
+        anyio_mode: Option<String>,
+        #[serde(default)]
+        anyio_active_in_suite: bool,
+        #[serde(default)]
+        asyncio_disabled: bool,
+        #[serde(default)]
+        anyio_disabled: bool,
+        #[serde(default)]
+        asyncio_explicitly_enabled: bool,
+        #[serde(default)]
+        anyio_explicitly_enabled: bool,
     },
     CollectModule {
         rel_path: String,

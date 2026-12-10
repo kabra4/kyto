@@ -47,7 +47,7 @@ where
     let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
 
     let mut completed_nodeids: Vec<String> = Vec::new();
-    let mut warnings: Vec<WarningRecord> = Vec::new();
+    let mut warnings: Vec<WarningRecord> = std::mem::take(&mut worker.init_warnings);
     let mut failures_count = results
         .iter()
         .filter(|r| !r.is_subtest && r.outcome.is_failure())

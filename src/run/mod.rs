@@ -30,7 +30,9 @@ use crate::cache::{CacheStore, hash_bytes};
 use crate::cli::{Cli, FallbackMode, TargetSpec};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
-use crate::discover::{IgnoreRules, discover_tests, find_initial_conftests_for_addoption};
+use crate::discover::{
+    AsyncDiscoveryHints, IgnoreRules, discover_tests, find_initial_conftests_for_addoption,
+};
 use crate::expr::FilterExpr;
 use crate::fallback::{
     FallbackReason, PluginContext, PluginScanResult, check_initial_conftests_fallback,
@@ -223,6 +225,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         }
     }
 
+    let asyncio_disabled = pctx.is_disabled("asyncio");
+    let anyio_disabled = pctx.is_disabled("anyio");
+    let asyncio_explicitly_enabled = pctx.is_explicitly_enabled("asyncio");
+    let anyio_explicitly_enabled = pctx.is_explicitly_enabled("anyio");
+
+    if let Err(err_msg) = validate_async_options(&cli, &config, asyncio_disabled, anyio_disabled) {
+        eprintln!("kyto: error: {err_msg}");
+        return Ok(exit_code::USAGE_ERROR);
+    }
+
     // Parse -k and -m expressions early so syntax errors return exit code 4 (UsageError).
     let k_expr = match &cli.keyword {
         Some(s) => match FilterExpr::parse(s) {
@@ -287,6 +299,18 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         None
     };
 
+    let effective_asyncio_mode = cli
+        .asyncio_mode
+        .as_deref()
+        .or(config.asyncio_mode.as_deref());
+    let effective_anyio_mode = cli.anyio_mode.as_deref().or(config.anyio_mode.as_deref());
+    let async_hints = AsyncDiscoveryHints {
+        asyncio_auto: !asyncio_disabled && effective_asyncio_mode != Some("strict"),
+        anyio_auto: !anyio_disabled && effective_anyio_mode == Some("auto"),
+        asyncio_disabled,
+        anyio_disabled,
+    };
+
     let disc_start = Instant::now();
     let mut discovery = match discover_tests(
         &config,
@@ -295,6 +319,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         m_expr.as_ref(),
         lf_filter,
         &ignore_rules,
+        async_hints,
         &mut cache,
     ) {
         Ok(d) => d,
@@ -382,6 +407,25 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     let fallback_auto = fallback_mode == FallbackMode::Auto;
     let suppressed_plugins = pctx.suppressed_list();
+    let anyio_active_in_suite = !anyio_disabled
+        && (effective_anyio_mode.is_some()
+            || discovery.fallback_signals.markers.contains("anyio")
+            || discovery
+                .fallback_signals
+                .requested_fixtures
+                .contains("anyio_backend")
+            || discovery
+                .fallback_signals
+                .defined_fixtures
+                .contains("anyio_backend")
+            || discovery
+                .fallback_signals
+                .requested_fixtures
+                .contains("anyio_backend_name")
+            || discovery
+                .fallback_signals
+                .requested_fixtures
+                .contains("anyio_backend_options"));
 
     if cli.fixtures {
         return run_show_fixtures(
@@ -391,6 +435,11 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             plugin_scan.pytest_detected,
             fallback_auto,
             &suppressed_plugins,
+            anyio_active_in_suite,
+            asyncio_disabled,
+            anyio_disabled,
+            asyncio_explicitly_enabled,
+            anyio_explicitly_enabled,
             &discovery,
             &cache,
             &interrupted,
@@ -413,6 +462,11 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             plugin_scan.pytest_detected,
             fallback_auto,
             &suppressed_plugins,
+            anyio_active_in_suite,
+            asyncio_disabled,
+            anyio_disabled,
+            asyncio_explicitly_enabled,
+            anyio_explicitly_enabled,
             &discovery,
             &cache,
             discovery_dur,
@@ -534,6 +588,11 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         use_session_mode,
         fallback_auto,
         suppressed_plugins.clone(),
+        anyio_active_in_suite,
+        asyncio_disabled,
+        anyio_disabled,
+        asyncio_explicitly_enabled,
+        anyio_explicitly_enabled,
     )?;
     runtime_cfg.stepwise_start = stepwise_plan.as_ref().and_then(|p| p.start.clone());
 
@@ -728,6 +787,53 @@ fn registered_markers(config: &KytoConfig) -> HashSet<&str> {
     set
 }
 
+fn validate_async_options(
+    cli: &Cli,
+    config: &KytoConfig,
+    asyncio_disabled: bool,
+    anyio_disabled: bool,
+) -> std::result::Result<(), String> {
+    const VALID_SCOPES: &[&str] = &["function", "class", "module", "package", "session"];
+    if !asyncio_disabled {
+        if let Some(mode) = cli
+            .asyncio_mode
+            .as_deref()
+            .or(config.asyncio_mode.as_deref())
+            && !matches!(mode, "auto" | "strict")
+        {
+            return Err(format!(
+                "{mode:?} is not a valid asyncio_mode. Valid modes: auto, strict."
+            ));
+        }
+        if let Some(scope) = config.asyncio_default_fixture_loop_scope.as_deref()
+            && scope != "fixture-scope"
+            && !VALID_SCOPES.contains(&scope)
+        {
+            return Err(format!(
+                "{scope:?} is not a valid asyncio_default_fixture_loop_scope. Valid scopes are: {}.",
+                VALID_SCOPES.join(", ")
+            ));
+        }
+        if let Some(scope) = config.asyncio_default_test_loop_scope.as_deref()
+            && !VALID_SCOPES.contains(&scope)
+        {
+            return Err(format!(
+                "{scope:?} is not a valid asyncio_default_test_loop_scope. Valid scopes are: {}.",
+                VALID_SCOPES.join(", ")
+            ));
+        }
+    }
+    if !anyio_disabled
+        && let Some(mode) = cli.anyio_mode.as_deref().or(config.anyio_mode.as_deref())
+        && !matches!(mode, "auto" | "strict")
+    {
+        return Err(format!(
+            "{mode:?} is not a valid anyio_mode. Valid modes: auto, strict."
+        ));
+    }
+    Ok(())
+}
+
 /// Keep in sync with `_BUILTIN_MARKERS` in the worker's `marks.py`.
 const BUILTIN_MARKERS: &[&str] = &[
     "filterwarnings",
@@ -741,4 +847,6 @@ const BUILTIN_MARKERS: &[&str] = &[
     "timeout",
     "flaky",
     "no_cover",
+    "asyncio",
+    "anyio",
 ];

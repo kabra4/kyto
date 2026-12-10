@@ -423,3 +423,55 @@ timeout = "30.5"
     assert!(cfg_dot.xfail_strict);
     assert_eq!(cfg_dot.timeout, Some(12.0));
 }
+
+#[test]
+fn parses_async_options_in_toml_and_ini() {
+    let mut cfg_toml = KytoConfig::default();
+    cfg_toml
+        .apply_toml(
+            r#"
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_debug = true
+asyncio_default_fixture_loop_scope = "module"
+asyncio_default_test_loop_scope = "session"
+anyio_mode = "strict"
+"#,
+            Path::new("pyproject.toml"),
+        )
+        .unwrap();
+    assert_eq!(cfg_toml.asyncio_mode.as_deref(), Some("auto"));
+    assert!(cfg_toml.asyncio_debug);
+    assert_eq!(
+        cfg_toml.asyncio_default_fixture_loop_scope.as_deref(),
+        Some("module")
+    );
+    assert_eq!(
+        cfg_toml.asyncio_default_test_loop_scope.as_deref(),
+        Some("session")
+    );
+    assert_eq!(cfg_toml.anyio_mode.as_deref(), Some("strict"));
+
+    let mut cfg_ini = KytoConfig::default();
+    cfg_ini.apply_ini(
+        r#"
+[pytest]
+asyncio_mode = strict
+asyncio_debug = true
+asyncio_default_fixture_loop_scope = fixture-scope
+asyncio_default_test_loop_scope = class
+anyio_mode = auto
+"#,
+    );
+    assert_eq!(cfg_ini.asyncio_mode.as_deref(), Some("strict"));
+    assert!(cfg_ini.asyncio_debug);
+    assert_eq!(
+        cfg_ini.asyncio_default_fixture_loop_scope.as_deref(),
+        Some("fixture-scope")
+    );
+    assert_eq!(
+        cfg_ini.asyncio_default_test_loop_scope.as_deref(),
+        Some("class")
+    );
+    assert_eq!(cfg_ini.anyio_mode.as_deref(), Some("auto"));
+}

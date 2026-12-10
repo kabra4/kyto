@@ -1,6 +1,7 @@
 //! Integration tests: run the kyto binary against Python test projects.
 
 mod assertions;
+mod async_parity;
 mod builtin_plugins;
 mod common;
 mod conftest_hooks;

@@ -119,38 +119,44 @@ pub fn collect_dynamic_modules(
             allowed_base_nodeids: job.allowed_base_nodeids,
             node_selectors: job.node_selectors,
         })?;
-        match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
-            ReadEventResult::Event(WorkerEvent::Collected {
-                rel_path,
-                nodeids,
-                deselected,
-                error,
-            }) => {
-                out.insert(
-                    rel_path.clone(),
-                    DynamicCollectionResult {
-                        rel_path,
-                        nodeids,
-                        deselected,
-                        error,
-                    },
-                );
-            }
-            ReadEventResult::Interrupted => {
-                worker.kill_and_wait();
-                break;
-            }
-            _ => {
-                out.insert(
-                    job.rel_path.clone(),
-                    DynamicCollectionResult {
-                        rel_path: job.rel_path,
-                        nodeids: Vec::new(),
-                        deselected: 0,
-                        error: Some("worker exited unexpectedly during collection".into()),
-                    },
-                );
-                break;
+        loop {
+            match worker.read_event(Some(Duration::from_secs(30)), interrupted)? {
+                ReadEventResult::Event(WorkerEvent::Warning(_))
+                | ReadEventResult::Event(WorkerEvent::LiveLog { .. }) => continue,
+                ReadEventResult::Event(WorkerEvent::Collected {
+                    rel_path,
+                    nodeids,
+                    deselected,
+                    error,
+                }) => {
+                    out.insert(
+                        rel_path.clone(),
+                        DynamicCollectionResult {
+                            rel_path,
+                            nodeids,
+                            deselected,
+                            error,
+                        },
+                    );
+                    break;
+                }
+                ReadEventResult::Interrupted => {
+                    worker.kill_and_wait();
+                    return Ok(out);
+                }
+                _ => {
+                    out.insert(
+                        job.rel_path.clone(),
+                        DynamicCollectionResult {
+                            rel_path: job.rel_path,
+                            nodeids: Vec::new(),
+                            deselected: 0,
+                            error: Some("worker exited unexpectedly during collection".into()),
+                        },
+                    );
+                    let _ = worker.shutdown_gracefully(0, interrupted);
+                    return Ok(out);
+                }
             }
         }
     }
@@ -182,32 +188,40 @@ pub fn collect_session_modules(
 
     worker.send_cmd(&HostCommand::CollectSession { modules: payloads })?;
 
-    let res = match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {
-        ReadEventResult::Event(WorkerEvent::SessionCollected {
-            nodeids,
-            deselected,
-            errors,
-        }) => SessionCollectionResult {
-            nodeids,
-            deselected,
-            errors,
-        },
-        ReadEventResult::Interrupted => {
-            worker.kill_and_wait();
-            return Ok(SessionCollectionResult {
-                nodeids: Vec::new(),
-                deselected: 0,
-                errors: Vec::new(),
-            });
+    let res = loop {
+        match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {
+            ReadEventResult::Event(WorkerEvent::Warning(_))
+            | ReadEventResult::Event(WorkerEvent::LiveLog { .. }) => continue,
+            ReadEventResult::Event(WorkerEvent::SessionCollected {
+                nodeids,
+                deselected,
+                errors,
+            }) => {
+                break SessionCollectionResult {
+                    nodeids,
+                    deselected,
+                    errors,
+                };
+            }
+            ReadEventResult::Interrupted => {
+                worker.kill_and_wait();
+                return Ok(SessionCollectionResult {
+                    nodeids: Vec::new(),
+                    deselected: 0,
+                    errors: Vec::new(),
+                });
+            }
+            _ => {
+                break SessionCollectionResult {
+                    nodeids: Vec::new(),
+                    deselected: 0,
+                    errors: vec![(
+                        "session".into(),
+                        "worker exited unexpectedly during session collection".into(),
+                    )],
+                };
+            }
         }
-        _ => SessionCollectionResult {
-            nodeids: Vec::new(),
-            deselected: 0,
-            errors: vec![(
-                "session".into(),
-                "worker exited unexpectedly during session collection".into(),
-            )],
-        },
     };
 
     let exit_code = if !res.errors.is_empty() {
@@ -234,21 +248,27 @@ pub fn list_fixtures(
     let mut worker =
         WorkerProcess::spawn(cfg, &worker_script, &initial_conftests, "collect", false, interrupted)?;
     worker.send_cmd(&HostCommand::ShowFixtures { modules: payloads })?;
-    let res = match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {
-        ReadEventResult::Event(WorkerEvent::FixturesListed { fixtures, errors }) => {
-            FixtureListing { fixtures, errors }
+    let res = loop {
+        match worker.read_event(Some(Duration::from_secs(60)), interrupted)? {
+            ReadEventResult::Event(WorkerEvent::Warning(_))
+            | ReadEventResult::Event(WorkerEvent::LiveLog { .. }) => continue,
+            ReadEventResult::Event(WorkerEvent::FixturesListed { fixtures, errors }) => {
+                break FixtureListing { fixtures, errors };
+            }
+            ReadEventResult::Interrupted => {
+                worker.kill_and_wait();
+                return Ok(FixtureListing::default());
+            }
+            _ => {
+                break FixtureListing {
+                    fixtures: Vec::new(),
+                    errors: vec![(
+                        "session".into(),
+                        "worker exited unexpectedly while listing fixtures".into(),
+                    )],
+                };
+            }
         }
-        ReadEventResult::Interrupted => {
-            worker.kill_and_wait();
-            return Ok(FixtureListing::default());
-        }
-        _ => FixtureListing {
-            fixtures: Vec::new(),
-            errors: vec![(
-                "session".into(),
-                "worker exited unexpectedly while listing fixtures".into(),
-            )],
-        },
     };
     let code = if res.errors.is_empty() { 0 } else { 2 };
     let _ = worker.shutdown_gracefully(code, interrupted);

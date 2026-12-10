@@ -33,6 +33,17 @@ pub use walk::{IgnoreRules, find_ancestor_conftests, make_rel_path};
 use select::matches_node_selector;
 use walk::walk_test_files_and_conftests;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AsyncDiscoveryHints {
+    /// True when `async def` tests can gain the `asyncio` marker automatically at runtime.
+    pub asyncio_auto: bool,
+    /// True when `anyio_mode == "auto"` (every `async def` test uses `anyio_backend`).
+    pub anyio_auto: bool,
+    pub asyncio_disabled: bool,
+    pub anyio_disabled: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn discover_tests(
     config: &KytoConfig,
     raw_targets: &[String],
@@ -40,6 +51,7 @@ pub fn discover_tests(
     m_expr: Option<&FilterExpr>,
     lastfailed_only: Option<&[String]>,
     ignore_rules: &IgnoreRules,
+    async_hints: AsyncDiscoveryHints,
     cache: &mut CacheStore,
 ) -> Result<DiscoverySummary> {
     let file_globs = config.build_file_globset()?;
@@ -375,12 +387,27 @@ pub fn discover_tests(
             || has_conftest_modifyitems_hook;
 
         for item in disc.tests {
-            let uses_param_fx = !parametrized_fx_names.is_empty()
-                && (!item.argnames.is_empty()
-                    || item
-                        .argnames
-                        .iter()
-                        .any(|a| parametrized_fx_names.contains(a)));
+            let item_uses_anyio = !async_hints.anyio_disabled
+                && item.is_async
+                && (async_hints.anyio_auto
+                    || item.markers.iter().any(|m| m == "anyio")
+                    || item.argnames.iter().any(|a| a == "anyio_backend")
+                    || item.usefixtures.iter().any(|u| u == "anyio_backend"));
+            let item_uses_param_policy = !async_hints.asyncio_disabled
+                && item.is_async
+                && parametrized_fx_names.contains("event_loop_policy");
+            let item_can_gain_asyncio_mark = !async_hints.asyncio_disabled
+                && item.is_async
+                && async_hints.asyncio_auto
+                && !item_uses_anyio;
+            let uses_param_fx = item_uses_anyio
+                || item_uses_param_policy
+                || (!parametrized_fx_names.is_empty()
+                    && (!item.argnames.is_empty()
+                        || item
+                            .argnames
+                            .iter()
+                            .any(|a| parametrized_fx_names.contains(a))));
             let static_ids = item.static_nodeids();
             let expanded_count = static_ids.len();
 
@@ -412,10 +439,14 @@ pub fn discover_tests(
                 let can_have_runtime_marks = disc.has_dynamic_pytestmark
                     || item.has_dynamic_marks
                     || uses_param_fx
-                    || has_conftest_modifyitems_hook;
+                    || has_conftest_modifyitems_hook
+                    || item_can_gain_asyncio_mark;
                 if !can_have_runtime_marks && !me.eval_markers(&item.markers) {
                     static_deselected_count += expanded_count;
                     continue;
+                }
+                if item_can_gain_asyncio_mark {
+                    needs_runtime = true;
                 }
             }
 

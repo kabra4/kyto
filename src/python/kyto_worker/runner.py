@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from kyto_worker import assert_runtime
 from kyto_worker.assert_runtime import __kyto_rt__
+from kyto_worker.async_runtime import _AnyioRunnerManager
 from kyto_worker.fixtures import SCOPE_ORDER, _ActiveFixtureEntry, _FixtureDef
 from kyto_worker.hooks import _HookManager
 from kyto_worker.loaders import _RewrittenMetaFinder
@@ -152,6 +153,21 @@ class _WorkerRunner(
         self._active_caplog: Optional[_CapLog] = None
         self._active_subtests: Optional[_Subtests] = None
         self._active_loop: Optional[asyncio.AbstractEventLoop] = None
+
+        # Async plugin (`pytest-asyncio` & `anyio`) runtime state
+        self.asyncio_disabled: bool = False
+        self.anyio_disabled: bool = False
+        self.pytest_asyncio_installed: bool = False
+        self.anyio_installed: bool = False
+        self.explicit_asyncio_mode: Optional[str] = None
+        self.explicit_anyio_mode: Optional[str] = None
+        self.effective_asyncio_mode: str = "auto"
+        self.effective_anyio_mode: str = "strict"
+        self.asyncio_debug: bool = False
+        self.asyncio_default_fixture_loop_scope: Optional[str] = None
+        self.asyncio_default_test_loop_scope: str = "function"
+        self.anyio_active_in_suite: bool = False
+        self._anyio_manager = _AnyioRunnerManager()
 
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()

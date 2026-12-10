@@ -10,7 +10,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from kyto_worker.assert_runtime import _kyto_register_assert_rewrite
 from kyto_worker.monkeypatch import _KytoMonkeyPatch
-from kyto_worker.outcomes import _KytoExit, _KytoFailed, _KytoSkipped, _KytoUsageError, _KytoXFailed
+from kyto_worker.outcomes import _KytoExit, _KytoFailed, _KytoOutcome, _KytoSkipped, _KytoUsageError, _KytoXFailed
 from kyto_worker.shim_types import _ExitCode, _ShimApprox, _ShimMarkGenerator, _ShimParameterSet, _ShimRaisesContext, _ShimWarnsContext, _Stash, _StashKey
 
 
@@ -127,6 +127,18 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
             return function
         return lambda fn: fn
 
+    class PytestWarning(UserWarning):
+        pass
+
+    class PytestCollectionWarning(PytestWarning):
+        pass
+
+    class PytestConfigWarning(PytestWarning):
+        pass
+
+    class PytestDeprecationWarning(PytestWarning, DeprecationWarning):
+        pass
+
     mod.__version__ = "kyto-shim-0.5"  # type: ignore[attr-defined]
     mod.fixture = fixture  # type: ignore[attr-defined]
     mod.mark = _ShimMarkGenerator()  # type: ignore[attr-defined]
@@ -147,8 +159,24 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     mod.StashKey = _StashKey  # type: ignore[attr-defined]
     mod.ExitCode = _ExitCode  # type: ignore[attr-defined]
     mod.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[attr-defined]
+    mod.PytestWarning = PytestWarning  # type: ignore[attr-defined]
+    mod.PytestCollectionWarning = PytestCollectionWarning  # type: ignore[attr-defined]
+    mod.PytestConfigWarning = PytestConfigWarning  # type: ignore[attr-defined]
+    mod.PytestDeprecationWarning = PytestDeprecationWarning  # type: ignore[attr-defined]
 
     sys.modules["pytest"] = mod
+    # Expose `_pytest.outcomes.OutcomeException` so `anyio`'s asyncio TestRunner works even without pytest installed.
+    if "_pytest" not in sys.modules:
+        priv_pkg = types.ModuleType("_pytest")
+        priv_out = types.ModuleType("_pytest.outcomes")
+        priv_out.OutcomeException = _KytoOutcome  # type: ignore[attr-defined]
+        priv_out.Exit = _KytoExit  # type: ignore[attr-defined]
+        priv_out.Skipped = _KytoSkipped  # type: ignore[attr-defined]
+        priv_out.Failed = _KytoFailed  # type: ignore[attr-defined]
+        priv_out.XFailed = _KytoXFailed  # type: ignore[attr-defined]
+        priv_pkg.outcomes = priv_out  # type: ignore[attr-defined]
+        sys.modules["_pytest"] = priv_pkg
+        sys.modules["_pytest.outcomes"] = priv_out
     return None
 
 

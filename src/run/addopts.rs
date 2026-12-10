@@ -195,6 +195,29 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--sw-skip" | "--stepwise-skip" => cli.stepwise_skip = true,
             "--sw-reset" | "--stepwise-reset" => cli.stepwise_reset = true,
             "--setup-show" => cli.setup_show = true,
+            "--asyncio-debug" => cli.asyncio_debug = true,
+            "--asyncio-mode" if i + 1 < addopts.len() => {
+                if cli.asyncio_mode.is_none() {
+                    cli.asyncio_mode = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--asyncio-mode=") => {
+                if cli.asyncio_mode.is_none() {
+                    cli.asyncio_mode = Some(tok["--asyncio-mode=".len()..].to_string());
+                }
+            }
+            "--anyio-mode" if i + 1 < addopts.len() => {
+                if cli.anyio_mode.is_none() {
+                    cli.anyio_mode = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--anyio-mode=") => {
+                if cli.anyio_mode.is_none() {
+                    cli.anyio_mode = Some(tok["--anyio-mode=".len()..].to_string());
+                }
+            }
             "--lf" | "--last-failed" => cli.last_failed = true,
             "--ff" | "--failed-first" => cli.failed_first = true,
             "--collect-only" | "--co" => cli.collect_only = true,
@@ -671,5 +694,25 @@ mod tests {
         assert_eq!(cli_explicit.mark.as_deref(), Some("unit"));
         assert_eq!(cli_explicit.fallback, Some(FallbackMode::Always));
         assert!(!cli_explicit.no_fallback);
+
+        // Async flags in addopts and CLI precedence
+        let mut cli_async = parse_cli(&[]);
+        let custom_async = apply_addopts(
+            &mut cli_async,
+            &to_strings(&["--asyncio-mode=auto", "--asyncio-debug", "--anyio-mode", "auto"]),
+        );
+        assert!(custom_async.is_empty());
+        assert_eq!(cli_async.asyncio_mode.as_deref(), Some("auto"));
+        assert!(cli_async.asyncio_debug);
+        assert_eq!(cli_async.anyio_mode.as_deref(), Some("auto"));
+
+        let mut cli_async_ovr = parse_cli(&["--asyncio-mode=strict", "--anyio-mode=strict"]);
+        let custom_async_ovr = apply_addopts(
+            &mut cli_async_ovr,
+            &to_strings(&["--asyncio-mode=auto", "--anyio-mode=auto"]),
+        );
+        assert!(custom_async_ovr.is_empty());
+        assert_eq!(cli_async_ovr.asyncio_mode.as_deref(), Some("strict"));
+        assert_eq!(cli_async_ovr.anyio_mode.as_deref(), Some("strict"));
     }
 }

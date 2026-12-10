@@ -27,6 +27,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("__init__.py"),
     worker_file!("assert_explain.py"),
     worker_file!("assert_runtime.py"),
+    worker_file!("async_runtime.py"),
     worker_file!("capture.py"),
     worker_file!("config.py"),
     worker_file!("cov_tracer.py"),

@@ -147,6 +147,33 @@ impl KytoConfig {
             if let Some(v) = map.get("fallback_ignore_plugins") {
                 self.fallback_ignore_plugins = split_ws_or_lines(v);
             }
+            if let Some(v) = map.get("asyncio_mode") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.asyncio_mode = Some(s.to_string());
+                }
+            }
+            if let Some(v) = map.get("asyncio_debug") {
+                self.asyncio_debug = parse_ini_bool(v);
+            }
+            if let Some(v) = map.get("asyncio_default_fixture_loop_scope") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.asyncio_default_fixture_loop_scope = Some(s.to_string());
+                }
+            }
+            if let Some(v) = map.get("asyncio_default_test_loop_scope") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.asyncio_default_test_loop_scope = Some(s.to_string());
+                }
+            }
+            if let Some(v) = map.get("anyio_mode") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    self.anyio_mode = Some(s.to_string());
+                }
+            }
             if let Some(v) = map.get("env") {
                 for line in v.lines() {
                     if let Some(rule) = parse_env_line(line) {

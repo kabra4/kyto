@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import inspect
 import os
@@ -9,6 +10,16 @@ import types
 import unittest.mock as _umock
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from kyto_worker.async_runtime import (
+    AsyncFailed,
+    MATCH_FIXTURE_SCOPE,
+    _apply_contextvar_changes,
+    _extract_anyio_backend_and_options,
+    _get_fixture_loop_scope,
+    _is_anyio_runner_running,
+    _is_asyncio_fixture_function,
+    _temporary_event_loop,
+)
 from kyto_worker.fixtures import SCOPE_ORDER, _ActiveFixtureEntry, _FixtureDef, _canonical_param_key, _extract_fixture_def
 from kyto_worker.nodes import _FixtureRequest, _TestNode
 from kyto_worker.tracebacks import _saferepr
@@ -281,7 +292,7 @@ class _RunnerFixturesMixin:
                         errors.extend(self._teardown_entry_and_dependents(sc, skey, e.fd_id))
         return errors
 
-    def _transition_scopes(self, new_pkg: str, new_mod: str, new_cls: Optional[Tuple[str, str]]) -> List[Tuple[str, BaseException, Any]]:
+    def _transition_scopes(self, new_pkg: str, new_mod: str, new_cls: Optional[Tuple[Any, ...]]) -> List[Tuple[str, BaseException, Any]]:
         errors: List[Tuple[str, BaseException, Any]] = []
         if self.active_scope_keys["class"] is not None and self.active_scope_keys["class"] != new_cls:
             errors.extend(self._teardown_scope("class", self.active_scope_keys["class"]))
@@ -302,7 +313,11 @@ class _RunnerFixturesMixin:
         if scope == "module":
             return node.abs_path
         if scope == "class":
-            return (node.abs_path, node.cls.__name__) if node.cls is not None else (node.abs_path, None)
+            return (
+                (node.abs_path, node.cls.__name__)
+                if node.cls is not None
+                else (node.abs_path, "__fn__", node.nodeid)
+            )
         return node.nodeid
 
     def resolve_fixture(
@@ -433,22 +448,174 @@ class _RunnerFixturesMixin:
                 call_fn = functools.partial(fd.func, instance)
 
             # Execute fixture: async gen, async func, sync gen (yield), or plain sync func
-            if inspect.isasyncgenfunction(fd.func):
-                agen = call_fn(**kwargs)
-                loop = self._get_event_loop()
-                val = loop.run_until_complete(agen.__anext__())
+            is_agen = inspect.isasyncgenfunction(fd.func)
+            is_coro = inspect.iscoroutinefunction(fd.func)
+            is_forced_asyncio = _is_asyncio_fixture_function(fd.func)
 
-                async def _fin_agen(ag=agen):
-                    try:
-                        await ag.__anext__()
-                    except StopAsyncIteration:
-                        pass
-                    finally:
-                        await ag.aclose()
+            if is_agen or is_coro or is_forced_asyncio:
+                use_anyio = (
+                    (is_agen or is_coro)
+                    and not is_forced_asyncio
+                    and not self.anyio_disabled
+                    and "anyio_backend" in node.fixturenames
+                )
+                use_asyncio = (
+                    not use_anyio
+                    and not self.asyncio_disabled
+                    and (is_forced_asyncio or self.effective_asyncio_mode == "auto")
+                )
 
-                entry.finalizers.append(_fin_agen)
-            elif inspect.iscoroutinefunction(fd.func):
-                val = self._get_event_loop().run_until_complete(call_fn(**kwargs))
+                if use_anyio:
+                    if "anyio_backend" in kwargs:
+                        backend_val = kwargs["anyio_backend"]
+                    else:
+                        backend_val = self.resolve_fixture(
+                            "anyio_backend",
+                            node,
+                            requesting_scope=fd_scope,
+                            max_stack_idx=None,
+                            requester_entry=entry,
+                        )
+                    backend_name, backend_options = _extract_anyio_backend_and_options(backend_val)
+                    lease = self._anyio_manager.acquire(backend_name, backend_options)
+                    if _is_anyio_runner_running(lease.runner):
+                        lease.release()
+                        raise RuntimeError(
+                            "Cannot schedule a coroutine in the test runner while another is already running; "
+                            "likely caused by request.getfixturevalue() on an async fixture."
+                        )
+                    if is_agen:
+                        gen = lease.runner.run_asyncgen_fixture(call_fn, kwargs)
+                        try:
+                            val = next(gen)
+                        except BaseException:
+                            try:
+                                gen.close()
+                            finally:
+                                lease.release()
+                            raise
+
+                        def _fin_anyio_agen(g=gen, l=lease) -> None:
+                            try:
+                                try:
+                                    next(g)
+                                except StopIteration:
+                                    pass
+                                finally:
+                                    g.close()
+                            finally:
+                                l.release()
+
+                        entry.finalizers.append(_fin_anyio_agen)
+                    else:
+                        try:
+                            val = lease.runner.run_fixture(call_fn, kwargs)
+                        except BaseException:
+                            lease.release()
+                            raise
+                        entry.finalizers.append(lease.release)
+
+                elif use_asyncio:
+                    explicit_ls = _get_fixture_loop_scope(fd.func)
+                    default_fls = self.asyncio_default_fixture_loop_scope
+                    if explicit_ls is not None:
+                        loop_scope = explicit_ls
+                    elif default_fls is not None and default_fls != MATCH_FIXTURE_SCOPE:
+                        loop_scope = default_fls
+                    else:
+                        loop_scope = fd_scope
+                    if loop_scope not in SCOPE_ORDER:
+                        raise ValueError(
+                            f"fixture '{name}' got invalid loop_scope {loop_scope!r}"
+                        )
+                    runner_name = f"_{loop_scope}_scoped_runner"
+                    runner = self.resolve_fixture(
+                        runner_name,
+                        node,
+                        requesting_scope=fd_scope,
+                        max_stack_idx=None,
+                        requester_entry=entry,
+                    )
+                    if is_agen:
+                        agen = call_fn(**kwargs)
+
+                        async def _setup_agen(ag=agen):
+                            return await ag.__anext__()
+
+                        ctx = contextvars.copy_context()
+                        val = runner.run(_setup_agen(), context=ctx)
+                        reset_cv = _apply_contextvar_changes(ctx)
+
+                        def _fin_asyncio_agen(ag=agen, r=runner, c=ctx, rcv=reset_cv) -> None:
+                            async def _teardown_agen() -> None:
+                                try:
+                                    await ag.__anext__()
+                                except StopAsyncIteration:
+                                    pass
+                                else:
+                                    await ag.aclose()
+                                    raise ValueError(
+                                        "Async generator fixture didn't stop.Yield only once."
+                                    )
+
+                            try:
+                                r.run(_teardown_agen(), context=c)
+                            finally:
+                                if rcv is not None:
+                                    rcv()
+
+                        entry.finalizers.append(_fin_asyncio_agen)
+                    elif is_coro:
+                        async def _setup_coro(fn=call_fn, kw=kwargs):
+                            return await fn(**kw)
+
+                        ctx = contextvars.copy_context()
+                        val = runner.run(_setup_coro(), context=ctx)
+                        reset_cv = _apply_contextvar_changes(ctx)
+                        if reset_cv is not None:
+                            entry.finalizers.append(reset_cv)
+                    elif inspect.isgeneratorfunction(fd.func):
+                        loop = runner.get_loop()
+                        with _temporary_event_loop(loop):
+                            gen = call_fn(**kwargs)
+                            val = next(gen)
+
+                        def _fin_sync_asyncio_gen(g=gen, lp=loop) -> None:
+                            with _temporary_event_loop(lp):
+                                try:
+                                    next(g)
+                                except StopIteration:
+                                    pass
+                                finally:
+                                    g.close()
+
+                        entry.finalizers.append(_fin_sync_asyncio_gen)
+                    else:
+                        with _temporary_event_loop(runner.get_loop()):
+                            val = call_fn(**kwargs)
+
+                elif is_agen or is_coro:
+                    auto_str = " with autouse=True" if fd.autouse else ""
+                    raise AsyncFailed(
+                        f"{node.name!r} requested an async fixture {name!r}{auto_str}, "
+                        "with no plugin or hook that handled it. "
+                        "This is an error, as pytest does not natively support it."
+                    )
+                elif inspect.isgeneratorfunction(fd.func):
+                    gen = call_fn(**kwargs)
+                    val = next(gen)
+
+                    def _fin_gen_fallback(g=gen):
+                        try:
+                            next(g)
+                        except StopIteration:
+                            pass
+                        finally:
+                            g.close()
+
+                    entry.finalizers.append(_fin_gen_fallback)
+                else:
+                    val = call_fn(**kwargs)
             elif inspect.isgeneratorfunction(fd.func):
                 gen = call_fn(**kwargs)
                 val = next(gen)
