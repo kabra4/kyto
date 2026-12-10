@@ -95,6 +95,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "pytest-rich"
             | "rich"
             | "pytest-github-actions-annotate-failures"
+            // `pytest-fail-slow` (entry point `fail-slow`, module `pytest_fail_slow`)
+            | "pytest-fail-slow"
+            | "fail-slow"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"

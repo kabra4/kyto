@@ -922,6 +922,8 @@ const BUILTIN_MARKERS: &[&str] = &[
     "asyncio",
     "anyio",
     "xdist_group",
+    "fail_slow",
+    "fail_slow_setup",
 ];
 
 /// Native `pytest-github-actions-annotate-failures`: active inside GitHub Actions when the plugin

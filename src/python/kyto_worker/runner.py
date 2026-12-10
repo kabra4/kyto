@@ -68,6 +68,9 @@ class _WorkerRunner(
         self.stepwise_start: Optional[str] = None
         self.strict_markers: bool = False
         self.setup_show: bool = False
+        # Built-in `pytest-fail-slow`: `--fail-slow` / `--fail-slow-setup` in seconds
+        self.fail_slow: Optional[float] = None
+        self.fail_slow_setup: Optional[float] = None
 
         (
             self.skipped_types,

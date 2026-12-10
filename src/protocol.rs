@@ -177,6 +177,10 @@ pub enum HostCommand {
         #[serde(default)]
         setup_show: bool,
         #[serde(default)]
+        fail_slow: Option<f64>,
+        #[serde(default)]
+        fail_slow_setup: Option<f64>,
+        #[serde(default)]
         stepwise_start: Option<String>,
         #[serde(default)]
         asyncio_mode: Option<String>,

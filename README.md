@@ -146,6 +146,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Mocking (`mocker` fixture) | `pytest-mock` | Built-in |
 | Per-test timeouts (`--timeout`) | `pytest-timeout` | Built-in |
 | Flaky retries (`--reruns`) | `pytest-rerunfailures` | Built-in |
+| Fail slow tests (`--fail-slow`, `--fail-slow-setup`, `@pytest.mark.fail_slow` / `fail_slow_setup`) | `pytest-fail-slow` | Built-in |
 | Test randomization (`--randomly`, `--randomly-seed`) | `pytest-randomly` | Built-in |
 | Environment rules (`env` in `pyproject.toml` / `pytest.ini`) | `pytest-env` | Built-in |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |

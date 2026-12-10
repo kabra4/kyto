@@ -285,3 +285,55 @@ fn parses_and_validates_doctest_flags() {
             .is_err()
     );
 }
+
+#[test]
+fn parses_fail_slow_durations_like_the_plugin() {
+    // Expected values come from `pytest_fail_slow.parse_duration` 0.6.0.
+    let cases: &[(&str, f64)] = &[
+        ("1", 1.0),
+        ("2.5", 2.5),
+        ("1h", 3600.0),
+        ("2 hours", 7200.0),
+        ("1.5m", 90.0),
+        ("3mins", 180.0),
+        ("10 minutes", 600.0),
+        ("4s", 4.0),
+        ("5secs", 5.0),
+        ("6 seconds", 6.0),
+        ("250ms", 0.25),
+        ("7msec", 0.007),
+        ("8 milliseconds", 0.008),
+        ("9milli", 0.009000000000000001),
+        ("100us", 9.999999999999999e-05),
+        ("100\u{3bc}s", 9.999999999999999e-05),
+        ("100\u{b5}s", 9.999999999999999e-05),
+        ("3 micro", 3e-06),
+        ("12microseconds", 1.2e-05),
+        ("1E3MS", 1.0),
+        (" 5 s ", 5.0),
+        (".5s", 0.5),
+        ("5.s", 5.0),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(parse_fail_slow_duration(raw), Ok(*want), "{raw:?}");
+    }
+    for raw in ["abc", "1x", "s", "ms5", "1 2s", "1mss"] {
+        assert!(parse_fail_slow_duration(raw).is_err(), "{raw:?}");
+    }
+    let parse = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once("kyto")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        Cli::parse_from_with_extra_args(&argv)
+    };
+    assert_eq!(
+        parse(&["--fail-slow", "100ms"]).unwrap().fail_slow,
+        Some(0.1)
+    );
+    assert_eq!(
+        parse(&["--fail-slow-setup=2"]).unwrap().fail_slow_setup,
+        Some(2.0)
+    );
+    assert!(parse(&["--fail-slow", "soon"]).is_err());
+}
