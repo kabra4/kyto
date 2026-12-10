@@ -55,6 +55,14 @@ _cls_setups = {{}}
 
 def _log(nodeid, worker_id, extra):
     rec = {{"nodeid": nodeid, "worker_id": worker_id, "pid": os.getpid(), "extra": extra}}
+    # Wait (max 5s) for a second worker: with a shared queue, a worker that starts
+    # first can drain every unit before the others are up on a slow machine.
+    _peers = TRACE + ".peers"
+    os.makedirs(_peers, exist_ok=True)
+    open(os.path.join(_peers, worker_id), "w").close()
+    _end = time.time() + 5
+    while len(os.listdir(_peers)) < 2 and time.time() < _end:
+        time.sleep(0.01)
     fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
@@ -194,6 +202,14 @@ _mod_count = 0
 
 def _log(nodeid, worker_id, mod_val):
     rec = {{"nodeid": nodeid, "worker_id": worker_id, "pid": os.getpid(), "extra": {{"mod": mod_val}}}}
+    # Wait (max 5s) for a second worker: with a shared queue, a worker that starts
+    # first can drain every unit before the others are up on a slow machine.
+    _peers = TRACE + ".peers"
+    os.makedirs(_peers, exist_ok=True)
+    open(os.path.join(_peers, worker_id), "w").close()
+    _end = time.time() + 5
+    while len(os.listdir(_peers)) < 2 and time.time() < _end:
+        time.sleep(0.01)
     fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
@@ -286,7 +302,7 @@ fn loadgroup_static_and_dynamic_xdist_group_across_files_params_and_hooks() {
         d,
         "conftest.py",
         &format!(
-            r#"import json, os, pytest
+            r#"import json, os, time, pytest
 
 TRACE = {trace:?}
 
@@ -305,6 +321,14 @@ def log_trace(request, worker_id, testrun_uid):
             "testrun_uid": testrun_uid,
             "extra": extra or {{}},
         }}
+        # Wait (max 5s) for a second worker: with a shared queue, a worker that starts
+        # first can drain every unit before the others are up on a slow machine.
+        _peers = TRACE + ".peers"
+        os.makedirs(_peers, exist_ok=True)
+        open(os.path.join(_peers, worker_id), "w").close()
+        _end = time.time() + 5
+        while len(os.listdir(_peers)) < 2 and time.time() < _end:
+            time.sleep(0.01)
         fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         try:
             os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
@@ -609,6 +633,14 @@ TRACE = {trace:?}
 def _rec(request, worker_id):
     time.sleep(0.05)
     rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
+    # Wait (max 5s) for a second worker: with a shared queue, a worker that starts
+    # first can drain every unit before the others are up on a slow machine.
+    _peers = TRACE + ".peers"
+    os.makedirs(_peers, exist_ok=True)
+    open(os.path.join(_peers, worker_id), "w").close()
+    _end = time.time() + 5
+    while len(os.listdir(_peers)) < 2 and time.time() < _end:
+        time.sleep(0.01)
     fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
@@ -673,6 +705,14 @@ TRACE = {:?}
 def _rec(request, worker_id):
     time.sleep(0.06)
     rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
+    # Wait (max 5s) for a second worker: with a shared queue, a worker that starts
+    # first can drain every unit before the others are up on a slow machine.
+    _peers = TRACE + ".peers"
+    os.makedirs(_peers, exist_ok=True)
+    open(os.path.join(_peers, worker_id), "w").close()
+    _end = time.time() + 5
+    while len(os.listdir(_peers)) < 2 and time.time() < _end:
+        time.sleep(0.01)
     fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
