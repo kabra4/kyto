@@ -277,6 +277,7 @@ impl WorkerProcess {
             doctest_encoding: cfg.doctest_encoding.clone(),
             doctest_disabled: cfg.doctest_disabled,
             django: cfg.django.clone(),
+            vcr: cfg.vcr.clone(),
         })?;
 
         loop {

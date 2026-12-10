@@ -179,6 +179,8 @@ class _HookManager:
         "pytest_report_header",
         "pytest_terminal_summary",
         "pytest_ignore_collect",
+        # pytest-recording's hook (built in; called with the VCR instance per cassette)
+        "pytest_recording_configure",
     )
 
     def __init__(self) -> None:

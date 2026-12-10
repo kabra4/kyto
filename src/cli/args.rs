@@ -3,7 +3,7 @@
 use clap::Parser;
 use std::path::PathBuf;
 
-use crate::protocol::DjangoOptions;
+use crate::protocol::{DjangoOptions, VcrOptions};
 
 use super::options::{
     CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
@@ -429,6 +429,42 @@ pub struct Cli {
     #[arg(long = "envfile", value_name = "PATH")]
     pub envfile: Option<String>,
 
+    /// pytest-recording: VCR.py record mode (default "none")
+    #[arg(long = "record-mode", value_name = "MODE", value_parser = ["once", "new_episodes", "none", "all", "rewrite"])]
+    pub record_mode: Option<String>,
+
+    /// pytest-recording: block network access except for VCR recording
+    #[arg(long = "block-network")]
+    pub block_network: bool,
+
+    /// pytest-recording: comma-separated regexes of hosts allowed while the network is blocked
+    #[arg(long = "allowed-hosts", value_name = "HOSTS")]
+    pub allowed_hosts: Option<String>,
+
+    /// pytest-recording: allow private IP addresses while the network is blocked
+    #[arg(long = "allow-private-ips")]
+    pub allow_private_ips: bool,
+
+    /// pytest-recording: disable VCR.py integration
+    #[arg(long = "disable-recording")]
+    pub disable_recording: bool,
+
+    /// pytest-vcr: VCR.py record mode
+    #[arg(long = "vcr-record", value_name = "MODE", value_parser = ["once", "new_episodes", "none", "all"])]
+    pub vcr_record: Option<String>,
+
+    /// pytest-vcr: deprecated alias of --vcr-record
+    #[arg(long = "vcr-record-mode", value_name = "MODE", value_parser = ["once", "new_episodes", "none", "all"])]
+    pub vcr_record_mode: Option<String>,
+
+    /// pytest-vcr: run tests without playing back from VCR.py cassettes
+    #[arg(long = "disable-vcr")]
+    pub disable_vcr: bool,
+
+    /// Active built-in VCR plugin (`recording` or `vcr`), set after the plugin scan.
+    #[arg(skip)]
+    pub vcr_plugin: Option<String>,
+
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,
@@ -456,6 +492,57 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Built-in `pytest-recording` / `pytest-vcr` plugin and flags for the worker.
+    pub fn vcr_options(&self) -> VcrOptions {
+        VcrOptions {
+            plugin: self.vcr_plugin.clone(),
+            record_mode: self.record_mode.clone(),
+            block_network: self.block_network,
+            allowed_hosts: self.allowed_hosts.clone(),
+            allow_private_ips: self.allow_private_ips,
+            disable_recording: self.disable_recording,
+            vcr_record: self.vcr_record.clone(),
+            vcr_record_mode: self.vcr_record_mode.clone(),
+            disable_vcr: self.disable_vcr,
+        }
+    }
+
+    /// pytest-recording flags given on the CLI or in addopts.
+    pub fn recording_flags(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.record_mode.is_some() {
+            out.push("--record-mode");
+        }
+        if self.block_network {
+            out.push("--block-network");
+        }
+        if self.allowed_hosts.is_some() {
+            out.push("--allowed-hosts");
+        }
+        if self.allow_private_ips {
+            out.push("--allow-private-ips");
+        }
+        if self.disable_recording {
+            out.push("--disable-recording");
+        }
+        out
+    }
+
+    /// pytest-vcr flags given on the CLI or in addopts.
+    pub fn pytest_vcr_flags(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.vcr_record.is_some() {
+            out.push("--vcr-record");
+        }
+        if self.vcr_record_mode.is_some() {
+            out.push("--vcr-record-mode");
+        }
+        if self.disable_vcr {
+            out.push("--disable-vcr");
+        }
+        out
+    }
+
     /// Built-in `pytest-django` flags for the worker.
     pub fn django_options(&self, disabled: bool, explicitly_enabled: bool) -> DjangoOptions {
         DjangoOptions {

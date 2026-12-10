@@ -69,6 +69,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("terminal.py"),
     worker_file!("tmp_cache.py"),
     worker_file!("tracebacks.py"),
+    worker_file!("vcr_plugin.py"),
     worker_file!("warnings_util.py"),
 ];
 

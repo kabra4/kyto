@@ -178,7 +178,8 @@ pub fn parse_file_discovery(
                             | "pytest_runtest_logfinish"
                             | "pytest_runtest_logreport"
                             | "pytest_report_header"
-                            | "pytest_terminal_summary" => {}
+                            | "pytest_terminal_summary"
+                            | "pytest_recording_configure" => {}
                             _ => {
                                 if !unsupported_hooks.contains(hname) {
                                     unsupported_hooks.push(hname.clone());

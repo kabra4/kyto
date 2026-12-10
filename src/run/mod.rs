@@ -194,6 +194,57 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         return Ok(exit_code::USAGE_ERROR);
     }
 
+    // Built-in pytest-recording / pytest-vcr: the installed one runs, and only its flags exist.
+    let recording_active = native_plugin_active(
+        "pytest-recording",
+        &config,
+        &pctx,
+        check_fallback.then_some(&plugin_scan),
+        resolved_py.as_ref(),
+    );
+    let pytest_vcr_active = native_plugin_active(
+        "pytest-vcr",
+        &config,
+        &pctx,
+        check_fallback.then_some(&plugin_scan),
+        resolved_py.as_ref(),
+    );
+    if recording_active && pytest_vcr_active {
+        eprintln!(
+            "kyto: error: `pytest-recording` is incompatible with `pytest-vcr`. \
+             Please, uninstall `pytest-vcr` in order to use `pytest-recording`."
+        );
+        return Ok(exit_code::INTERNAL_ERROR);
+    }
+    let mut stray_vcr_flags = Vec::new();
+    if !recording_active {
+        stray_vcr_flags.extend(cli.recording_flags());
+    }
+    if !pytest_vcr_active {
+        stray_vcr_flags.extend(cli.pytest_vcr_flags());
+    }
+    if !stray_vcr_flags.is_empty() {
+        if check_fallback {
+            let reason = FallbackReason::new(format!(
+                "{} without its plugin (pytest-recording / pytest-vcr)",
+                stray_vcr_flags.join(", ")
+            ));
+            return fall_back(&cli, &facts, &reason, &in_pdb);
+        }
+        eprintln!(
+            "kyto: error: unrecognized arguments: {}",
+            stray_vcr_flags.join(" ")
+        );
+        return Ok(exit_code::USAGE_ERROR);
+    }
+    cli.vcr_plugin = if recording_active {
+        Some("recording".to_string())
+    } else if pytest_vcr_active {
+        Some("vcr".to_string())
+    } else {
+        None
+    };
+
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
     let django_opts = cli.django_options(
         pctx.is_disabled("django"),
@@ -433,7 +484,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     if cli.strict_markers {
         // Only the worker knows markers registered in `pytest_configure`, so modules with an
         // unregistered static marker must be imported, even for `--collect-only`.
-        let registered = registered_markers(&config);
+        let registered = registered_markers(&config, cli.vcr_plugin.as_deref());
         for m in &mut discovery.modules {
             if m.items
                 .iter()
@@ -912,9 +963,18 @@ fn config_strict_markers(config: &KytoConfig) -> bool {
 }
 
 /// Marker names known without importing anything: config `markers` plus pytest's own and
-/// those of plugins kyto implements.
-fn registered_markers(config: &KytoConfig) -> HashSet<&str> {
+/// those of plugins kyto implements (the VCR marks only while that plugin runs).
+fn registered_markers<'a>(config: &'a KytoConfig, vcr_plugin: Option<&str>) -> HashSet<&'a str> {
     let mut set: HashSet<&str> = BUILTIN_MARKERS.iter().copied().collect();
+    match vcr_plugin {
+        Some("recording") => {
+            set.extend(["vcr", "block_network", "default_cassette", "allowed_hosts"]);
+        }
+        Some(_) => {
+            set.insert("vcr");
+        }
+        None => {}
+    }
     for line in &config.markers {
         let name = line.split(':').next().unwrap_or(line);
         let name = name.split('(').next().unwrap_or(name).trim();

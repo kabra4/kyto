@@ -23,6 +23,7 @@ mod regressions;
 mod reporting;
 mod runner;
 mod shard;
+mod vcr;
 mod verify;
 mod warnings;
 mod xdist_scheduling;

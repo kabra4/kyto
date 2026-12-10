@@ -152,6 +152,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Bucketed test order randomization (`--random-order`, `--random-order-bucket`, `--random-order-seed`, `@pytest.mark.random_order(disabled=True)`; same seed gives the plugin's order; runs after `--randomly` when both are on) | `pytest-random-order` | Built-in |
 | Environment rules (`env` in `pyproject.toml` / `pytest.ini`) | `pytest-env` | Built-in |
 | `.env` files (`env_files`, `env_override_existing_values`, `--envfile`) | `pytest-dotenv` | Built-in (when installed) |
+| VCR.py cassettes (`@pytest.mark.vcr`, `vcr_config` / `vcr_cassette_dir` / `default_cassette_name` and the other fixtures, `--record-mode` incl. `rewrite`, extra cassettes, `default_cassette` mark, `pytest_recording_configure` hook) and network blocking (`--block-network`, `--allowed-hosts`, `--allow-private-ips`, `block_network` mark); pytest-vcr's `vcr` / `vcr_cassette` fixtures, `--vcr-record`, `--disable-vcr`. Needs `vcrpy` | `pytest-recording` / `pytest-vcr` | Built-in (when installed) |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |

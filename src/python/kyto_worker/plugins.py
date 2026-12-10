@@ -28,6 +28,8 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-shard", "shard",
     "pytest-fail-slow", "fail-slow",
     "pytest-dotenv", "dotenv",
+    "pytest-recording", "recording",
+    "pytest-vcr", "vcr",
     "cacheprovider", "capture", "logging", "junitxml", "warnings",
     "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
     "unittest", "skipping", "debugging", "assertion", "terminal",

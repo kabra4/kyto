@@ -26,6 +26,7 @@ pub const SUPPORTED_PYTEST_HOOKS: &[&str] = &[
     "pytest_report_header",
     "pytest_terminal_summary",
     "pytest_ignore_collect",
+    "pytest_recording_configure",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

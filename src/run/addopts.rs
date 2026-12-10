@@ -29,6 +29,28 @@ fn set_django_value(cli: &mut Cli, flag: &str, value: &str) {
     }
 }
 
+/// pytest-recording / pytest-vcr value flags from addopts; a value given on the CLI wins.
+/// Returns false for a record mode the plugin rejects, so pytest reports it.
+fn set_vcr_value(cli: &mut Cli, flag: &str, value: &str) -> bool {
+    const VCR_MODES: &[&str] = &["once", "new_episodes", "none", "all"];
+    let (slot, valid) = match flag {
+        "--record-mode" => (
+            &mut cli.record_mode,
+            VCR_MODES.contains(&value) || value == "rewrite",
+        ),
+        "--allowed-hosts" => (&mut cli.allowed_hosts, true),
+        "--vcr-record" => (&mut cli.vcr_record, VCR_MODES.contains(&value)),
+        _ => (&mut cli.vcr_record_mode, VCR_MODES.contains(&value)),
+    };
+    if !valid {
+        return false;
+    }
+    if slot.is_none() {
+        *slot = Some(value.to_string());
+    }
+    true
+}
+
 fn parse_tb_style(s: &str) -> Option<TbStyle> {
     match s.trim().to_ascii_lowercase().as_str() {
         "short" => Some(TbStyle::Short),
@@ -317,6 +339,29 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             _ if tok.starts_with("--envfile=") => {
                 if cli.envfile.is_none() {
                     cli.envfile = Some(tok["--envfile=".len()..].to_string());
+                }
+            }
+            "--block-network" => cli.block_network = true,
+            "--allow-private-ips" => cli.allow_private_ips = true,
+            "--disable-recording" => cli.disable_recording = true,
+            "--disable-vcr" => cli.disable_vcr = true,
+            "--record-mode" | "--allowed-hosts" | "--vcr-record" | "--vcr-record-mode"
+                if i + 1 < addopts.len() =>
+            {
+                if !set_vcr_value(cli, tok, &addopts[i + 1]) {
+                    custom_tokens.push(tok.to_string());
+                    custom_tokens.push(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--record-mode=")
+                || tok.starts_with("--allowed-hosts=")
+                || tok.starts_with("--vcr-record=")
+                || tok.starts_with("--vcr-record-mode=") =>
+            {
+                let (flag, value) = tok.split_once('=').unwrap_or((tok, ""));
+                if !set_vcr_value(cli, flag, value) {
+                    custom_tokens.push(tok.to_string());
                 }
             }
             "--no-fallback" => {
@@ -1013,5 +1058,54 @@ mod tests {
                 .django_options(false, false)
                 .nomigrations
         );
+    }
+
+    #[test]
+    fn applies_vcr_flags_from_addopts_with_cli_precedence() {
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--record-mode=rewrite",
+                "--block-network",
+                "--allowed-hosts",
+                "localhost,127.0.0.1",
+                "--allow-private-ips",
+                "--disable-recording",
+                "--vcr-record",
+                "none",
+                "--vcr-record-mode=all",
+                "--disable-vcr",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        assert_eq!(cli.record_mode.as_deref(), Some("rewrite"));
+        assert!(cli.block_network && cli.allow_private_ips && cli.disable_recording);
+        assert_eq!(cli.allowed_hosts.as_deref(), Some("localhost,127.0.0.1"));
+        assert_eq!(cli.vcr_record.as_deref(), Some("none"));
+        assert_eq!(cli.vcr_record_mode.as_deref(), Some("all"));
+        assert!(cli.disable_vcr);
+
+        // The CLI value wins over addopts.
+        let mut cli_ovr = parse_cli(&["--record-mode", "once", "--allowed-hosts=a"]);
+        let custom_ovr = apply_addopts(
+            &mut cli_ovr,
+            &to_strings(&["--record-mode", "all", "--allowed-hosts=b"]),
+        );
+        assert!(custom_ovr.is_empty());
+        assert_eq!(cli_ovr.record_mode.as_deref(), Some("once"));
+        assert_eq!(cli_ovr.allowed_hosts.as_deref(), Some("a"));
+
+        // A mode the plugin rejects stays a custom token, so pytest reports it.
+        let mut cli_bad = parse_cli(&[]);
+        let custom_bad = apply_addopts(
+            &mut cli_bad,
+            &to_strings(&["--record-mode", "sometimes", "--vcr-record=rewrite"]),
+        );
+        assert_eq!(
+            custom_bad,
+            to_strings(&["--record-mode", "sometimes", "--vcr-record=rewrite"])
+        );
+        assert!(cli_bad.record_mode.is_none() && cli_bad.vcr_record.is_none());
     }
 }
