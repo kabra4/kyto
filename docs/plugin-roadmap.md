@@ -1,0 +1,80 @@
+# Plugin Roadmap
+
+Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
+
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-env`, `pytest-subtests`, `pytest-asyncio`, and `anyio`.
+
+---
+
+## 1. Audited Projects (10 Major Python Repos)
+
+| Project | Unsupported `pytest` / `pytest11` Plugins Used |
+|---|---|
+| **huggingface/transformers** | `doctest` (built-in, `--doctest-glob`), `pytest-order`, `pytest-random-order`, `pytest-rich` |
+| **langchain-ai/langchain** | `syrupy`, `pytest-socket`, `pytest-codspeed`, `pytest-benchmark`, `responses`, `requests-mock`, `pytest-dotenv` |
+| **pytorch/pytorch** | `hypothesis`, `pytest-flakefinder`, `pytest-cpp`, `xdoctest` *(also references `pytest-shard` via `-p no:pytest-shard`)* |
+| **fastapi/fastapi** | `inline-snapshot`, `pytest-codspeed`, `pytest-sugar` |
+| **home-assistant/core** | `syrupy`, `pytest-socket`, `pytest-codspeed`, `pytest-sugar`, `pytest-aiohttp`, `pytest-freezer`, `pytest-unordered`, `pytest-picked`, `pytest-github-actions-annotate-failures`, `requests-mock`, `respx` |
+| **scikit-learn/scikit-learn** | `doctest` (built-in, `--doctest-modules`), `scipy-doctest`, `pytest-run-parallel` |
+| **scrapy/scrapy** | `pytest-twisted`, `pytest-codspeed`, `pytest-mypy-testing` |
+| **vllm-project/vllm** | `hypothesis`, `pytest-forked`, `pytest-shard`, `responses` |
+| **pandas-dev/pandas** | `doctest` (built-in, `--doctest-modules` / `doctest_namespace`), `pytest-cython`, `pytest-localserver`, `pytest-qt` |
+| **getsentry/sentry** | `pytest-django`, `time-machine`, `responses`, `pytest-json-report`, `pytest-fail-slow`, `pytest-sentry` |
+
+*Note: Regular test helper libraries that do not register `pytest11` entry points (e.g., `dirty-equals`, standalone `freezegun`, `vcrpy`, `blockbuster`, `expecttest`, `pytest-watcher`) are omitted.*
+
+---
+
+## 2. Prioritized Roadmap
+
+### High Priority — Highest ROI & Quick Native Wins
+
+- [ ] **Built-in `doctest`** (`transformers`, `scikit-learn`, `pandas`) — `--doctest-modules`, `--doctest-glob`, `doctest_optionflags`, `doctest_namespace`.
+- [ ] **Cosmetic terminal reporters** (`fastapi`, `home-assistant`, `transformers`) — `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`. Currently trigger **Eager** fallback merely by being installed; supporting or handling them benignly immediately unblocks FastAPI and Home Assistant.
+- [ ] **`pytest-socket`** (`langchain`, `home-assistant`) — Network blocking (`--disable-socket`, `--allow-hosts`, `@pytest.mark.enable_socket`). Small Python surface area.
+- [ ] **Rust scheduler / runner / reporter plugins**:
+  - [ ] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting.
+  - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.
+  - [ ] **`pytest-random-order`** (`transformers`) — Alternative to built-in `pytest-randomly`.
+  - [ ] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`.
+  - [ ] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold.
+  - [ ] **`pytest-json-report`** (`sentry`) — Structured JSON test report output.
+  - [ ] **`pytest-flakefinder`** (`pytorch`) — Repeat tests N times to detect flakes.
+  - [ ] **`pytest-picked`** (`home-assistant`) — Run tests for git-modified files (aligns with planned `--affected`).
+  - [ ] **`pytest-forked`** (`vllm`) — Per-test subprocess isolation (`--forked`).
+- [ ] **HTTP & time mocking plugins**:
+  - [ ] **`responses`** (`langchain`, `vllm`, `sentry`)
+  - [ ] **`requests-mock`** (`langchain`, `home-assistant`)
+  - [ ] **`respx`** (`home-assistant`)
+  - [ ] **`time-machine`** (`sentry`)
+  - [ ] **`pytest-freezer`** (`home-assistant`)
+
+### Medium Priority — High Ecosystem Demand, Larger Effort
+
+- [ ] **Snapshot testing**: **`syrupy`** (`langchain`, `home-assistant`) and **`inline-snapshot`** (`fastapi`) — Custom snapshot storage/assertion hooks and `--snapshot-update` / `--inline-snapshot`.
+- [ ] **Benchmarking**: **`pytest-codspeed`** (`langchain`, `fastapi`, `home-assistant`, `scrapy`) and **`pytest-benchmark`** (`langchain`) — Even supporting disabled/non-benchmark runs (`--benchmark-disable` / no `--codspeed`) avoids unnecessary fallback during normal test runs.
+- [ ] **`hypothesis`** (`pytorch`, `vllm`) — Property-based testing (`--hypothesis-*` flags, reporting hooks, example database replay).
+- [ ] **`pytest-django`** (`sentry`) — Dominant across the Django ecosystem (DB lifecycle, transactions, settings overrides, client/fixtures).
+- [ ] **`pytest-run-parallel`** (`scikit-learn`) — Free-threaded Python concurrency testing (`--parallel-threads`, `thread_unsafe_fixtures`).
+- [ ] **`pytest-unordered`** (`home-assistant`) — Order-insensitive collection assertions (`pytest_assertrepr_compare`).
+
+### Low Priority — Specialized / Keep on Automatic Pytest Fallback
+
+- [ ] **`pytest-twisted`** (`scrapy`) — Twisted reactor lifecycle
+- [ ] **`pytest-aiohttp`** (`home-assistant`) — `aiohttp` client/server fixtures
+- [ ] **`pytest-localserver`** (`pandas`) — Local HTTP/SMTP test server fixtures
+- [ ] **`pytest-qt`** (`pandas`) — Qt event loop / GUI testing
+- [ ] **`pytest-cpp`** (`pytorch`) — C++ test collection
+- [ ] **`pytest-cython`** (`pandas`), **`scipy-doctest`** (`scikit-learn`), **`xdoctest`** (`pytorch`) — Specialized doctest runners
+- [ ] **`pytest-mypy-testing`** (`scrapy`) — Mypy assertion testing
+- [ ] **`pytest-sentry`** (`sentry`) — Sentry APM telemetry for test runs
+
+---
+
+## 3. Interim `DORMANT_PLUGINS` Quick Wins
+
+Before implementing these natively, adding them to `DORMANT_PLUGINS` in `src/fallback/plugins.rs` prevents unnecessary fallback when they are installed in a test environment but unused during a given run:
+
+- [ ] **`pytest-freezer`** (`src/fallback/plugins.rs` currently lists `pytest-freezegun`, not `pytest-freezer`)
+- [ ] **`requests-mock`** (`responses`, `respx`, and `pytest-httpx` are already dormant, but `requests-mock` is not)
+- [ ] **`pytest-codspeed`** (dormant unless `--codspeed` or `benchmark` fixture is used)
