@@ -1,0 +1,73 @@
+src/run/mod.rs
+  s_856c20520ef21d::t_58528ef36ecfef 260-276
+  s_856c20520ef21d::t_010a93dc1a0946 370-376,381-382
+  s_856c20520ef21d::t_b6285f4e4fa89f 397-399
+src/run/addopts.rs
+  s_856c20520ef21d::t_07a3362e2a309d 865-883
+  s_856c20520ef21d::t_2d7c57d55ed897 613-634
+src/run/collect_only.rs
+  s_856c20520ef21d::t_67f5a5e5ee328c 155-157,163
+src/python/kyto_worker/runner.py
+  s_856c20520ef21d::t_1a7d564d15292c 69-72
+src/python/kyto_worker/plugins.py
+  s_856c20520ef21d::t_2ccd7a20b6e48b 27
+src/lib.rs
+  s_856c20520ef21d::t_8244642d26ba24 24
+src/python/kyto_worker/runner_init.py
+  s_856c20520ef21d::t_636e25b38cd249 207-208
+tests/integration/main.rs
+  s_856c20520ef21d::t_03c4abf163a266 22
+README.md
+  s_856c20520ef21d::t_16a014f1dce827 154
+  s_856c20520ef21d::t_9a87c5b74bc43b 253
+tests/integration/shard.rs
+  s_856c20520ef21d::t_029abb861440b0 1-242
+  s_856c20520ef21d::t_78d051363181a2 243-257
+src/worker/pool.rs
+  s_856c20520ef21d::t_a4284edd9f908a 914,916
+src/cli/mod.rs
+  s_856c20520ef21d::t_cfeb18e5c25953 11
+src/cli/args.rs
+  s_856c20520ef21d::t_ef32bb7dbd7f6a 399-406
+  s_856c20520ef21d::t_7d0225752ffda9 620-628
+  s_856c20520ef21d::t_f86bd748f4c9ab 27-33
+  s_856c20520ef21d::t_2dccf750c8e101 636-646
+src/python/kyto_worker/runner_collect.py
+  s_856c20520ef21d::t_37a041b6c80469 686
+  s_856c20520ef21d::t_7a76131a975080 701-702
+src/fallback/checks.rs
+  s_856c20520ef21d::t_e6039979c6e097 73-74
+src/python/kyto_worker/runner_builtins.py
+  s_856c20520ef21d::t_292f61d351a259 5
+  s_856c20520ef21d::t_7c8bcdf1ccf4c0 286-291
+  s_856c20520ef21d::t_24842d41641c9f 329-333
+docs/plugin-roadmap.md
+  s_856c20520ef21d::t_b2df71e1987fc6 5
+  s_856c20520ef21d::t_c704008802f3a8 36
+src/fallback/plugins.rs
+  s_856c20520ef21d::t_828f5e8e98a13e 350-352
+  s_856c20520ef21d::t_75ea38215fd9fa 98-100
+  s_856c20520ef21d::t_af72bc16517809 349
+src/protocol.rs
+  s_856c20520ef21d::t_c41c9536caa69c 181-186
+src/worker/config.rs
+  s_856c20520ef21d::t_46faf34f4699c6 10,79-80,216
+src/worker/process.rs
+  s_856c20520ef21d::t_ce7cdb81f24571 248-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fd4ad49f8a117a11b27e34db213f581793c32c07",
+  "prompts": {},
+  "sessions": {
+    "s_856c20520ef21d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4aed993c-224c-42d2-a17b-42f1de404921",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
