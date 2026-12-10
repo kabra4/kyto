@@ -90,6 +90,14 @@ class _TestReport:
     def longreprtext(self) -> str:
         return "" if self.longrepr is None else str(self.longrepr)
 
+    @property
+    def fspath(self) -> str:
+        return self.location[0]
+
+    @property
+    def head_line(self) -> str:
+        return self.location[2]
+
 
 class _CallSpec:
     def __init__(self, params: Dict[str, Any], id_str: str) -> None:

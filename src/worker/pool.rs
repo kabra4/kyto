@@ -14,14 +14,17 @@ use crate::cli::DistMode;
 use crate::discover::SelectedModule;
 use crate::expr::FilterExpr;
 use crate::protocol::{
-    ConftestPayload, HostCommand, ModulePayload, ScheduledItemInfo, TestOutcome, TestResultRecord,
-    WarningRecord, WorkerEvent,
+    ConftestPayload, HostCommand, LogReportRecord, ModulePayload, ScheduledItemInfo, TestOutcome,
+    TestResultRecord, WarningRecord, WorkerEvent,
 };
 
 use super::config::WorkerRuntimeConfig;
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
 use super::process::{ReadEventResult, WorkerProcess};
-use super::results::{RunOutcome, make_crash_record, make_timeout_record, summary_results};
+use super::results::{
+    RunOutcome, compute_exitstatus, make_crash_record, make_synthetic_log_report,
+    make_timeout_record, summary_results,
+};
 use super::schedule::{
     WorkStealQueues, WorkUnit, build_static_scheduled_items_for_module, build_work_units,
     deterministic_shuffle,
@@ -30,6 +33,72 @@ use super::script::ensure_worker_script;
 use super::session::run_single_session;
 
 type RuntimeInfoSlot = Arc<Mutex<Option<(String, Option<String>)>>>;
+
+/// Master/controller Python process used in distributed (`-n`) mode when conftests define
+/// controller-side hooks (`pytest_runtest_logreport`, `pytest_sessionfinish`,
+/// `pytest_terminal_summary`, `pytest_report_header`, `pytest_configure`, etc.).
+struct DistributedController {
+    process: Mutex<WorkerProcess>,
+    has_logreport: bool,
+    has_terminal_summary: bool,
+    report_header: Vec<String>,
+    python_version: String,
+    pytest_version: Option<String>,
+    init_warnings: Vec<WarningRecord>,
+}
+
+impl DistributedController {
+    fn maybe_spawn(
+        cfg: &WorkerRuntimeConfig,
+        worker_script: &Path,
+        initial_conftests: &[ConftestPayload],
+        interrupted: &AtomicBool,
+    ) -> Result<Option<Self>> {
+        if !cfg.is_xdist_worker || !cfg.has_controller_hooks {
+            return Ok(None);
+        }
+        let mut proc =
+            WorkerProcess::spawn_controller(cfg, worker_script, initial_conftests, interrupted)?;
+        let has_logreport = proc.has_logreport;
+        let has_terminal_summary = proc.has_terminal_summary;
+        let report_header = std::mem::take(&mut proc.report_header);
+        let python_version = proc.python_version.clone();
+        let pytest_version = proc.pytest_version.clone();
+        let init_warnings = std::mem::take(&mut proc.init_warnings);
+        Ok(Some(Self {
+            process: Mutex::new(proc),
+            has_logreport,
+            has_terminal_summary,
+            report_header,
+            python_version,
+            pytest_version,
+            init_warnings,
+        }))
+    }
+
+    fn forward_log_report(
+        &self,
+        report: &LogReportRecord,
+        warnings_acc: &Mutex<Vec<WarningRecord>>,
+        on_live_log: &dyn Fn(&str, &str, &str),
+        interrupted: &AtomicBool,
+    ) {
+        if !self.has_logreport {
+            return;
+        }
+        let mut proc = self.process.lock().unwrap();
+        proc.send_log_report(
+            report,
+            interrupted,
+            &mut |w| warnings_acc.lock().unwrap().push(w),
+            on_live_log,
+        );
+    }
+
+    fn into_process(self) -> WorkerProcess {
+        self.process.into_inner().unwrap()
+    }
+}
 
 fn needs_session_collect(cfg: &WorkerRuntimeConfig) -> bool {
     cfg.has_collection_modifyitems_hook
@@ -101,6 +170,69 @@ where
     }
 
     if runnable.is_empty() {
+        if !cfg.conftests.is_empty() && (cfg.use_session_mode || cfg.has_controller_hooks) {
+            let initial_conftests = prepare_conftest_payloads(&cfg.conftests, cfg.rewrite, cache);
+            if !cfg.is_xdist_worker {
+                return run_single_session(
+                    cfg,
+                    &worker_script,
+                    &initial_conftests,
+                    Vec::new(),
+                    parse_error_records,
+                    interrupted,
+                    in_pdb,
+                    on_ready,
+                    on_result,
+                    on_live_log,
+                    on_pdb_enter,
+                );
+            }
+            let mut ctrl = WorkerProcess::spawn_controller(
+                cfg,
+                &worker_script,
+                &initial_conftests,
+                &interrupted,
+            )?;
+            on_ready(&ctrl.report_header, 1);
+            for rec in parse_error_records {
+                on_result(&rec);
+                initial_results.push(rec);
+            }
+            let was_interrupted = interrupted.load(Ordering::SeqCst);
+            let exitstatus = compute_exitstatus(&initial_results, was_interrupted);
+            let non_subtest = initial_results.iter().filter(|r| !r.is_subtest).count();
+            let failed_count = initial_results
+                .iter()
+                .filter(|r| !r.is_subtest && r.outcome.is_failure())
+                .count();
+            let summary_input = ctrl
+                .has_terminal_summary
+                .then(|| summary_results(&initial_results));
+            let out = ctrl.shutdown_with_summary_and_counts(
+                exitstatus,
+                summary_input,
+                Some(non_subtest),
+                Some(failed_count),
+                &interrupted,
+                &on_live_log,
+            );
+            for rec in out.errors {
+                on_result(&rec);
+                initial_results.push(rec);
+            }
+            return Ok(RunOutcome {
+                python_version: ctrl.python_version.clone(),
+                pytest_version: ctrl.pytest_version.clone(),
+                results: initial_results,
+                warnings: std::mem::take(&mut ctrl.init_warnings),
+                runtime_deselected: 0,
+                hit_maxfail: false,
+                interrupted: was_interrupted,
+                terminal_summary: out.terminal_summary,
+                testsuite_properties: out.testsuite_properties,
+                exitstatus_override: out.session_exitstatus,
+            });
+        }
         on_ready(&[], 1);
         for rec in parse_error_records {
             on_result(&rec);
@@ -116,6 +248,7 @@ where
             interrupted: interrupted.load(Ordering::SeqCst),
             terminal_summary: String::new(),
             testsuite_properties: Vec::new(),
+            exitstatus_override: None,
         });
     }
 
@@ -221,6 +354,11 @@ where
         }
     }
 
+    let mut controller =
+        DistributedController::maybe_spawn(cfg, worker_script, initial_conftests, &interrupted)?;
+    let emit_logreports = controller.as_ref().is_some_and(|c| c.has_logreport);
+    let has_controller = controller.is_some();
+
     let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
     let results_acc = Arc::new(Mutex::new(Vec::new()));
     let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
@@ -236,6 +374,30 @@ where
     let on_live_log_ref = &on_live_log;
     let on_pdb_enter_ref = &on_pdb_enter;
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+
+    if let Some(ctrl) = controller.as_mut() {
+        if !ctrl.init_warnings.is_empty() {
+            warnings_acc
+                .lock()
+                .unwrap()
+                .extend(ctrl.init_warnings.drain(..));
+        }
+        *runtime_info.lock().unwrap() = Some((
+            ctrl.python_version.clone(),
+            ctrl.pytest_version.clone(),
+        ));
+        ready_emitted.store(true, Ordering::SeqCst);
+        on_ready(&ctrl.report_header, num_workers);
+        let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+        for rec in errs {
+            if rec.outcome.is_failure() {
+                failures_count.fetch_add(1, Ordering::SeqCst);
+            }
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+    }
+    let controller_ref = controller.as_ref();
 
     let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(num_workers);
@@ -260,12 +422,13 @@ where
             };
 
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
-                let mut worker = match WorkerProcess::spawn(
+                let mut worker = match WorkerProcess::spawn_xdist_worker(
                     cfg,
                     worker_script,
                     initial_conftests,
                     &worker_id,
                     inherit_tty,
+                    emit_logreports,
                     &interrupted,
                 ) {
                     Ok(w) => w,
@@ -349,12 +512,13 @@ where
                                 break;
                             }
                             retries_for_crash += 1;
-                            match WorkerProcess::spawn(
+                            match WorkerProcess::spawn_xdist_worker(
                                 cfg,
                                 worker_script,
                                 initial_conftests,
                                 &worker_id,
                                 inherit_tty,
+                                emit_logreports,
                                 &interrupted,
                             ) {
                                 Ok(w) => worker = w,
@@ -376,6 +540,16 @@ where
                             match worker.read_event(read_timeout, &interrupted) {
                                 Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
                                     active_test = Some((nodeid, Instant::now()));
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::LogReport(rep))) => {
+                                    if let Some(ctrl) = controller_ref {
+                                        ctrl.forward_log_report(
+                                            &rep,
+                                            &warnings_acc,
+                                            on_live_log_ref,
+                                            &interrupted,
+                                        );
+                                    }
                                 }
                                 Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
                                     warnings_acc.lock().unwrap().push(w);
@@ -441,6 +615,14 @@ where
                                             stop_flag.store(true, Ordering::SeqCst);
                                         }
                                     }
+                                    if let Some(ctrl) = controller_ref {
+                                        ctrl.forward_log_report(
+                                            &make_synthetic_log_report(&rec),
+                                            &warnings_acc,
+                                            on_live_log_ref,
+                                            &interrupted,
+                                        );
+                                    }
                                     on_result_ref(&rec);
                                     results_acc.lock().unwrap().push(rec);
 
@@ -450,12 +632,13 @@ where
                                     {
                                         break 'module_loop;
                                     }
-                                    match WorkerProcess::spawn(
+                                    match WorkerProcess::spawn_xdist_worker(
                                         cfg,
                                         worker_script,
                                         initial_conftests,
                                         &worker_id,
                                         inherit_tty,
+                                        emit_logreports,
                                         &interrupted,
                                     ) {
                                         Ok(w) => worker = w,
@@ -480,6 +663,14 @@ where
                                             stop_flag.store(true, Ordering::SeqCst);
                                         }
                                     }
+                                    if let Some(ctrl) = controller_ref {
+                                        ctrl.forward_log_report(
+                                            &make_synthetic_log_report(&rec),
+                                            &warnings_acc,
+                                            on_live_log_ref,
+                                            &interrupted,
+                                        );
+                                    }
                                     on_result_ref(&rec);
                                     results_acc.lock().unwrap().push(rec);
 
@@ -491,12 +682,13 @@ where
                                         break 'module_loop;
                                     }
                                     retries_for_crash += 1;
-                                    match WorkerProcess::spawn(
+                                    match WorkerProcess::spawn_xdist_worker(
                                         cfg,
                                         worker_script,
                                         initial_conftests,
                                         &worker_id,
                                         inherit_tty,
+                                        emit_logreports,
                                         &interrupted,
                                     ) {
                                         Ok(w) => worker = w,
@@ -513,6 +705,8 @@ where
                 finish_worker_thread(
                     widx,
                     worker,
+                    cfg.is_xdist_worker,
+                    has_controller,
                     &failures_count,
                     &interrupted,
                     on_live_log_ref,
@@ -530,12 +724,12 @@ where
 
     finalize_pool_outcome(
         cfg,
+        controller,
         summary_worker,
         results_acc,
         warnings_acc,
         testsuite_props_acc,
         deselected_acc,
-        failures_count,
         stop_flag,
         interrupted,
         runtime_info,
@@ -566,6 +760,11 @@ where
     P: Fn() + Send + Sync,
 {
     let num_workers = cfg.workers.max(1);
+    let mut controller =
+        DistributedController::maybe_spawn(cfg, worker_script, initial_conftests, &interrupted)?;
+    let emit_logreports = controller.as_ref().is_some_and(|c| c.has_logreport);
+    let has_controller = controller.is_some();
+
     let jobs_ref = &jobs;
     let results_acc = Arc::new(Mutex::new(Vec::new()));
     let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
@@ -581,6 +780,30 @@ where
     let on_result_ref = &on_result;
     let on_live_log_ref = &on_live_log;
     let on_pdb_enter_ref = &on_pdb_enter;
+
+    if let Some(ctrl) = controller.as_mut() {
+        if !ctrl.init_warnings.is_empty() {
+            warnings_acc
+                .lock()
+                .unwrap()
+                .extend(ctrl.init_warnings.drain(..));
+        }
+        *runtime_info.lock().unwrap() = Some((
+            ctrl.python_version.clone(),
+            ctrl.pytest_version.clone(),
+        ));
+        ready_emitted.store(true, Ordering::SeqCst);
+        on_ready(&ctrl.report_header, num_workers);
+        let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+        for rec in errs {
+            if rec.outcome.is_failure() {
+                failures_count.fetch_add(1, Ordering::SeqCst);
+            }
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+    }
+    let controller_ref = controller.as_ref();
 
     let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(num_workers);
@@ -600,12 +823,13 @@ where
             let worker_id = format!("gw{widx}");
 
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
-                let mut worker = match WorkerProcess::spawn(
+                let mut worker = match WorkerProcess::spawn_xdist_worker(
                     cfg,
                     worker_script,
                     initial_conftests,
                     &worker_id,
                     false,
+                    emit_logreports,
                     &interrupted,
                 ) {
                     Ok(w) => w,
@@ -675,12 +899,13 @@ where
                             break;
                         }
                         retries_for_crash += 1;
-                        match WorkerProcess::spawn(
+                        match WorkerProcess::spawn_xdist_worker(
                             cfg,
                             worker_script,
                             initial_conftests,
                             &worker_id,
                             false,
+                            emit_logreports,
                             &interrupted,
                         ) {
                             Ok(w) => worker = w,
@@ -698,6 +923,16 @@ where
                         match worker.read_event(read_timeout, &interrupted) {
                             Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
                                 active_test = Some((nodeid, Instant::now()));
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::LogReport(rep))) => {
+                                if let Some(ctrl) = controller_ref {
+                                    ctrl.forward_log_report(
+                                        &rep,
+                                        &warnings_acc,
+                                        on_live_log_ref,
+                                        &interrupted,
+                                    );
+                                }
                             }
                             Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
                                 warnings_acc.lock().unwrap().push(w);
@@ -764,6 +999,14 @@ where
                                         stop_flag.store(true, Ordering::SeqCst);
                                     }
                                 }
+                                if let Some(ctrl) = controller_ref {
+                                    ctrl.forward_log_report(
+                                        &make_synthetic_log_report(&rec),
+                                        &warnings_acc,
+                                        on_live_log_ref,
+                                        &interrupted,
+                                    );
+                                }
                                 on_result_ref(&rec);
                                 results_acc.lock().unwrap().push(rec);
 
@@ -773,12 +1016,13 @@ where
                                 {
                                     break 'session_loop;
                                 }
-                                match WorkerProcess::spawn(
+                                match WorkerProcess::spawn_xdist_worker(
                                     cfg,
                                     worker_script,
                                     initial_conftests,
                                     &worker_id,
                                     false,
+                                    emit_logreports,
                                     &interrupted,
                                 ) {
                                     Ok(w) => worker = w,
@@ -803,6 +1047,14 @@ where
                                         stop_flag.store(true, Ordering::SeqCst);
                                     }
                                 }
+                                if let Some(ctrl) = controller_ref {
+                                    ctrl.forward_log_report(
+                                        &make_synthetic_log_report(&rec),
+                                        &warnings_acc,
+                                        on_live_log_ref,
+                                        &interrupted,
+                                    );
+                                }
                                 on_result_ref(&rec);
                                 results_acc.lock().unwrap().push(rec);
 
@@ -814,12 +1066,13 @@ where
                                     break 'session_loop;
                                 }
                                 retries_for_crash += 1;
-                                match WorkerProcess::spawn(
+                                match WorkerProcess::spawn_xdist_worker(
                                     cfg,
                                     worker_script,
                                     initial_conftests,
                                     &worker_id,
                                     false,
+                                    emit_logreports,
                                     &interrupted,
                                 ) {
                                     Ok(w) => worker = w,
@@ -835,6 +1088,8 @@ where
                 finish_worker_thread(
                     widx,
                     worker,
+                    cfg.is_xdist_worker,
+                    has_controller,
                     &failures_count,
                     &interrupted,
                     on_live_log_ref,
@@ -852,12 +1107,12 @@ where
 
     finalize_pool_outcome(
         cfg,
+        controller,
         summary_worker,
         results_acc,
         warnings_acc,
         testsuite_props_acc,
         deselected_acc,
-        failures_count,
         stop_flag,
         interrupted,
         runtime_info,
@@ -947,7 +1202,15 @@ where
         .as_deref()
         .map(|v| v.iter().map(String::as_str).collect());
 
+    let mut controller =
+        DistributedController::maybe_spawn(cfg, worker_script, initial_conftests, &interrupted)?;
+    let emit_logreports = controller.as_ref().is_some_and(|c| c.has_logreport);
+    let has_controller = controller.is_some();
+
     let mut pre_warnings: Vec<WarningRecord> = Vec::new();
+    if let Some(ctrl) = controller.as_mut() {
+        pre_warnings.append(&mut ctrl.init_warnings);
+    }
     let mut pre_collect_errors: Vec<TestResultRecord> = Vec::new();
     let mut pre_deselected = 0usize;
     let mut counted_deselected_init: HashSet<String> = HashSet::new();
@@ -955,12 +1218,13 @@ where
     let all_items: Vec<ScheduledItemInfo>;
 
     if session_collect {
-        let mut gw0 = WorkerProcess::spawn(
+        let mut gw0 = WorkerProcess::spawn_xdist_worker(
             cfg,
             worker_script,
             initial_conftests,
             "gw0",
             false,
+            emit_logreports,
             &interrupted,
         )?;
         pre_warnings.append(&mut gw0.init_warnings);
@@ -989,12 +1253,13 @@ where
             .filter(|p| dynamic_rel_paths.contains(p.rel_path.as_str()))
             .cloned()
             .collect();
-        let mut gw0 = WorkerProcess::spawn(
+        let mut gw0 = WorkerProcess::spawn_xdist_worker(
             cfg,
             worker_script,
             initial_conftests,
             "gw0",
             false,
+            emit_logreports,
             &interrupted,
         )?;
         pre_warnings.append(&mut gw0.init_warnings);
@@ -1063,8 +1328,13 @@ where
         let mut pytest_version = None;
         let mut terminal_summary = String::new();
         let mut testsuite_properties = Vec::new();
+        let mut exitstatus_override = None;
 
-        if let Some(pre) = pre_gw0.as_ref() {
+        if let Some(ctrl) = controller.as_ref() {
+            python_version = ctrl.python_version.clone();
+            pytest_version = ctrl.pytest_version.clone();
+            on_ready(&ctrl.report_header, 1);
+        } else if let Some(pre) = pre_gw0.as_ref() {
             python_version = pre.process.python_version.clone();
             pytest_version = pre.process.pytest_version.clone();
             on_ready(&pre.process.report_header, 1);
@@ -1080,20 +1350,10 @@ where
             results.push(rec);
         }
 
+        let was_interrupted = interrupted.load(Ordering::SeqCst);
         if let Some(mut pre) = pre_gw0 {
-            let has_fail = results.iter().any(|r| r.outcome.is_failure());
-            let exitstatus = if interrupted.load(Ordering::SeqCst) {
-                2
-            } else if has_fail {
-                1
-            } else if results.is_empty() {
-                5
-            } else {
-                0
-            };
-            let summary_input = pre
-                .process
-                .has_terminal_summary
+            let exitstatus = compute_exitstatus(&results, was_interrupted);
+            let summary_input = (!has_controller && pre.process.has_terminal_summary)
                 .then(|| summary_results(&results));
             let out = pre.process.shutdown_with_summary(
                 exitstatus,
@@ -1105,8 +1365,37 @@ where
                 on_result(&rec);
                 results.push(rec);
             }
+            if !has_controller {
+                terminal_summary = out.terminal_summary;
+            }
+            testsuite_properties.extend(out.testsuite_properties);
+        }
+        if let Some(ctrl) = controller {
+            let exitstatus = compute_exitstatus(&results, was_interrupted);
+            let non_subtest = results.iter().filter(|r| !r.is_subtest).count();
+            let failed_count = results
+                .iter()
+                .filter(|r| !r.is_subtest && r.outcome.is_failure())
+                .count();
+            let summary_input = ctrl
+                .has_terminal_summary
+                .then(|| summary_results(&results));
+            let mut proc = ctrl.into_process();
+            let out = proc.shutdown_with_summary_and_counts(
+                exitstatus,
+                summary_input,
+                Some(non_subtest),
+                Some(failed_count),
+                &interrupted,
+                &on_live_log,
+            );
+            for rec in out.errors {
+                on_result(&rec);
+                results.push(rec);
+            }
             terminal_summary = out.terminal_summary;
-            testsuite_properties = out.testsuite_properties;
+            testsuite_properties.extend(out.testsuite_properties);
+            exitstatus_override = out.session_exitstatus;
         }
 
         return Ok(RunOutcome {
@@ -1116,9 +1405,10 @@ where
             warnings: pre_warnings,
             runtime_deselected: pre_deselected,
             hit_maxfail: false,
-            interrupted: interrupted.load(Ordering::SeqCst),
+            interrupted: was_interrupted,
             terminal_summary,
             testsuite_properties,
+            exitstatus_override,
         });
     }
 
@@ -1161,7 +1451,39 @@ where
     let runtime_info: RuntimeInfoSlot = Arc::new(Mutex::new(None));
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
 
-    if let Some(pre) = pre_gw0.as_ref() {
+    if let Some(ctrl) = controller.as_ref() {
+        *runtime_info.lock().unwrap() = Some((
+            ctrl.python_version.clone(),
+            ctrl.pytest_version.clone(),
+        ));
+        ready_emitted.store(true, Ordering::SeqCst);
+        on_ready(&ctrl.report_header, num_workers);
+
+        let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+        for rec in errs {
+            if rec.outcome.is_failure() {
+                failures_count.fetch_add(1, Ordering::SeqCst);
+            }
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+        for rec in pre_collect_errors {
+            reported_collect_mods
+                .lock()
+                .unwrap()
+                .insert(rec.nodeid.clone());
+            if rec.outcome.is_failure() {
+                let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(mf) = cfg.maxfail {
+                    if new_f >= mf {
+                        stop_flag.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+    } else if let Some(pre) = pre_gw0.as_ref() {
         *runtime_info.lock().unwrap() = Some((
             pre.process.python_version.clone(),
             pre.process.pytest_version.clone(),
@@ -1195,6 +1517,7 @@ where
         }
     }
 
+    let controller_ref = controller.as_ref();
     let dispatch_ref = &dispatch;
     let payload_by_rel_ref = &payload_by_rel;
     let jobs_ref = &jobs;
@@ -1228,12 +1551,13 @@ where
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
                 let (mut worker, mut sent_modules, mut session_loaded) = match taken_pre {
                     Some(pre) => (pre.process, pre.sent_modules, pre.session_loaded),
-                    None => match WorkerProcess::spawn(
+                    None => match WorkerProcess::spawn_xdist_worker(
                         cfg,
                         worker_script,
                         initial_conftests,
                         &worker_id,
                         false,
+                        emit_logreports,
                         &interrupted,
                     ) {
                         Ok(w) => (w, HashSet::new(), false),
@@ -1362,12 +1686,13 @@ where
                                 break;
                             }
                             retries_for_crash += 1;
-                            match WorkerProcess::spawn(
+                            match WorkerProcess::spawn_xdist_worker(
                                 cfg,
                                 worker_script,
                                 initial_conftests,
                                 &worker_id,
                                 false,
+                                emit_logreports,
                                 &interrupted,
                             ) {
                                 Ok(w) => worker = w,
@@ -1397,6 +1722,16 @@ where
                             match worker.read_event(read_timeout, &interrupted) {
                                 Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
                                     active_test = Some((nodeid, Instant::now()));
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::LogReport(rep))) => {
+                                    if let Some(ctrl) = controller_ref {
+                                        ctrl.forward_log_report(
+                                            &rep,
+                                            &warnings_acc,
+                                            on_live_log_ref,
+                                            &interrupted,
+                                        );
+                                    }
                                 }
                                 Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
                                     warnings_acc.lock().unwrap().push(w);
@@ -1482,6 +1817,14 @@ where
                                             stop_flag.store(true, Ordering::SeqCst);
                                         }
                                     }
+                                    if let Some(ctrl) = controller_ref {
+                                        ctrl.forward_log_report(
+                                            &make_synthetic_log_report(&rec),
+                                            &warnings_acc,
+                                            on_live_log_ref,
+                                            &interrupted,
+                                        );
+                                    }
                                     on_result_ref(&rec);
                                     results_acc.lock().unwrap().push(rec);
 
@@ -1493,12 +1836,13 @@ where
                                     {
                                         break 'unit_loop;
                                     }
-                                    match WorkerProcess::spawn(
+                                    match WorkerProcess::spawn_xdist_worker(
                                         cfg,
                                         worker_script,
                                         initial_conftests,
                                         &worker_id,
                                         false,
+                                        emit_logreports,
                                         &interrupted,
                                     ) {
                                         Ok(w) => worker = w,
@@ -1526,6 +1870,14 @@ where
                                             stop_flag.store(true, Ordering::SeqCst);
                                         }
                                     }
+                                    if let Some(ctrl) = controller_ref {
+                                        ctrl.forward_log_report(
+                                            &make_synthetic_log_report(&rec),
+                                            &warnings_acc,
+                                            on_live_log_ref,
+                                            &interrupted,
+                                        );
+                                    }
                                     on_result_ref(&rec);
                                     results_acc.lock().unwrap().push(rec);
 
@@ -1539,12 +1891,13 @@ where
                                         break 'unit_loop;
                                     }
                                     retries_for_crash += 1;
-                                    match WorkerProcess::spawn(
+                                    match WorkerProcess::spawn_xdist_worker(
                                         cfg,
                                         worker_script,
                                         initial_conftests,
                                         &worker_id,
                                         false,
+                                        emit_logreports,
                                         &interrupted,
                                     ) {
                                         Ok(w) => worker = w,
@@ -1561,6 +1914,8 @@ where
                 finish_worker_thread(
                     widx,
                     worker,
+                    cfg.is_xdist_worker,
+                    has_controller,
                     &failures_count,
                     &interrupted,
                     on_live_log_ref,
@@ -1578,12 +1933,12 @@ where
 
     finalize_pool_outcome(
         cfg,
+        controller,
         summary_worker,
         results_acc,
         warnings_acc,
         testsuite_props_acc,
         deselected_acc,
-        failures_count,
         stop_flag,
         interrupted,
         runtime_info,
@@ -1615,6 +1970,8 @@ fn compute_read_timeout(
 fn finish_worker_thread(
     widx: usize,
     mut worker: WorkerProcess,
+    is_xdist_worker: bool,
+    has_controller: bool,
     failures_count: &AtomicUsize,
     interrupted: &AtomicBool,
     on_live_log: &dyn Fn(&str, &str, &str),
@@ -1622,14 +1979,18 @@ fn finish_worker_thread(
     results_acc: &Mutex<Vec<TestResultRecord>>,
     testsuite_props_acc: &Mutex<Vec<(String, String)>>,
 ) -> Option<WorkerProcess> {
+    if !has_controller
+        && widx == 0
+        && (!is_xdist_worker || worker.has_terminal_summary)
+        && !interrupted.load(Ordering::SeqCst)
+    {
+        return Some(worker);
+    }
     let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
         1
     } else {
         0
     };
-    if widx == 0 && worker.has_terminal_summary && !interrupted.load(Ordering::SeqCst) {
-        return Some(worker);
-    }
     let out = worker.shutdown_with_summary(exitstatus, None, interrupted, on_live_log);
     for rec in out.errors {
         on_result(&rec);
@@ -1647,12 +2008,12 @@ fn finish_worker_thread(
 #[allow(clippy::too_many_arguments)]
 fn finalize_pool_outcome(
     cfg: &WorkerRuntimeConfig,
+    controller: Option<DistributedController>,
     summary_worker: Option<WorkerProcess>,
     results_acc: Arc<Mutex<Vec<TestResultRecord>>>,
     warnings_acc: Arc<Mutex<Vec<WarningRecord>>>,
     testsuite_props_acc: Arc<Mutex<Vec<(String, String)>>>,
     deselected_acc: Arc<AtomicUsize>,
-    failures_count: Arc<AtomicUsize>,
     stop_flag: Arc<AtomicBool>,
     interrupted: Arc<AtomicBool>,
     runtime_info: RuntimeInfoSlot,
@@ -1660,15 +2021,36 @@ fn finalize_pool_outcome(
     on_result: &dyn Fn(&TestResultRecord),
     on_live_log: &dyn Fn(&str, &str, &str),
 ) -> Result<RunOutcome> {
+    let was_interrupted = interrupted.load(Ordering::SeqCst);
+    if !was_interrupted {
+        if let Some(err) = first_err.lock().unwrap().take() {
+            return Err(err);
+        }
+    }
+
     let mut terminal_summary = String::new();
-    if let Some(mut worker) = summary_worker {
-        let input = summary_results(&results_acc.lock().unwrap());
-        let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
-            1
-        } else {
-            0
+    let mut exitstatus_override = None;
+    if let Some(ctrl) = controller {
+        let (exitstatus, input, non_subtest, failed_count) = {
+            let guard = results_acc.lock().unwrap();
+            let es = compute_exitstatus(&guard, was_interrupted);
+            let inp = ctrl.has_terminal_summary.then(|| summary_results(&guard));
+            let total = guard.iter().filter(|r| !r.is_subtest).count();
+            let failed = guard
+                .iter()
+                .filter(|r| !r.is_subtest && r.outcome.is_failure())
+                .count();
+            (es, inp, total, failed)
         };
-        let out = worker.shutdown_with_summary(exitstatus, Some(input), &interrupted, on_live_log);
+        let mut proc = ctrl.into_process();
+        let out = proc.shutdown_with_summary_and_counts(
+            exitstatus,
+            input,
+            Some(non_subtest),
+            Some(failed_count),
+            &interrupted,
+            on_live_log,
+        );
         for rec in out.errors {
             on_result(&rec);
             results_acc.lock().unwrap().push(rec);
@@ -1680,12 +2062,28 @@ fn finalize_pool_outcome(
                 .extend(out.testsuite_properties);
         }
         terminal_summary = out.terminal_summary;
-    }
-
-    let was_interrupted = interrupted.load(Ordering::SeqCst);
-    if !was_interrupted {
-        if let Some(err) = first_err.lock().unwrap().take() {
-            return Err(err);
+        exitstatus_override = out.session_exitstatus;
+    } else if let Some(mut worker) = summary_worker {
+        let (exitstatus, input) = {
+            let guard = results_acc.lock().unwrap();
+            let es = compute_exitstatus(&guard, was_interrupted);
+            let inp = worker.has_terminal_summary.then(|| summary_results(&guard));
+            (es, inp)
+        };
+        let out = worker.shutdown_with_summary(exitstatus, input, &interrupted, on_live_log);
+        for rec in out.errors {
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+        if !out.testsuite_properties.is_empty() {
+            testsuite_props_acc
+                .lock()
+                .unwrap()
+                .extend(out.testsuite_properties);
+        }
+        terminal_summary = out.terminal_summary;
+        if !cfg.is_xdist_worker {
+            exitstatus_override = out.session_exitstatus;
         }
     }
 
@@ -1712,6 +2110,7 @@ fn finalize_pool_outcome(
         interrupted: was_interrupted,
         terminal_summary,
         testsuite_properties,
+        exitstatus_override,
     })
 }
 

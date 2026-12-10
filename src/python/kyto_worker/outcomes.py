@@ -32,7 +32,9 @@ class _KytoXFailed(_KytoOutcome):
 
 
 class _KytoExit(_KytoOutcome):
-    pass
+    def __init__(self, msg: str = "", returncode: int | None = None) -> None:
+        super().__init__(msg)
+        self.returncode = returncode
 
 
 class _KytoUsageError(Exception):

@@ -312,6 +312,9 @@ pub enum HostCommand {
         /// True when `-p no:junitxml` disables the built-in junitxml plugin.
         #[serde(default)]
         junitxml_disabled: bool,
+        /// True when the distributed controller wants workers to stream `LogReport` events.
+        #[serde(default)]
+        emit_logreports: bool,
     },
     CollectModule {
         rel_path: String,
@@ -369,12 +372,22 @@ pub enum HostCommand {
         reruns: usize,
         maxfail_remaining: Option<usize>,
     },
+    /// Forward a worker phase report (`setup`/`call`/`teardown`) to the controller's
+    /// `pytest_runtest_logreport` hooks.
+    LogReport {
+        report: LogReportRecord,
+    },
     TeardownSession {
         #[serde(default)]
         exitstatus: i32,
         /// Final results for `pytest_terminal_summary`; sent only to the worker that runs it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary_results: Option<Vec<TestResultRecord>>,
+        /// Aggregated counts for the controller's `session.testscollected` / `session.testsfailed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        testscollected: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        testsfailed: Option<usize>,
     },
     Shutdown,
 }
@@ -465,6 +478,40 @@ pub struct TestResultRecord {
     pub report_extras: Vec<(String, String)>,
 }
 
+/// Serialized `TestReport` phase event forwarded from xdist workers to the controller's
+/// `pytest_runtest_logreport` hooks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogReportRecord {
+    pub nodeid: String,
+    pub location: (String, Option<i64>, String),
+    #[serde(default)]
+    pub keywords: HashMap<String, i32>,
+    pub outcome: String,
+    #[serde(default)]
+    pub longrepr: String,
+    pub when: String,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub user_properties: Vec<(String, serde_json::Value)>,
+    #[serde(default)]
+    pub sections: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasxfail: Option<String>,
+    #[serde(default)]
+    pub capstdout: String,
+    #[serde(default)]
+    pub capstderr: String,
+    #[serde(default)]
+    pub caplog: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extras: Vec<(String, serde_json::Value)>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WarningRecord {
     pub nodeid: String,
@@ -524,6 +571,8 @@ pub enum WorkerEvent {
         report_header: Vec<String>,
         #[serde(default)]
         has_terminal_summary: bool,
+        #[serde(default)]
+        has_logreport: bool,
     },
     InitError {
         message: String,
@@ -559,6 +608,8 @@ pub enum WorkerEvent {
     TestStart {
         nodeid: String,
     },
+    LogReport(LogReportRecord),
+    LogReportDone,
     TestResult(TestResultRecord),
     Warning(WarningRecord),
     LiveLog {
@@ -590,5 +641,8 @@ pub enum WorkerEvent {
         /// Suite-level JUnit properties recorded via `record_testsuite_property`.
         #[serde(default)]
         testsuite_properties: Vec<(String, String)>,
+        /// Set when `pytest_sessionfinish` modified `session.exitstatus`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_exitstatus: Option<i32>,
     },
 }

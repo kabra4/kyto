@@ -85,6 +85,8 @@ def main() -> None:
                 runner.handle_collect_for_schedule(cmd)
             elif kind == "run_items":
                 runner.handle_run_items(cmd)
+            elif kind == "log_report":
+                runner.handle_log_report(cmd)
             elif kind == "teardown_session":
                 runner.handle_teardown_session(cmd)
             elif kind == "shutdown":

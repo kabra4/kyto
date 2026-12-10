@@ -114,6 +114,7 @@ class _WorkerRunner(
         self.cov_tracer: Optional[_KytoCoverageTracer] = None
         self.worker_id: str = "master"
         self.is_xdist_worker: bool = False
+        self.emit_logreports: bool = False
         self.worker_count: int = 0
         self.testrun_uid: str = ""
         self.dist_mode: str = "no"

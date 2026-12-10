@@ -99,7 +99,7 @@ pub fn collect_dynamic_modules(
     cache: &CacheStore,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<HashMap<String, DynamicCollectionResult>> {
-    if modules.is_empty() {
+    if modules.is_empty() && cfg.conftests.is_empty() {
         return Ok(HashMap::new());
     }
     let worker_script = ensure_worker_script()?;
@@ -183,11 +183,12 @@ pub fn collect_session_modules(
     cache: &CacheStore,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<SessionCollectionResult> {
-    if modules.is_empty() {
+    if modules.is_empty() && cfg.conftests.is_empty() {
         return Ok(SessionCollectionResult {
             nodeids: Vec::new(),
             deselected: 0,
             errors: Vec::new(),
+            exitstatus_override: None,
         });
     }
     let worker_script = ensure_worker_script()?;
@@ -217,6 +218,7 @@ pub fn collect_session_modules(
                     nodeids,
                     deselected,
                     errors,
+                    exitstatus_override: None,
                 };
             }
             ReadEventResult::Interrupted => {
@@ -225,6 +227,7 @@ pub fn collect_session_modules(
                     nodeids: Vec::new(),
                     deselected: 0,
                     errors: Vec::new(),
+                    exitstatus_override: None,
                 });
             }
             _ => {
@@ -235,6 +238,7 @@ pub fn collect_session_modules(
                         "session".into(),
                         "worker exited unexpectedly during session collection".into(),
                     )],
+                    exitstatus_override: None,
                 };
             }
         }
@@ -247,7 +251,9 @@ pub fn collect_session_modules(
     } else {
         0
     };
-    let _ = worker.shutdown_gracefully(exit_code, interrupted);
+    let mut res = res;
+    let shutdown = worker.shutdown_gracefully(exit_code, interrupted);
+    res.exitstatus_override = shutdown.session_exitstatus;
     Ok(res)
 }
 

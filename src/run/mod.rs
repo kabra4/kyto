@@ -757,7 +757,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         });
     }
 
-    if discovery.modules.is_empty() {
+    let has_controller_hooks = !discovery.all_conftests.is_empty()
+        && (discovery.has_addoption_hook
+            || discovery.has_configure_hook
+            || discovery.has_session_hooks
+            || discovery.has_logreport_hook
+            || discovery.has_terminal_summary_hook
+            || discovery.has_report_header_hook);
+
+    if discovery.modules.is_empty() && !has_controller_hooks {
         let report_flags =
             ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
         let reporter = TerminalReporter::new(
@@ -825,6 +833,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             || discovery.has_session_hooks
             || discovery.has_configure_hook
             || discovery.has_makereport_hook
+            || discovery.has_logreport_hook
+            || discovery.has_terminal_summary_hook
+            || discovery.has_report_header_hook
             || discovery.has_scoped_parametrized_fixture
             || cli.interactive_debugger_enabled()
             || (randomly_seed.is_some() && !cli.randomly_dont_reorganize)
@@ -871,6 +882,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     runtime_cfg.has_collection_modifyitems_hook = discovery.has_collection_modifyitems_hook;
     runtime_cfg.has_ignore_collect_hook = discovery.has_ignore_collect_hook;
     runtime_cfg.has_scoped_parametrized_fixture = discovery.has_scoped_parametrized_fixture;
+    runtime_cfg.has_controller_hooks = has_controller_hooks;
 
     let report_flags = ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
     let reporter = TerminalReporter::new(
@@ -1035,6 +1047,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     if run_outcome.interrupted {
         return Ok(exit_code::INTERRUPTED_OR_ERROR);
+    }
+    if let Some(code) = run_outcome.exitstatus_override {
+        return Ok(code);
     }
     let non_subtest_count = run_outcome.results.iter().filter(|r| !r.is_subtest).count();
     if non_subtest_count == 0 {

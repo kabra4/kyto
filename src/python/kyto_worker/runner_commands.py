@@ -6,10 +6,12 @@ import inspect
 import logging
 import os
 import sys
+import traceback
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kyto_worker.fixtures import _extract_fixture_def
+from kyto_worker.nodes import _TestReport
 from kyto_worker.outcomes import _MODULE_LEVEL_SKIP_ERROR
 from kyto_worker.terminal import _TerminalReporter, build_stats
 from kyto_worker.tracebacks import _format_traceback
@@ -608,8 +610,52 @@ class _RunnerCommandsMixin:
             }
         )
 
+    def handle_log_report(self, cmd: Dict[str, Any]) -> None:
+        """Controller-side `pytest_runtest_logreport(report)` for reports streamed from workers."""
+        data = (cmd or {}).get("report") or {}
+        nodeid = str(data.get("nodeid") or "")
+        raw_loc = data.get("location")
+        if isinstance(raw_loc, (list, tuple)) and len(raw_loc) == 3:
+            location = (str(raw_loc[0]), raw_loc[1], str(raw_loc[2]))
+        else:
+            location = (nodeid.split("::", 1)[0], None, nodeid)
+        rep = _TestReport(
+            nodeid=nodeid,
+            location=location,
+            keywords=dict(data.get("keywords") or {}),
+            outcome=str(data.get("outcome") or "passed"),
+            longrepr=data.get("longrepr") or "",
+            when=str(data.get("when") or "call"),
+            duration=float(data.get("duration") or 0.0),
+            user_properties=[tuple(p) for p in (data.get("user_properties") or ())],
+            sections=[(str(k), str(v)) for k, v in (data.get("sections") or ())],
+            wasxfail=data.get("wasxfail"),
+            capstdout=str(data.get("capstdout") or ""),
+            capstderr=str(data.get("capstderr") or ""),
+            caplog=str(data.get("caplog") or ""),
+            message=str(data.get("message") or ""),
+            reason=data.get("reason"),
+        )
+        for key, value in data.get("extras") or ():
+            rep.__dict__[key] = value
+
+        if self.session is not None and rep.failed and not hasattr(rep, "wasxfail"):
+            self.session.testsfailed += 1
+
+        if self.hook_manager.has_hooks("pytest_runtest_logreport"):
+            try:
+                self.hook_manager.call_hook(
+                    "pytest_runtest_logreport",
+                    {"report": rep},
+                    allowed_conftest_ids=self._conftest_ids_for_nodeid(nodeid),
+                )
+            except Exception:
+                traceback.print_exc(file=sys.__stderr__)
+        self.send({"event": "log_report_done"})
+
     def handle_teardown_session(self, cmd: Optional[Dict[str, Any]] = None) -> None:
-        exitstatus = int((cmd or {}).get("exitstatus", 0))
+        cmd_dict = cmd or {}
+        exitstatus = int(cmd_dict.get("exitstatus", 0))
         errors: List[Dict[str, Any]] = []
         for scope in ("class", "module", "package", "session"):
             keys = list(
@@ -642,15 +688,29 @@ class _RunnerCommandsMixin:
                         }
                     )
 
+        if errors and exitstatus == 0:
+            exitstatus = 1
+
+        exit_code_val = _coerce_exit_code(exitstatus)
+        session_exitstatus: Optional[int] = None
+
         # Run `pytest_sessionfinish(session, exitstatus)` then `pytest_unconfigure(config)`
         if self._session_started and self.session is not None:
-            self.session.exitstatus = exitstatus
+            if cmd_dict.get("testscollected") is not None:
+                self.session.testscollected = int(cmd_dict["testscollected"])
+            if cmd_dict.get("testsfailed") is not None:
+                self.session.testsfailed = int(cmd_dict["testsfailed"])
+            self.session.exitstatus = exit_code_val
             try:
                 self.hook_manager.call_hook(
                     "pytest_sessionfinish",
-                    {"session": self.session, "exitstatus": exitstatus},
+                    {"session": self.session, "exitstatus": exit_code_val},
                     lifo=True,
                 )
+            except self.exit_types as exc:
+                rc = getattr(exc, "returncode", None)
+                self.session.exitstatus = int(rc) if rc is not None else 2
+                sys.stderr.write(f"{type(exc).__name__}: {exc}\n")
             except BaseException as exc:
                 msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
                 errors.append(
@@ -673,12 +733,18 @@ class _RunnerCommandsMixin:
                         "subtest_passed_count": 0,
                     }
                 )
+            try:
+                final_code = int(self.session.exitstatus)
+            except (TypeError, ValueError):
+                final_code = exitstatus
+            if final_code != exitstatus:
+                session_exitstatus = final_code
             self._session_started = False
 
         # `pytest_terminal_summary` runs after sessionfinish, before unconfigure (as in pytest).
         # The host sends final results only to the one worker it picked to run it.
         terminal_summary = ""
-        summary_results = (cmd or {}).get("summary_results")
+        summary_results = cmd_dict.get("summary_results")
         if summary_results is not None and self.hook_manager.has_hooks("pytest_terminal_summary"):
             reporter = _TerminalReporter(self.config_obj, build_stats(summary_results))
             try:
@@ -686,7 +752,7 @@ class _RunnerCommandsMixin:
                     "pytest_terminal_summary",
                     {
                         "terminalreporter": reporter,
-                        "exitstatus": exitstatus,
+                        "exitstatus": exit_code_val,
                         "config": self.config_obj,
                     },
                     lifo=True,
@@ -750,14 +816,29 @@ class _RunnerCommandsMixin:
         if self._active_loop is not None and not self._active_loop.is_closed():
             self._active_loop.close()
         self.tmp_path_factory.cleanup()
-        self.send(
-            {
-                "event": "session_done",
-                "errors": errors,
-                "terminal_summary": terminal_summary,
-                "testsuite_properties": list(self._testsuite_properties),
-            }
-        )
+        done_payload: Dict[str, Any] = {
+            "event": "session_done",
+            "errors": errors,
+            "terminal_summary": terminal_summary,
+            "testsuite_properties": list(self._testsuite_properties),
+        }
+        if session_exitstatus is not None:
+            done_payload["session_exitstatus"] = session_exitstatus
+        self.send(done_payload)
+
+
+def _coerce_exit_code(code: int) -> Any:
+    """Return `pytest.ExitCode(code)` on Python 3.11+ (where `str(IntEnum)` is digits), else `int`."""
+    if sys.version_info >= (3, 11):
+        try:
+            import pytest as _pt
+
+            ec = getattr(_pt, "ExitCode", None)
+            if ec is not None:
+                return ec(code)
+        except Exception:
+            pass
+    return code
 
 
 def _fixture_info(fd: Any, baseid: str, builtin: bool, config: Any, rootdir: str) -> Dict[str, Any]:
