@@ -328,6 +328,8 @@ impl WorkerProcess {
             cov_enabled,
             cov_source_roots: cfg.cov_source_roots.clone(),
             cov_omit: cfg.cov_omit.clone(),
+            cov_include: cfg.cov_include.clone(),
+            cov_norecursedirs: cfg.cov_norecursedirs.clone(),
             cov_shard_path,
             worker_id: worker_id.to_string(),
             import_mode: cfg.import_mode.clone(),
