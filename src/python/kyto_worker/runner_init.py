@@ -17,6 +17,7 @@ from kyto_worker import django_shim
 from kyto_worker.django_plugin import DjangoPlugin, plugin_is_active
 from kyto_worker.vcr_plugin import make_plugin as make_vcr_plugin
 from kyto_worker.mock_plugins import make_plugins as make_mock_plugins, marker_fixtures
+from kyto_worker.hypothesis_plugin import make_plugin as make_hypothesis_plugin
 from kyto_worker.filter_expr import _FilterExpr
 from kyto_worker.hooks import _HookManager
 from kyto_worker.options import _Parser
@@ -203,6 +204,8 @@ class _RunnerInitMixin:
             # Built-in HTTP / time mocking plugins (the host lists the installed ones).
             self._mock_plugins = make_mock_plugins(cmd.get("mock_plugins") or [])
             self._marker_fixtures = marker_fixtures(self._mock_plugins)
+            # Built-in Hypothesis plugin (the host says whether it is installed and active).
+            self._hypothesis_plugin = make_hypothesis_plugin(cmd.get("hypothesis"), self)
 
             # Rebuild built-in fixtures now that plugin disable flags (`-p no:asyncio`, `-p no:anyio`) are known.
             self.builtin_fixtures = self._make_builtin_fixtures()
@@ -269,6 +272,9 @@ class _RunnerInitMixin:
                 self.hook_manager.register_plugin(self._vcr_plugin, is_builtin=True)
             for mock_plugin in self._mock_plugins:
                 self.hook_manager.register_plugin(mock_plugin, is_builtin=True)
+            if self._hypothesis_plugin is not None:
+                for hyp_plugin in self._hypothesis_plugin.hook_plugins():
+                    self.hook_manager.register_plugin(hyp_plugin, is_builtin=True)
             self.config_obj = _KytoConfigObj(
                 self.rootdir,
                 self.user_cache,
@@ -287,6 +293,8 @@ class _RunnerInitMixin:
                 self._vcr_plugin.seed_config(self.config_obj)
             for mock_plugin in self._mock_plugins:
                 mock_plugin.seed_config(self.config_obj)
+            if self._hypothesis_plugin is not None:
+                self._hypothesis_plugin.seed_config(self.config_obj)
             if self._django_plugin is not None:
                 # pytest-django sets Django up before conftest.py files are imported.
                 self._django_plugin.seed_config(self.config_obj)
@@ -336,6 +344,8 @@ class _RunnerInitMixin:
                     self._vcr_plugin.seed_config(self.config_obj)
                 for mock_plugin in self._mock_plugins:
                     mock_plugin.seed_config(self.config_obj)
+                if self._hypothesis_plugin is not None:
+                    self._hypothesis_plugin.seed_config(self.config_obj)
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]
@@ -421,6 +431,10 @@ class _RunnerInitMixin:
         self.parser._opt_to_dest.setdefault("-o", "override_ini")
         self.parser._opt_to_dest.setdefault("--override-ini", "override_ini")
         self.parser._opt_to_dest.setdefault("override_ini", "override_ini")
+        if not hasattr(opt, "tbstyle"):
+            opt.tbstyle = self.tb_style
+        self.parser._opt_to_dest.setdefault("--tb", "tbstyle")
+        self.parser._opt_to_dest.setdefault("tbstyle", "tbstyle")
         if not self.junitxml_disabled:
             if not hasattr(opt, "xmlpath"):
                 opt.xmlpath = self.junitxml

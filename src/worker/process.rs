@@ -280,6 +280,7 @@ impl WorkerProcess {
             django: cfg.django.clone(),
             vcr: cfg.vcr.clone(),
             mock_plugins: cfg.mock_plugins.clone(),
+            hypothesis: cfg.hypothesis.clone(),
             override_ini: cfg.override_ini.clone(),
             junitxml: cfg.junitxml.clone(),
             junit_prefix: cfg.junit_prefix.clone(),

@@ -710,3 +710,100 @@ fn conftest_ignore_collect_skips_dirs_and_files_without_importing_them() {
     assert!(!stdout.contains("test_old"), "{stdout}");
     assert!(!stdout.contains("test_broken"), "{stdout}");
 }
+
+#[test]
+fn exception_notes_plugin_report_sections_and_report_attributes_reach_the_output() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"import pytest
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if rep.when == "call":
+        rep.sections.append(("My plugin", f"info for {item.name}\n"))
+    if rep.when == "teardown":
+        rep.my_note = f"note-{item.name}"
+
+def pytest_terminal_summary(terminalreporter):
+    notes = sorted(
+        r.__dict__["my_note"]
+        for reps in terminalreporter.stats.values()
+        for r in reps
+        if "my_note" in r.__dict__
+    )
+    terminalreporter.write_line("notes: " + ",".join(notes))
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("test_notes.py"),
+        r#"def helper():
+    __tracebackhide__ = True
+    raise ValueError("hidden helper")
+
+
+def test_note():
+    err = ValueError("boom")
+    err.__notes__ = ["first note", "second\nnote"]
+    raise err
+
+
+def test_all_hidden():
+    __tracebackhide__ = True
+    helper()
+
+
+def test_ok():
+    pass
+"#,
+    )
+    .unwrap();
+
+    for workers in ["1", "2"] {
+        let out = Command::new(kyto_bin())
+            .args([
+                "--no-cache",
+                "--color=no",
+                "-p",
+                "no:randomly",
+                "-n",
+                workers,
+            ])
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        );
+        assert!(!stderr.contains("falling back"), "STDERR:\n{stderr}");
+        assert!(
+            stdout.contains("E   ValueError: boom\nE   first note\nE   second\nE   note\n"),
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            stdout.contains(
+                "E   ValueError: hidden helper\nAll traceback entries are hidden. Pass `--full-trace` to see hidden and internal frames."
+            ),
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("---------------------------------- My plugin -----------------------------------\ninfo for test_note\n"),
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            !stdout.contains("info for test_ok"),
+            "-n {workers}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("notes: note-test_all_hidden,note-test_note,note-test_ok"),
+            "-n {workers}\n{stdout}"
+        );
+    }
+}

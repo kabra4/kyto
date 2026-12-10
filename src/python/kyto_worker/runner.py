@@ -213,6 +213,8 @@ class _WorkerRunner(
         self._mock_plugins: List[Any] = []
         # (mark, fixture): a test with the mark requests the fixture before all others
         self._marker_fixtures: List[Tuple[str, str]] = []
+        # Built-in Hypothesis plugin (set in `handle_init` when `hypothesis` is installed)
+        self._hypothesis_plugin: Optional[Any] = None
 
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()

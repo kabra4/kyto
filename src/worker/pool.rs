@@ -91,6 +91,8 @@ where
                 subtest_passed_count: 0,
                 user_properties: Vec::new(),
                 xml_attributes: Vec::new(),
+                sections: Vec::new(),
+                report_extras: Vec::new(),
             };
             parse_error_records.push(rec);
         } else {

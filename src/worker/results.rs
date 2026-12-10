@@ -75,6 +75,8 @@ pub(super) fn make_timeout_record(nodeid: &str, limit_secs: f64) -> TestResultRe
         subtest_passed_count: 0,
         user_properties: Vec::new(),
         xml_attributes: Vec::new(),
+        sections: Vec::new(),
+        report_extras: Vec::new(),
     }
 }
 
@@ -102,5 +104,7 @@ pub(super) fn make_crash_record(nodeid: &str) -> TestResultRecord {
         subtest_passed_count: 0,
         user_properties: Vec::new(),
         xml_attributes: Vec::new(),
+        sections: Vec::new(),
+        report_extras: Vec::new(),
     }
 }

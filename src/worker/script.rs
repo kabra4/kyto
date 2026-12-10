@@ -40,6 +40,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("fixtures.py"),
     worker_file!("hooks.py"),
     worker_file!("loaders.py"),
+    worker_file!("hypothesis_plugin.py"),
     worker_file!("log_capture.py"),
     worker_file!("main.py"),
     worker_file!("marks.py"),

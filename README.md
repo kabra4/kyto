@@ -29,7 +29,7 @@ No test rewrites. Works alongside installed `pytest` (7 / 8 / 9) or completely s
 - **Warm Python worker pool** — Ships an embedded zero-dependency Python runtime over Unix sockets (and authenticated loopback TCP on Windows) completely isolated from `stdin`/`stdout`/`stderr`, enabling native `-n auto` work-stealing, per-test `--timeout` watchdogs, graceful `Ctrl+C` (`SIGINT`), and `--reruns`.
 - **Deep pytest semantic parity** — Fixture shadowing (`def db(db):`), scoped parametrized fixture grouping, dynamic callable scopes, xunit module/class/function hooks, core `conftest.py` hooks, `--import-mode=importlib|prepend|append`, warnings control (`-W` / `filterwarnings`), `unittest.TestCase` & `IsolatedAsyncioTestCase`, and native `async def` tests/fixtures.
 - **Batteries included** — Built-in parallel coverage (`--cov` via PEP 669 + shard merging), `mocker`, `pytest-env`, `pytest-randomly`, `pytest-subtests`, JUnit XML, `--lf`/`--ff`, `-r` summary flags, `--log-cli-level`, `--show-capture`, and interactive `--pdb` / `--trace` / `breakpoint()` with TTY passthrough.
-- **Automatic pytest fallback** — Fast pure-Rust detection of unsupported third-party `pytest11` plugins (Hypothesis, `pytest-bdd`, custom `pluggy` plugins), `pytest_plugins`, unsupported `conftest.py` hooks, and unsupported flags/config, delegating cleanly to `pytest` with full TTY/exit-code passthrough (`--fallback=auto|always|never`, `--no-fallback`, `fallback_ignore_plugins`).
+- **Automatic pytest fallback** — Fast pure-Rust detection of unsupported third-party `pytest11` plugins (`pytest-bdd`, custom `pluggy` plugins), `pytest_plugins`, unsupported `conftest.py` hooks, and unsupported flags/config, delegating cleanly to `pytest` with full TTY/exit-code passthrough (`--fallback=auto|always|never`, `--no-fallback`, `fallback_ignore_plugins`).
 
 ---
 
@@ -155,6 +155,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | `.env` files (`env_files`, `env_override_existing_values`, `--envfile`) | `pytest-dotenv` | Built-in (when installed) |
 | VCR.py cassettes (`@pytest.mark.vcr`, `vcr_config` / `vcr_cassette_dir` / `default_cassette_name` and the other fixtures, `--record-mode` incl. `rewrite`, extra cassettes, `default_cassette` mark, `pytest_recording_configure` hook) and network blocking (`--block-network`, `--allowed-hosts`, `--allow-private-ips`, `block_network` mark); pytest-vcr's `vcr` / `vcr_cassette` fixtures, `--vcr-record`, `--disable-vcr`. Needs `vcrpy` | `pytest-recording` / `pytest-vcr` | Built-in (when installed) |
 | HTTP mocking: every test under `responses` unless marked `withoutresponses`, and the `responses` fixture; the `requests_mock` fixture with `requests_mock_case_sensitive`; the `respx_mock` fixture and `respx` mark. The mocking libraries do the work | `pytest-responses` / `requests-mock` / `respx` | Built-in (when installed) |
+| Property-based testing: `@given` tests get the `hypothesis` mark; `--hypothesis-profile` / `-verbosity` / `-seed` / `-show-statistics` / `-explain`; the function-scoped fixture health check; the `Hypothesis` report section, statistics (also as JUnit suite properties) and the failing-examples patch. Hypothesis runs the examples; with several distinct bugs it reports one | `hypothesis` | Built-in (when installed) |
 | Time mocking: the `time_machine` fixture and mark; the `freezer` fixture and `freeze_time` mark (freezegun; pytest-freezer wins when both freezegun plugins are installed). Test durations stay real | `time-machine` / `pytest-freezer` / `pytest-freezegun` | Built-in (when installed) |
 | Subtests (`subtests` fixture & `unittest.TestCase.subTest`) | `pytest-subtests` | Built-in |
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
@@ -247,7 +248,7 @@ python3 benches/compare_pytest.py
 
 The goal: switching from pytest never makes a suite fail, skip or pass differently.
 
-- [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. Hypothesis, `pytest-bdd`, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
+- [x] **Automatic pytest fallback** — detect unsupported plugins, flags and config (e.g. `pytest-bdd`, custom `pluggy` plugins) and hand the run to `pytest`; `--fallback=auto|always|never`
 - [x] **`kyto doctor`** — tell whether a project runs natively or falls back, and why
 - [x] **`kyto --verify`** — run kyto and pytest side by side and compare every test outcome
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change

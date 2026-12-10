@@ -22,14 +22,24 @@ def _format_traceback(exc_type: type, exc_val: BaseException, exc_tb: Any, style
 
     # Filter out worker internal frames and frames marked `__tracebackhide__ = True`.
     frames = []
+    any_user_hidden = False
     tb = exc_tb
     while tb is not None:
         frame = tb.tb_frame
         fname = os.path.realpath(frame.f_code.co_filename)
         hidden = frame.f_locals.get("__tracebackhide__", False)
-        if fname not in _WORKER_FILES and not hidden:
-            frames.append((frame, tb.tb_lineno))
+        if fname not in _WORKER_FILES:
+            if hidden:
+                any_user_hidden = True
+            else:
+                frames.append((frame, tb.tb_lineno))
         tb = tb.tb_next
+
+    if not frames and any_user_hidden and style in ("short", "long"):
+        # Every frame outside kyto hides itself: pytest shows the exception alone.
+        lines = _exception_lines(exc_type, exc_val)
+        lines.append("All traceback entries are hidden. Pass `--full-trace` to see hidden and internal frames.")
+        return short_msg, "\n".join(lines)
 
     if not frames and exc_tb is not None:
         # Fallback if everything was filtered
@@ -76,13 +86,7 @@ def _format_traceback(exc_type: type, exc_val: BaseException, exc_tb: Any, style
                 lines.append(f"    {src_line.strip()}")
 
         if idx == len(frames) - 1:
-            exc_lines = str(exc_val).splitlines()
-            if exc_lines:
-                lines.append(f"E   {exc_type.__name__}: {exc_lines[0]}")
-                for extra in exc_lines[1:]:
-                    lines.append(f"E   {extra}")
-            else:
-                lines.append(f"E   {exc_type.__name__}")
+            lines.extend(_exception_lines(exc_type, exc_val))
 
         if SHOW_LOCALS:
             local_lines = _format_locals(frame.f_locals)
@@ -94,6 +98,22 @@ def _format_traceback(exc_type: type, exc_val: BaseException, exc_tb: Any, style
                 lines.extend(" " * 8 + ln for ln in local_lines)
 
     return short_msg, "\n".join(lines)
+
+
+def _exception_lines(exc_type: type, exc_val: BaseException) -> List[str]:
+    """The `E   ` lines: the exception, then its PEP 678 notes (`add_note`), as pytest shows."""
+    exc_lines = str(exc_val).splitlines()
+    if exc_lines:
+        lines = [f"E   {exc_type.__name__}: {exc_lines[0]}"]
+        lines.extend(f"E   {extra}" for extra in exc_lines[1:])
+    else:
+        lines = [f"E   {exc_type.__name__}"]
+    notes = getattr(exc_val, "__notes__", None)
+    if isinstance(notes, (list, tuple)):
+        for note in notes:
+            if isinstance(note, str):
+                lines.extend(f"E   {ln}" for ln in note.splitlines())
+    return lines
 
 
 def _format_locals(f_locals: Any) -> List[str]:

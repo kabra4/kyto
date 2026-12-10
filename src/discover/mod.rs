@@ -65,6 +65,9 @@ pub struct DiscoveryHints {
     pub anyio_auto: bool,
     pub asyncio_disabled: bool,
     pub anyio_disabled: bool,
+    /// True when the built-in Hypothesis plugin runs: `@given` tests gain the `hypothesis` mark
+    /// at runtime.
+    pub hypothesis_marks: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -503,6 +506,12 @@ pub fn discover_tests(
             || has_autouse_param_fx
             || has_conftest_modifyitems_hook;
 
+        // `@given` tests gain the `hypothesis` mark in the worker; the module must import it.
+        let imports_hypothesis = async_hints.hypothesis_marks
+            && disc
+                .imports
+                .iter()
+                .any(|i| i == "hypothesis" || i.starts_with("hypothesis."));
         for item in disc.tests {
             let item_uses_anyio = !async_hints.anyio_disabled
                 && item.is_async
@@ -518,6 +527,7 @@ pub fn discover_tests(
                 && async_hints.asyncio_auto
                 && !item_uses_anyio;
             let item_can_gain_django_tags = async_hints.django_tags && item.class_name.is_some();
+            let item_can_gain_hypothesis_mark = imports_hypothesis;
             let uses_param_fx = item_uses_anyio
                 || item_uses_param_policy
                 || (!parametrized_fx_names.is_empty()
@@ -559,12 +569,16 @@ pub fn discover_tests(
                     || uses_param_fx
                     || has_conftest_modifyitems_hook
                     || item_can_gain_asyncio_mark
-                    || item_can_gain_django_tags;
+                    || item_can_gain_django_tags
+                    || item_can_gain_hypothesis_mark;
                 if !can_have_runtime_marks && !me.eval_markers(&item.markers) {
                     static_deselected_count += expanded_count;
                     continue;
                 }
-                if item_can_gain_asyncio_mark || item_can_gain_django_tags {
+                if item_can_gain_asyncio_mark
+                    || item_can_gain_django_tags
+                    || item_can_gain_hypothesis_mark
+                {
                     needs_runtime = true;
                 }
             }

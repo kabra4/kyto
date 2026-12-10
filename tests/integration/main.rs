@@ -14,6 +14,7 @@ mod dotenv;
 mod fail_slow;
 mod fallback;
 mod fixtures;
+mod hypothesis;
 mod import_modes;
 mod interop;
 mod ipc_signals;

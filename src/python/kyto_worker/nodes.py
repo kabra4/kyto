@@ -184,6 +184,14 @@ class _TestNode:
             self.keywords[cls.__name__] = 1
         self.keywords[os.path.basename(rel_path)] = 1
 
+    def repr_failure(self, excinfo: Any, style: Optional[str] = None) -> str:
+        """The failure text for `excinfo` (any object with `type`, `value`, `tb`), as in reports."""
+        from kyto_worker.tracebacks import _format_traceback
+
+        style = style or self.config.getoption("tbstyle", "short") or "short"
+        _, text = _format_traceback(excinfo.type, excinfo.value, excinfo.tb, style, self.config.rootdir)
+        return text
+
     def get_class_instance(self) -> Any:
         if self.cls is None:
             return None

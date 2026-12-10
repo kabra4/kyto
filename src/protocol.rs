@@ -69,6 +69,27 @@ pub struct VcrOptions {
     pub disable_vcr: bool,
 }
 
+/// Built-in Hypothesis plugin (`hypothesispytest`) for the worker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HypothesisOptions {
+    /// True when `hypothesis` is installed and its pytest plugin is not disabled.
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub verbosity: Option<String>,
+    #[serde(default)]
+    pub show_statistics: bool,
+    #[serde(default)]
+    pub seed: Option<String>,
+    #[serde(default)]
+    pub explain: bool,
+    /// `-v` count (the report header line shows from `-v` on).
+    #[serde(default)]
+    pub verbose: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleKind {
@@ -274,6 +295,8 @@ pub enum HostCommand {
         /// distribution names, e.g. `respx`, `pytest-freezer`).
         #[serde(default)]
         mock_plugins: Vec<String>,
+        #[serde(default)]
+        hypothesis: HypothesisOptions,
         /// `-o` / `--override-ini` values passed on CLI / addopts (exposed via `config.option.override_ini`).
         #[serde(default)]
         override_ini: Vec<String>,
@@ -432,6 +455,14 @@ pub struct TestResultRecord {
     /// Per-test JUnit XML attributes recorded via `record_xml_attribute` (emitted for `legacy`/`xunit1`).
     #[serde(default)]
     pub xml_attributes: Vec<(String, String)>,
+    /// Extra report sections added by plugins (`report.sections`, e.g. `Hypothesis`), shown
+    /// with a failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<(String, String)>,
+    /// String attributes plugins set on the report (`report.__dict__`, e.g. Hypothesis'
+    /// statistics), handed back to `pytest_terminal_summary` reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub report_extras: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

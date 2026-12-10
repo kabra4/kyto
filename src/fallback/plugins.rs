@@ -122,6 +122,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "freezer"
             | "pytest-freezegun"
             | "freezegun"
+            // Hypothesis (distribution `hypothesis`, entry point `hypothesispytest`)
+            | "hypothesis"
+            | "hypothesispytest"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"
@@ -163,16 +166,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         any_fixtures: &["faker_locale", "faker_seed"],
         imports: &[],
         cli_prefixes: &["--faker-"],
-        ini_keys: &[],
-    },
-    DormantPluginSpec {
-        canonical: "hypothesis",
-        names: &["hypothesis", "hypothesispytest"],
-        markers: &["hypothesis"],
-        external_fixtures: &[],
-        any_fixtures: &[],
-        imports: &["hypothesis"],
-        cli_prefixes: &["--hypothesis-"],
         ini_keys: &[],
     },
     DormantPluginSpec {
@@ -349,6 +342,10 @@ mod tests {
         ] {
             assert_eq!(classify_plugin(ep, dist), PluginTier::Builtin, "{dist}");
         }
+        assert_eq!(
+            classify_plugin("hypothesispytest", "hypothesis"),
+            PluginTier::Builtin
+        );
         assert_eq!(
             classify_plugin("pytest_httpx", "pytest-httpx"),
             PluginTier::Dormant

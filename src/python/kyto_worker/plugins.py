@@ -36,6 +36,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "time-machine",
     "pytest-freezer", "freezer",
     "pytest-freezegun", "freezegun",
+    "hypothesis", "hypothesispytest",
     "cacheprovider", "capture", "logging", "junitxml", "warnings",
     "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
     "unittest", "skipping", "debugging", "assertion", "terminal",
@@ -45,7 +46,6 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
 
 _KYTO_DORMANT_PLUGINS = frozenset({
     "faker",
-    "hypothesis", "hypothesispytest",
     "typeguard",
     "jaxtyping",
     "pytest-httpx",

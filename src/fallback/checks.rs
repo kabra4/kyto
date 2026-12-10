@@ -99,6 +99,8 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
             if name.starts_with("--benchmark-") {
                 Some((&["benchmark", "pytest-benchmark"], "pytest-benchmark"))
             } else if name.starts_with("--hypothesis-") {
+                // Native Hypothesis flags parse in clap/addopts; only arrive here from
+                // PYTEST_ADDOPTS (or unknown `--hypothesis-*` flags).
                 Some((&["hypothesis", "hypothesispytest"], "hypothesis"))
             } else if name.starts_with("--typeguard-") {
                 Some((&["typeguard"], "typeguard"))
