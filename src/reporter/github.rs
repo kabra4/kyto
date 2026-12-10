@@ -3,6 +3,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::config::canonicalize_lossy;
 use crate::protocol::{TestOutcome, TestResultRecord, WarningRecord};
 
 /// Emits workflow commands the way the plugin does: only inside a GitHub Actions job
@@ -33,7 +34,10 @@ impl GithubAnnotator {
         };
         Some(Self {
             rootdir: rootdir.to_path_buf(),
-            cwd: std::env::current_dir().unwrap_or_else(|_| rootdir.to_path_buf()),
+            // `rootdir` is canonical (`\\?\C:\...` on Windows); match it so `strip_prefix` works.
+            cwd: canonicalize_lossy(
+                &std::env::current_dir().unwrap_or_else(|_| rootdir.to_path_buf()),
+            ),
             run_path: non_empty("PYTEST_RUN_PATH"),
             workspace: non_empty("GITHUB_WORKSPACE"),
             warnings: !exclude_warnings,
@@ -93,14 +97,15 @@ impl GithubAnnotator {
 
     /// The plugin's `compute_path`, applied to an absolute path.
     fn compute_path(&self, abs: &Path) -> String {
-        let abs = normalize(abs);
+        let abs = canonicalize_lossy(&normalize(abs));
         let mut path = relative_to(&abs, &self.cwd).unwrap_or_else(|| abs.clone());
         if let Some(run_path) = &self.run_path {
             path = run_path.join(path);
         }
         if let Some(ws) = &self.workspace {
-            let full = normalize(&self.cwd.join(&path));
-            if let Some(rel) = full.strip_prefix(normalize(ws)).ok().map(Path::to_path_buf) {
+            let full = canonicalize_lossy(&normalize(&self.cwd.join(&path)));
+            let ws = canonicalize_lossy(&normalize(ws));
+            if let Some(rel) = full.strip_prefix(&ws).ok().map(Path::to_path_buf) {
                 path = rel;
             }
         }
@@ -208,6 +213,8 @@ fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
 fn to_slash(path: &Path) -> String {
     let s = path.to_string_lossy();
     if cfg!(windows) {
+        // Drop the verbatim prefix `canonicalize` adds, as `os.path` paths never carry it.
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
         s.replace('\\', "/")
     } else {
         s.into_owned()
