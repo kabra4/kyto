@@ -292,6 +292,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--randomly" => cli.randomly = true,
             "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
             "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
+            "--random-order" => cli.random_order = true,
             "--pdb" => cli.pdb = true,
             "--trace" => cli.trace = true,
             "--disable-warnings" | "--disable-pytest-warnings" => cli.disable_warnings = true,
@@ -306,6 +307,17 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             }
             _ if tok.starts_with("--sugar-trace-dir=") => {
                 cli.sugar_trace_dir = Some(tok["--sugar-trace-dir=".len()..].to_string());
+            }
+            "--envfile" if i + 1 < addopts.len() => {
+                if cli.envfile.is_none() {
+                    cli.envfile = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--envfile=") => {
+                if cli.envfile.is_none() {
+                    cli.envfile = Some(tok["--envfile=".len()..].to_string());
+                }
             }
             "--no-fallback" => {
                 if !cli_had_fallback {
@@ -501,6 +513,15 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     }
                 }
             }
+            "--fail-slow" | "--fail-slow-setup" if i + 1 < addopts.len() => {
+                set_fail_slow(cli, tok, &addopts[i + 1]);
+                i += 1;
+            }
+            _ if tok.starts_with("--fail-slow=") || tok.starts_with("--fail-slow-setup=") => {
+                if let Some((flag, value)) = tok.split_once('=') {
+                    set_fail_slow(cli, flag, value);
+                }
+            }
             "--cov" => {
                 if i + 1 < addopts.len() && !addopts[i + 1].starts_with('-') {
                     cli.cov.push(addopts[i + 1].clone());
@@ -557,6 +578,29 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.randomly_seed = Some(tok["--randomly-seed=".len()..].to_string());
                 }
             }
+            "--random-order-bucket" if i + 1 < addopts.len() => {
+                if cli.random_order_bucket.is_none() {
+                    cli.random_order_bucket = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--random-order-bucket=") => {
+                if cli.random_order_bucket.is_none() {
+                    cli.random_order_bucket =
+                        Some(tok["--random-order-bucket=".len()..].to_string());
+                }
+            }
+            "--random-order-seed" if i + 1 < addopts.len() => {
+                if cli.random_order_seed.is_none() {
+                    cli.random_order_seed = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--random-order-seed=") => {
+                if cli.random_order_seed.is_none() {
+                    cli.random_order_seed = Some(tok["--random-order-seed=".len()..].to_string());
+                }
+            }
             "--maxfail" if i + 1 < addopts.len() => {
                 if !cli_had_maxfail && cli.maxfail.is_none() {
                     if let Ok(n) = addopts[i + 1].parse::<usize>() {
@@ -610,6 +654,28 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.maxprocesses = Some(tok["--maxprocesses=".len()..].to_string());
                 }
             }
+            "--shard-id" if i + 1 < addopts.len() => {
+                if cli.shard_id.is_none() {
+                    cli.shard_id = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--shard-id=") => {
+                if cli.shard_id.is_none() {
+                    cli.shard_id = Some(tok["--shard-id=".len()..].to_string());
+                }
+            }
+            "--num-shards" if i + 1 < addopts.len() => {
+                if cli.num_shards.is_none() {
+                    cli.num_shards = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--num-shards=") => {
+                if cli.num_shards.is_none() {
+                    cli.num_shards = Some(tok["--num-shards=".len()..].to_string());
+                }
+            }
             _ if tok.starts_with('-')
                 && !tok.starts_with("--")
                 && tok.len() > 2
@@ -638,6 +704,18 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
         i += 1;
     }
     custom_tokens
+}
+
+/// `--fail-slow` / `--fail-slow-setup` from addopts; a value given on the CLI wins.
+fn set_fail_slow(cli: &mut Cli, flag: &str, value: &str) {
+    let slot = if flag == "--fail-slow" {
+        &mut cli.fail_slow
+    } else {
+        &mut cli.fail_slow_setup
+    };
+    if slot.is_none() {
+        *slot = crate::cli::parse_fail_slow_duration(value).ok();
+    }
 }
 
 #[cfg(test)]
@@ -839,6 +917,25 @@ mod tests {
         assert_eq!(cli_xdist_ovr.numprocesses.as_deref(), Some("0"));
         assert_eq!(cli_xdist_ovr.dist.as_deref(), Some("loadgroup"));
         assert_eq!(cli_xdist_ovr.maxprocesses.as_deref(), Some("2"));
+
+        // pytest-shard flags in addopts and CLI precedence
+        let mut cli_shard = parse_cli(&[]);
+        let custom_shard = apply_addopts(
+            &mut cli_shard,
+            &to_strings(&["--shard-id", "1", "--num-shards=3"]),
+        );
+        assert!(custom_shard.is_empty());
+        assert_eq!(cli_shard.shard_id.as_deref(), Some("1"));
+        assert_eq!(cli_shard.num_shards.as_deref(), Some("3"));
+
+        let mut cli_shard_ovr = parse_cli(&["--shard-id=2", "--num-shards", "4"]);
+        let custom_shard_ovr = apply_addopts(
+            &mut cli_shard_ovr,
+            &to_strings(&["--shard-id=0", "--num-shards", "8"]),
+        );
+        assert!(custom_shard_ovr.is_empty());
+        assert_eq!(cli_shard_ovr.shard_id.as_deref(), Some("2"));
+        assert_eq!(cli_shard_ovr.num_shards.as_deref(), Some("4"));
 
         // doctest flags in addopts and CLI precedence
         let mut cli_dt = parse_cli(&[]);

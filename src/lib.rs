@@ -21,6 +21,7 @@ pub mod exit_code {
     pub const OK: i32 = 0;
     pub const TESTS_FAILED: i32 = 1;
     pub const INTERRUPTED_OR_ERROR: i32 = 2;
+    pub const INTERNAL_ERROR: i32 = 3;
     pub const USAGE_ERROR: i32 = 4;
     pub const NO_TESTS_COLLECTED: i32 = 5;
 }

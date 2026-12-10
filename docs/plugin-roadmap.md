@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-env`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-sugar`, `pytest-rich`, and `pytest-github-actions-annotate-failures`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, and `pytest-fail-slow`.
 
 ---
 
@@ -33,11 +33,11 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 - [x] **Cosmetic terminal reporters** (`fastapi`, `home-assistant`, `transformers`) — `pytest-sugar` and `pytest-rich` run natively with kyto's own reporter (their flags are accepted; `--rich-capture` falls back). `pytest-github-actions-annotate-failures` is native: `::error` / `::warning` workflow commands, `PYTEST_RUN_PATH`, `GITHUB_WORKSPACE`, `--exclude-warning-annotations`.
 - [ ] **`pytest-socket`** (`langchain`, `home-assistant`) — Network blocking (`--disable-socket`, `--allow-hosts`, `@pytest.mark.enable_socket`). Small Python surface area.
 - [ ] **Rust scheduler / runner / reporter plugins**:
-  - [ ] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting.
+  - [x] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting. Built in, from the CLI and `addopts`, with the plugin's sha256 split, applied before `-k` / `-m` / `--deselect` as in pytest.
   - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.
-  - [ ] **`pytest-random-order`** (`transformers`) — Alternative to built-in `pytest-randomly`.
-  - [ ] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`.
-  - [ ] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold.
+  - [x] **`pytest-random-order`** (`transformers`) — Built in: `--random-order`, `--random-order-bucket` (all 7 buckets), `--random-order-seed`, `@pytest.mark.random_order(disabled=True)`, header lines; the same seed gives the plugin's order. With `--randomly` on too, random-order shuffles after it (as in pytest).
+  - [x] **`pytest-dotenv`** (`langchain`) — `.env` loading alongside `pytest-env`: `env_files` (searched upward from the cwd), `env_override_existing_values`, `--envfile`, python-dotenv parsing and `${VAR:-default}` interpolation.
+  - [x] **`pytest-fail-slow`** (`sentry`) — Fail tests exceeding a duration threshold: `--fail-slow`, `--fail-slow-setup`, `@pytest.mark.fail_slow` / `fail_slow_setup`.
   - [ ] **`pytest-json-report`** (`sentry`) — Structured JSON test report output.
   - [ ] **`pytest-flakefinder`** (`pytorch`) — Repeat tests N times to detect flakes.
   - [ ] **`pytest-picked`** (`home-assistant`) — Run tests for git-modified files (aligns with planned `--affected`).

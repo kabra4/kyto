@@ -1,4 +1,5 @@
-//! `pytest-randomly` seed resolution (CLI/config spec, `last`, fresh random seed).
+//! `pytest-randomly` seed resolution (CLI/config spec, `last`, fresh random seed) and
+//! `pytest-random-order` option resolution.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -7,6 +8,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::cache::CacheStore;
 use crate::cli::Cli;
 use crate::config::KytoConfig;
+
+/// `--random-order-bucket` choices, in the plugin's order.
+const RANDOM_ORDER_BUCKETS: &[&str] = &[
+    "global",
+    "package",
+    "module",
+    "class",
+    "parent",
+    "grandparent",
+    "none",
+];
 
 fn generate_random_seed() -> u64 {
     let nanos = SystemTime::now()
@@ -56,4 +68,47 @@ pub(super) fn resolve_randomly_seed(
     };
     let _ = cache.save_randomly_seed(seed);
     Some(seed)
+}
+
+/// Resolve `pytest-random-order` options in place. When on, fill in the plugin defaults: bucket
+/// `module` and a fresh seed in `1..=1_000_000` (`random.randint(1, 1000000)`). When off or
+/// disabled with `-p no:random_order`, clear them so later code sees one state.
+pub(super) fn resolve_random_order(cli: &mut Cli, disabled: bool) -> Result<(), String> {
+    if disabled || !cli.random_order_enabled() {
+        cli.random_order = false;
+        cli.random_order_bucket = None;
+        cli.random_order_seed = None;
+        return Ok(());
+    }
+    if let Some(bucket) = cli.random_order_bucket.as_deref()
+        && !RANDOM_ORDER_BUCKETS.contains(&bucket)
+    {
+        return Err(format!(
+            "argument --random-order-bucket: invalid choice: {bucket:?} (choose from {})",
+            RANDOM_ORDER_BUCKETS.join(", ")
+        ));
+    }
+    cli.random_order = true;
+    cli.random_order_bucket
+        .get_or_insert_with(|| "module".to_string());
+    cli.random_order_seed
+        .get_or_insert_with(|| (generate_random_seed() % 1_000_000 + 1).to_string());
+    Ok(())
+}
+
+/// `pytest_report_header` lines of `pytest-random-order`: bucket and seed when on, else the
+/// "NOT enabled" hint when the plugin is installed.
+pub(super) fn random_order_header(cli: &Cli, plugin_installed: bool) -> Vec<String> {
+    match (&cli.random_order_bucket, &cli.random_order_seed) {
+        (Some(bucket), Some(seed)) if cli.random_order => vec![
+            format!("Using --random-order-bucket={bucket}"),
+            format!("Using --random-order-seed={seed}"),
+        ],
+        _ if plugin_installed => vec![
+            "Test order randomisation NOT enabled. Enable with --random-order or \
+             --random-order-bucket=<bucket_type>"
+                .to_string(),
+        ],
+        _ => Vec::new(),
+    }
 }

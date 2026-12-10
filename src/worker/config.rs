@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cache::hash_bytes;
-use crate::cli::{DistMode, DoctestReport, XdistPlan};
+use crate::cli::{DistMode, DoctestReport, ShardPlan, XdistPlan};
 use crate::config::{EnvRule, KytoConfig};
 use crate::ipc::IpcTransportKind;
 use crate::protocol::DjangoOptions;
@@ -39,6 +39,8 @@ pub struct WorkerRuntimeConfig {
     pub failed_first: Option<Vec<String>>,
     pub workers: usize,
     pub timeout: Option<f64>,
+    pub fail_slow: Option<f64>,
+    pub fail_slow_setup: Option<f64>,
     pub reruns: usize,
     pub maxfail: Option<usize>,
     pub ipc_kind: IpcTransportKind,
@@ -51,6 +53,10 @@ pub struct WorkerRuntimeConfig {
     pub randomly_seed: Option<u64>,
     pub randomly_reorganize: bool,
     pub randomly_reset_seed: bool,
+    /// Resolved `--random-order-bucket` (`None` when pytest-random-order is off).
+    pub random_order_bucket: Option<String>,
+    /// Resolved `--random-order-seed`, passed to Python's `random.seed` as a string.
+    pub random_order_seed: Option<String>,
     pub cov_enabled: bool,
     pub cov_source_roots: Vec<String>,
     pub cov_omit: Vec<String>,
@@ -76,6 +82,8 @@ pub struct WorkerRuntimeConfig {
     pub setup_show: bool,
     /// `--sw`: the worker deselects the items before this test in its module.
     pub stepwise_start: Option<String>,
+    /// pytest-shard split; `None` for a single shard.
+    pub shard: Option<ShardPlan>,
     pub asyncio_mode: Option<String>,
     pub asyncio_debug: bool,
     pub asyncio_default_fixture_loop_scope: Option<String>,
@@ -163,6 +171,8 @@ pub fn build_worker_runtime_config(
         failed_first,
         workers: xdist_plan.workers,
         timeout: cli.timeout.or(config.timeout),
+        fail_slow: cli.fail_slow,
+        fail_slow_setup: cli.fail_slow_setup,
         reruns: cli.reruns,
         maxfail: cli.effective_maxfail(),
         ipc_kind: IpcTransportKind::default_for_platform(),
@@ -178,6 +188,8 @@ pub fn build_worker_runtime_config(
         randomly_seed,
         randomly_reorganize: !cli.randomly_dont_reorganize,
         randomly_reset_seed: !cli.randomly_dont_reset_seed,
+        random_order_bucket: cli.random_order_bucket.clone(),
+        random_order_seed: cli.random_order_seed.clone(),
         cov_enabled: cov_shard_dir.is_some(),
         cov_source_roots,
         cov_omit: config.coverage.omit.clone(),
@@ -211,6 +223,7 @@ pub fn build_worker_runtime_config(
         showlocals: cli.showlocals,
         setup_show: cli.setup_show,
         stepwise_start: None,
+        shard: cli.resolve_shard().ok().filter(|s| s.total > 1),
         asyncio_mode: cli
             .asyncio_mode
             .clone()

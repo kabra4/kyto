@@ -17,7 +17,7 @@ from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, 
 from kyto_worker.marks import _check_registered_marks, _extract_marks, _format_param_id, _is_param_set, _normalize_mark
 from kyto_worker.nodes import _Metafunc, _TestNode
 from kyto_worker.outcomes import _KytoSkipped
-from kyto_worker.session_helpers import _randomly_shuffle_items
+from kyto_worker.session_helpers import _random_order_shuffle_items, _randomly_shuffle_items
 from kyto_worker.shim_types import _ShimMark
 
 
@@ -683,6 +683,7 @@ class _RunnerCollectMixin:
         """Run scoped fixture grouping, `pytest_collection_modifyitems` (including -m/-k), `--randomly`, and `--ff`."""
         nodes = self._reorder_items_by_fixture_scope(nodes)
         self.hook_manager.deselected_items.clear()
+        self.shard_dropped = 0
         initial_count = len(nodes)
         if self.session is not None:
             self.session.items = nodes
@@ -697,7 +698,8 @@ class _RunnerCollectMixin:
             lifo=True,
         )
 
-        removed = max(0, initial_count - len(nodes))
+        # pytest-shard drops items silently: they are not deselected.
+        removed = max(0, initial_count - len(nodes) - self.shard_dropped)
         deselected = max(removed, len(self.hook_manager.deselected_items))
 
         # Support dynamic `item.add_marker(pytest.mark.anyio)` / `pytest.mark.asyncio(...)` added in hooks
@@ -711,6 +713,11 @@ class _RunnerCollectMixin:
                 nodes = _randomly_shuffle_items(nodes, mod_seed)
             else:
                 nodes = _randomly_shuffle_items(nodes, self.randomly_seed)
+
+        # Apply `pytest-random-order` after `pytest-randomly`: randomly's hook wrapper shuffles before
+        # every plain hook, so random-order buckets the randomly-shuffled list (as in pytest).
+        if self.random_order_seed is not None and self.random_order_bucket not in (None, "none"):
+            nodes = _random_order_shuffle_items(nodes, self.random_order_bucket, self.random_order_seed)
 
         # Apply --ff ordering (last-failed items always run first)
         if self.failed_first_rank:

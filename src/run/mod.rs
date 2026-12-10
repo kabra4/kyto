@@ -23,7 +23,7 @@ use addopts::apply_addopts;
 use collect_only::run_collect_only;
 use delegate::fall_back;
 use fixtures::run_show_fixtures;
-use seed::resolve_randomly_seed;
+use seed::{random_order_header, resolve_random_order, resolve_randomly_seed};
 use select::{apply_static_deselect, static_nodeid_selected};
 
 use crate::cache::{CacheStore, hash_bytes};
@@ -148,6 +148,18 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         PluginScanResult::default()
     };
 
+    // Native pytest-dotenv: its `.env` rules join the pytest-env rules that workers apply.
+    let dotenv_active = native_plugin_active(
+        "pytest-dotenv",
+        &config,
+        &pctx,
+        check_fallback.then_some(&plugin_scan),
+        resolved_py.as_ref(),
+    );
+    if dotenv_active {
+        config.apply_dotenv(cli.envfile.as_deref());
+    }
+
     let facts = doctor::Facts {
         config: &config,
         python: resolved_py.as_ref(),
@@ -170,6 +182,16 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         {
             return fall_back(&cli, &facts, &reason, &in_pdb);
         }
+    }
+
+    // `--envfile` needs pytest-dotenv (newer pytest-env has its own); without it, pytest decides.
+    if cli.envfile.is_some() && !dotenv_active {
+        if check_fallback {
+            let reason = FallbackReason::new("--envfile without pytest-dotenv");
+            return fall_back(&cli, &facts, &reason, &in_pdb);
+        }
+        eprintln!("kyto: error: unrecognized arguments: --envfile");
+        return Ok(exit_code::USAGE_ERROR);
     }
 
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
@@ -256,6 +278,34 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         eprintln!("kyto: error: {err_msg}");
         return Ok(exit_code::USAGE_ERROR);
     }
+
+    // pytest-shard: a bad value is a usage error; `id >= total` raises inside its
+    // `pytest_collection_modifyitems`, which pytest reports as an internal error.
+    let sharded = match cli.resolve_shard() {
+        Ok(s) if s.id >= s.total => {
+            eprintln!(
+                "kyto: error: --shard-id ({}) must be less than --num-shards ({})",
+                s.id, s.total
+            );
+            return Ok(exit_code::INTERNAL_ERROR);
+        }
+        Ok(s) => s.total > 1,
+        Err(err_msg) => {
+            eprintln!("kyto: error: {err_msg}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    };
+    if let Err(err_msg) = resolve_random_order(&mut cli, pctx.is_disabled("random_order")) {
+        eprintln!("kyto: error: {err_msg}");
+        return Ok(exit_code::USAGE_ERROR);
+    }
+    let random_order_lines = random_order_header(
+        &cli,
+        plugin_scan.installed.iter().any(|p| {
+            crate::fallback::normalize_plugin_name(&p.dist_name) == "pytest-random-order"
+                && !pctx.is_suppressed(&p.entry_point, &p.dist_name)
+        }),
+    );
 
     // Parse -k and -m expressions early so syntax errors return exit code 4 (UsageError).
     let k_expr = match &cli.keyword {
@@ -350,12 +400,19 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         },
     };
 
+    // pytest-shard filters before `-k` / `-m` / `--deselect`, so only items in this shard count
+    // as deselected. When sharded, the worker applies all of them in that order.
+    let (static_k, static_m) = if sharded {
+        (None, None)
+    } else {
+        (k_expr.as_ref(), m_expr.as_ref())
+    };
     let disc_start = Instant::now();
     let mut discovery = match discover_tests(
         &config,
         &cli.targets,
-        k_expr.as_ref(),
-        m_expr.as_ref(),
+        static_k,
+        static_m,
         lf_filter,
         &ignore_rules,
         async_hints,
@@ -370,7 +427,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
     let discovery_dur = disc_start.elapsed();
     let _ = cache.save_discovery();
-    apply_static_deselect(&mut discovery, &cli.deselect);
+    if !sharded {
+        apply_static_deselect(&mut discovery, &cli.deselect);
+    }
     if cli.strict_markers {
         // Only the worker knows markers registered in `pytest_configure`, so modules with an
         // unregistered static marker must be imported, even for `--collect-only`.
@@ -574,7 +633,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             discovery.cache_hits,
             discovery_dur,
             randomly_seed,
-            &[],
+            &random_order_lines,
         );
         reporter.print_final_summary(
             &[],
@@ -614,7 +673,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             || discovery.has_makereport_hook
             || discovery.has_scoped_parametrized_fixture
             || cli.interactive_debugger_enabled()
-            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
+            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize)
+            || cli.random_order_shuffles());
 
     let python_exe = match &resolved_py {
         Some(r) => r.path.clone(),
@@ -677,6 +737,12 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         Arc::clone(&interrupted),
         Arc::clone(&in_pdb),
         |report_header, actual_workers| {
+            // Plugin header lines print after conftest ones (pytest calls the hook LIFO).
+            let report_header: Vec<String> = report_header
+                .iter()
+                .chain(&random_order_lines)
+                .cloned()
+                .collect();
             reporter.set_parallel(actual_workers > 1);
             reporter.print_header(
                 &config.rootdir,
@@ -689,7 +755,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 discovery.cache_hits,
                 discovery_dur,
                 randomly_seed,
-                report_header,
+                &report_header,
             );
             if let Some(plan) = stepwise_plan.as_ref().filter(|_| cli.quiet == 0) {
                 println!("stepwise: {}", plan.status);
@@ -922,6 +988,9 @@ const BUILTIN_MARKERS: &[&str] = &[
     "asyncio",
     "anyio",
     "xdist_group",
+    "fail_slow",
+    "fail_slow_setup",
+    "random_order",
 ];
 
 /// Native `pytest-github-actions-annotate-failures`: active inside GitHub Actions when the plugin
@@ -991,4 +1060,32 @@ fn django_may_be_active(
                 .iter()
                 .any(|p| p.dist_name.eq_ignore_ascii_case("pytest-django")));
     configured || installed
+}
+
+/// True when the `pytest11` plugin `dist` is installed and not disabled (`-p no:...`), so pytest
+/// would load it. `scan` is `None` when the fallback scan was skipped (`--fallback=never`).
+fn native_plugin_active(
+    dist: &str,
+    config: &KytoConfig,
+    pctx: &PluginContext,
+    scan: Option<&PluginScanResult>,
+    python: Option<&worker::ResolvedPython>,
+) -> bool {
+    if pctx.autoload_disabled {
+        return pctx.is_explicitly_enabled(dist);
+    }
+    let rescan;
+    let scan = match scan {
+        Some(scan) => scan,
+        None => {
+            let Some(py) = python else { return false };
+            rescan =
+                scan_installed_pytest_plugins(&py.path, &config.rootdir, &config.pythonpath, false);
+            &rescan
+        }
+    };
+    scan.installed.iter().any(|p| {
+        crate::fallback::normalize_plugin_name(&p.dist_name) == dist
+            && !pctx.is_suppressed(&p.entry_point, &p.dist_name)
+    })
 }

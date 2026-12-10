@@ -51,7 +51,8 @@ pub(super) fn run_collect_only(
         && (discovery.has_collection_modifyitems_hook
             || discovery.has_ignore_collect_hook
             || discovery.has_scoped_parametrized_fixture
-            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize));
+            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize)
+            || cli.random_order_shuffles());
 
     if needs_session_collect {
         let mut errors: Vec<(String, String)> = Vec::new();
@@ -131,6 +132,11 @@ pub(super) fn run_collect_only(
             if let Some(seed) = randomly_seed {
                 println!("\nUsing --randomly-seed={seed}");
             }
+            if let (Some(bucket), Some(seed)) = (&cli.random_order_bucket, &cli.random_order_seed) {
+                println!(
+                    "\nUsing --random-order-bucket={bucket}\nUsing --random-order-seed={seed}"
+                );
+            }
             println!(
                 "\n{} tests collected{} in {:.3}s (rust AST scan: {:.1}ms, session hooks applied)",
                 session_res.nodeids.len(),
@@ -152,13 +158,15 @@ pub(super) fn run_collect_only(
         };
     }
 
-    let dynamic_mods: Vec<_> = if cli.static_collect {
+    // pytest-shard hashes the final node ids, so a sharded run collects every module in Python.
+    let sharded = cli.resolve_shard().is_ok_and(|s| s.total > 1);
+    let dynamic_mods: Vec<_> = if cli.static_collect && !sharded {
         Vec::new()
     } else {
         discovery
             .modules
             .iter()
-            .filter(|m| m.parse_error.is_none() && m.needs_runtime_collection)
+            .filter(|m| m.parse_error.is_none() && (m.needs_runtime_collection || sharded))
             .cloned()
             .collect()
     };

@@ -204,8 +204,12 @@ class _RunnerInitMixin:
                 self.failed_first_rank = {nid: i for i, nid in enumerate(cmd["failed_first"])}
             self.deselect_prefixes = tuple(cmd.get("deselect") or ())
             self.stepwise_start = cmd.get("stepwise_start")
+            self.shard_id = int(cmd.get("shard_id") or 0)
+            self.num_shards = int(cmd.get("num_shards") or 0)
             self.strict_markers = bool(cmd.get("strict_markers", False))
             self.setup_show = bool(cmd.get("setup_show", False))
+            self.fail_slow = cmd.get("fail_slow")
+            self.fail_slow_setup = cmd.get("fail_slow_setup")
             tracebacks.SHOW_LOCALS = bool(cmd.get("showlocals", False))
 
             # Configure sys.path respecting `--import-mode` and explicit `pythonpath`
@@ -228,6 +232,8 @@ class _RunnerInitMixin:
             self.randomly_reset_seed = bool(cmd.get("randomly_reset_seed", True))
             if self.randomly_seed is not None and self.randomly_reset_seed:
                 _reseed_random(self.randomly_seed)
+            self.random_order_bucket = cmd.get("random_order_bucket")
+            self.random_order_seed = cmd.get("random_order_seed")
 
             # 3. Start built-in coverage tracer BEFORE importing conftest.py or test modules
             # so module-level defs/imports inside target packages are measured!

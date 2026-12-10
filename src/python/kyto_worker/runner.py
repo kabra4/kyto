@@ -66,8 +66,15 @@ class _WorkerRunner(
         # `--deselect`, `--sw`, `--strict-markers`, `--setup-show`
         self.deselect_prefixes: Tuple[str, ...] = ()
         self.stepwise_start: Optional[str] = None
+        # pytest-shard (`num_shards == 0`: off); `shard_dropped` counts items removed this pass
+        self.shard_id: int = 0
+        self.num_shards: int = 0
+        self.shard_dropped: int = 0
         self.strict_markers: bool = False
         self.setup_show: bool = False
+        # Built-in `pytest-fail-slow`: `--fail-slow` / `--fail-slow-setup` in seconds
+        self.fail_slow: Optional[float] = None
+        self.fail_slow_setup: Optional[float] = None
 
         (
             self.skipped_types,
@@ -102,6 +109,8 @@ class _WorkerRunner(
         self.randomly_seed: Optional[int] = None
         self.randomly_reorganize: bool = True
         self.randomly_reset_seed: bool = True
+        self.random_order_bucket: Optional[str] = None
+        self.random_order_seed: Optional[str] = None
         self.cov_tracer: Optional[_KytoCoverageTracer] = None
         self.worker_id: str = "master"
         self.is_xdist_worker: bool = False

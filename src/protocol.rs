@@ -131,6 +131,10 @@ pub enum HostCommand {
         #[serde(default)]
         randomly_reset_seed: bool,
         #[serde(default)]
+        random_order_bucket: Option<String>,
+        #[serde(default)]
+        random_order_seed: Option<String>,
+        #[serde(default)]
         cov_enabled: bool,
         #[serde(default)]
         cov_source_roots: Vec<String>,
@@ -177,7 +181,17 @@ pub enum HostCommand {
         #[serde(default)]
         setup_show: bool,
         #[serde(default)]
+        fail_slow: Option<f64>,
+        #[serde(default)]
+        fail_slow_setup: Option<f64>,
+        #[serde(default)]
         stepwise_start: Option<String>,
+        /// pytest-shard: keep items whose node id hash modulo `num_shards` is `shard_id`
+        /// (`num_shards == 0`: no sharding).
+        #[serde(default)]
+        shard_id: u64,
+        #[serde(default)]
+        num_shards: u64,
         #[serde(default)]
         asyncio_mode: Option<String>,
         #[serde(default)]

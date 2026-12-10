@@ -70,6 +70,8 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         | "--migrations"
         | "--liveserver"
         | "--fail-on-template-vars" => Some((&["django", "pytest-django"], "pytest-django")),
+        // Native pytest-shard flags (parsed by clap/addopts; only arrive here from PYTEST_ADDOPTS)
+        "--shard-id" | "--num-shards" => Some((&["shard", "pytest-shard"], "pytest-shard")),
         "--asyncio-mode" | "--asyncio-debug" => {
             Some((&["asyncio", "pytest-asyncio"], "pytest-asyncio"))
         }

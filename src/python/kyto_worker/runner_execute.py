@@ -27,6 +27,8 @@ from kyto_worker.doctest_runner import (
     format_doctest_failure,
     is_doctest_failure,
 )
+from kyto_worker.fail_slow import apply_to_report as apply_fail_slow
+from kyto_worker.fail_slow import resolve_limits as resolve_fail_slow_limits
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef
 from kyto_worker.log_capture import _CapLog
 from kyto_worker.nodes import _CallInfo, _TestNode, _TestReport
@@ -199,6 +201,7 @@ class _RunnerExecuteMixin:
             )
             if rep is None:
                 rep = _default()
+        apply_fail_slow(rep, call, getattr(item, "_fail_slow_limits", None))
         self._log_report(item, rep)
         return rep
 
@@ -409,6 +412,7 @@ class _RunnerExecuteMixin:
             t_setup0 = time.perf_counter()
             setup_excinfo: Optional[_ShimExceptionInfo] = None
             call_kwargs: Dict[str, Any] = {}
+            node._fail_slow_limits = None
             try:
                 self._call_runtest_hook(
                     "pytest_runtest_setup",
@@ -627,6 +631,9 @@ class _RunnerExecuteMixin:
 
     def _setup_node(self, node: _TestNode, call_kwargs: Dict[str, Any]) -> None:
         """kyto's own setup phase: marks, xunit hooks, autouse/usefixtures and test arguments."""
+        # Built-in `pytest-fail-slow`: its marks win over `--fail-slow` / `--fail-slow-setup`.
+        node._fail_slow_limits = resolve_fail_slow_limits(node, self.fail_slow, self.fail_slow_setup)
+
         # 0. Apply `@pytest.mark.filterwarnings(...)` marks (module -> class -> function -> param)
         mark_filters: List[str] = []
         for m in node.own_markers:

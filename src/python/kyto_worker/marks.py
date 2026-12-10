@@ -24,6 +24,9 @@ _BUILTIN_MARKERS = frozenset(
         "asyncio",
         "anyio",
         "xdist_group",
+        "fail_slow",
+        "fail_slow_setup",
+        "random_order",
     }
 )
 

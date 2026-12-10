@@ -35,6 +35,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("django_plugin.py"),
     worker_file!("django_shim.py"),
     worker_file!("doctest_runner.py"),
+    worker_file!("fail_slow.py"),
     worker_file!("filter_expr.py"),
     worker_file!("fixtures.py"),
     worker_file!("hooks.py"),

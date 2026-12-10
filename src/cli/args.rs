@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use crate::protocol::DjangoOptions;
 
 use super::options::{
-    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture, TbStyle,
+    CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
+    TbStyle, parse_fail_slow_duration,
 };
 
 /// Resolved pytest-xdist execution plan after validating `-n`, `--dist`, and `--maxprocesses`.
@@ -22,6 +23,13 @@ pub struct XdistPlan {
     pub numprocesses_opt: Option<usize>,
     /// Value exposed via `config.option.maxprocesses`.
     pub maxprocesses_opt: Option<usize>,
+}
+
+/// pytest-shard split: run only items whose node id hash lands in shard `id` of `total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShardPlan {
+    pub id: u64,
+    pub total: u64,
 }
 
 #[derive(Debug, Parser, Clone)]
@@ -275,6 +283,14 @@ pub struct Cli {
     #[arg(long = "timeout", value_name = "SECS")]
     pub timeout: Option<f64>,
 
+    /// Fail tests that take more than this long to run (pytest-fail-slow)
+    #[arg(long = "fail-slow", value_name = "DURATION", value_parser = parse_fail_slow_duration)]
+    pub fail_slow: Option<f64>,
+
+    /// Fail tests that take more than this long to set up (pytest-fail-slow)
+    #[arg(long = "fail-slow-setup", value_name = "DURATION", value_parser = parse_fail_slow_duration)]
+    pub fail_slow_setup: Option<f64>,
+
     /// Number of times to rerun failing tests
     #[arg(long = "reruns", value_name = "N", default_value_t = 0)]
     pub reruns: usize,
@@ -324,6 +340,19 @@ pub struct Cli {
     /// Do not reset random seeds before each test when --randomly / --randomly-seed is active
     #[arg(long = "randomly-dont-reset-seed")]
     pub randomly_dont_reset_seed: bool,
+
+    /// Randomise test order within buckets (pytest-random-order compatibility)
+    #[arg(long = "random-order")]
+    pub random_order: bool,
+
+    /// Bucket to shuffle tests within: global, package, module (default), class, parent,
+    /// grandparent, none. Turns random order on.
+    #[arg(long = "random-order-bucket", value_name = "BUCKET")]
+    pub random_order_bucket: Option<String>,
+
+    /// Seed for --random-order. Turns random order on.
+    #[arg(long = "random-order-seed", value_name = "SEED")]
+    pub random_order_seed: Option<String>,
 
     /// Path to Python interpreter to use for test workers
     #[arg(long = "python", value_name = "PATH", env = "KYTO_PYTHON")]
@@ -388,6 +417,17 @@ pub struct Cli {
     /// Do not emit GitHub Actions warning annotations (pytest-github-actions-annotate-failures)
     #[arg(long = "exclude-warning-annotations")]
     pub exclude_warning_annotations: bool,
+
+    /// Number of this shard (pytest-shard)
+    #[arg(long = "shard-id", value_name = "N", allow_negative_numbers = true)]
+    pub shard_id: Option<String>,
+
+    /// Total number of shards (pytest-shard)
+    #[arg(long = "num-shards", value_name = "N", allow_negative_numbers = true)]
+    pub num_shards: Option<String>,
+    /// Load this .env file, overriding existing environment variables (pytest-dotenv)
+    #[arg(long = "envfile", value_name = "PATH")]
+    pub envfile: Option<String>,
 
     /// Color terminal output
     #[arg(long = "color", value_enum, default_value_t = ColorWhen::Auto)]
@@ -590,6 +630,21 @@ impl Cli {
         self.randomly || self.randomly_seed.is_some()
     }
 
+    /// pytest-random-order is on with `--random-order` or an explicit bucket or seed.
+    pub fn random_order_enabled(&self) -> bool {
+        self.random_order || self.random_order_bucket.is_some() || self.random_order_seed.is_some()
+    }
+
+    /// True when resolved pytest-random-order options reorder tests (`--random-order-bucket=none`
+    /// keeps the order).
+    pub fn random_order_shuffles(&self) -> bool {
+        self.random_order_seed.is_some()
+            && self
+                .random_order_bucket
+                .as_deref()
+                .is_some_and(|b| b != "none")
+    }
+
     pub fn resolve_doctest_report(&self) -> Result<DoctestReport, String> {
         match self.doctest_report.as_deref() {
             None => Ok(DoctestReport::Udiff),
@@ -602,10 +657,30 @@ impl Cli {
         }
     }
 
+    /// `--shard-id` / `--num-shards` (defaults `0` / `1`). A bad value is a usage error, as with
+    /// pytest-shard's `positive_int` argument type; `id >= total` is checked by the caller.
+    pub fn resolve_shard(&self) -> Result<ShardPlan, String> {
+        Ok(ShardPlan {
+            id: parse_positive_int("--shard-id", self.shard_id.as_deref(), 0)?,
+            total: parse_positive_int("--num-shards", self.num_shards.as_deref(), 1)?,
+        })
+    }
+
     pub fn effective_fallback_mode(&self, config_mode: Option<FallbackMode>) -> FallbackMode {
         if self.show_rewrite || self.no_fallback {
             return FallbackMode::Never;
         }
         self.fallback.or(config_mode).unwrap_or(FallbackMode::Auto)
+    }
+}
+
+/// pytest-shard's `positive_int`: a non-negative integer, or argparse's usage error text.
+fn parse_positive_int(flag: &str, raw: Option<&str>, default: u64) -> Result<u64, String> {
+    match raw {
+        None => Ok(default),
+        Some(s) => s
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("argument {flag}: invalid positive_int value: '{s}'")),
     }
 }
