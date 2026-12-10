@@ -2,10 +2,64 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::cli::DistMode;
+use crate::cli::{DistMode, XdistPlan};
 use crate::discover::SelectedModule;
 use crate::expr::FilterExpr;
 use crate::protocol::ScheduledItemInfo;
+
+/// Minimum estimated test items per worker when `-n auto` / `-n logical` scales down on small suites.
+const MIN_ITEMS_PER_AUTO_WORKER: usize = 8;
+
+/// Adaptively cap `-n auto` / `-n logical` workers on small suites so worker boot overhead
+/// does not outweigh parallel speedup. Explicit `-n <N>` counts and `--dist=each` are left intact.
+pub fn cap_auto_workers(
+    mut plan: XdistPlan,
+    modules: &[SelectedModule],
+    num_shards: u64,
+) -> XdistPlan {
+    if !plan.is_auto || !plan.distributed || plan.dist_mode == DistMode::Each || plan.workers <= 1 {
+        return plan;
+    }
+    if modules.is_empty() {
+        plan.workers = 1;
+        plan.numprocesses_opt = Some(1);
+        return plan;
+    }
+
+    let mut estimated_items = 0usize;
+    let mut any_dynamic = false;
+    for m in modules {
+        if m.needs_runtime_collection {
+            any_dynamic = true;
+            // Dynamic modules (parametrize expressions, generate_tests, Hypothesis, Django)
+            // may expand at runtime; estimate conservatively so we don't under-parallelize.
+            estimated_items =
+                estimated_items.saturating_add(m.items.len().max(1).saturating_mul(MIN_ITEMS_PER_AUTO_WORKER));
+        } else {
+            let static_count: usize = m.items.iter().map(|it| it.static_nodeids().len()).sum();
+            estimated_items = estimated_items.saturating_add(static_count);
+        }
+    }
+    if num_shards > 1 {
+        estimated_items = estimated_items.div_ceil(num_shards as usize);
+    }
+
+    let mut cap = estimated_items.div_ceil(MIN_ITEMS_PER_AUTO_WORKER).max(1);
+    if plan.dist_mode == DistMode::LoadFile {
+        cap = cap.min(modules.len().max(1));
+    } else if plan.dist_mode == DistMode::LoadScope && !any_dynamic {
+        let scopes: HashSet<String> = modules
+            .iter()
+            .flat_map(|m| m.items.iter().map(|it| it.loadscope_key()))
+            .collect();
+        cap = cap.min(scopes.len().max(1));
+    }
+
+    let capped = plan.workers.min(cap).max(1);
+    plan.workers = capped;
+    plan.numprocesses_opt = Some(capped);
+    plan
+}
 
 /// One atomic unit of work dispatched to a single worker process.
 /// All items in a `WorkUnit` execute sequentially on the same worker (even across crash/timeout respawns).
@@ -596,5 +650,121 @@ mod tests {
         assert_eq!(seen.len(), 80);
         let uniq: HashSet<_> = seen.iter().collect();
         assert_eq!(uniq.len(), 80);
+    }
+
+    fn make_selected_module(
+        rel: &str,
+        num_tests: usize,
+        class_name: Option<&str>,
+        dynamic: bool,
+    ) -> SelectedModule {
+        use crate::discover::DiscoveredTest;
+        use crate::protocol::ModuleKind;
+        use std::path::PathBuf;
+
+        let items = (0..num_tests)
+            .map(|i| DiscoveredTest {
+                file_rel: rel.to_string(),
+                class_name: class_name.map(String::from),
+                func_name: format!("test_{i}"),
+                base_nodeid: match class_name {
+                    Some(c) => format!("{rel}::{c}::test_{i}"),
+                    None => format!("{rel}::test_{i}"),
+                },
+                line: i + 1,
+                is_async: false,
+                is_unittest: false,
+                argnames: Vec::new(),
+                usefixtures: Vec::new(),
+                markers: Vec::new(),
+                xdist_groups: Vec::new(),
+                has_dynamic_xdist_group: false,
+                has_parametrize: false,
+                has_dynamic_parametrize: false,
+                has_dynamic_marks: false,
+                static_param_ids: None,
+            })
+            .collect();
+        SelectedModule {
+            abs_path: PathBuf::from(rel),
+            rel_path: rel.to_string(),
+            content_hash: String::new(),
+            conftests: Vec::new(),
+            items,
+            node_selectors: Vec::new(),
+            parse_error: None,
+            needs_runtime_collection: dynamic,
+            has_dynamic_tests: false,
+            has_dynamic_xdist_group: false,
+            kind: ModuleKind::PythonTest,
+        }
+    }
+
+    #[test]
+    fn cap_auto_workers_scales_down_small_suites_and_preserves_explicit_counts() {
+        let auto_plan = |dist_mode: DistMode, workers: usize| XdistPlan {
+            distributed: true,
+            workers,
+            is_auto: true,
+            dist_mode,
+            numprocesses_opt: Some(workers),
+            maxprocesses_opt: None,
+        };
+
+        // Tiny suite (2 tests across 2 files) -> capped to 1 worker
+        let tiny = vec![
+            make_selected_module("test_a.py", 1, None, false),
+            make_selected_module("test_b.py", 1, None, false),
+        ];
+        let capped_tiny = cap_auto_workers(auto_plan(DistMode::Load, 16), &tiny, 1);
+        assert_eq!(capped_tiny.workers, 1);
+        assert_eq!(capped_tiny.numprocesses_opt, Some(1));
+
+        // Small suite (20 tests across 4 files) -> ceil(20/8) = 3 workers
+        let small: Vec<_> = (0..4)
+            .map(|i| make_selected_module(&format!("test_{i}.py"), 5, None, false))
+            .collect();
+        let capped_small = cap_auto_workers(auto_plan(DistMode::Load, 16), &small, 1);
+        assert_eq!(capped_small.workers, 3);
+
+        // Large suite (160 tests) -> keeps full CPU count
+        let large: Vec<_> = (0..16)
+            .map(|i| make_selected_module(&format!("test_{i}.py"), 10, None, false))
+            .collect();
+        let capped_large = cap_auto_workers(auto_plan(DistMode::Load, 10), &large, 1);
+        assert_eq!(capped_large.workers, 10);
+
+        // Sharding divides estimated work before capping
+        let sharded = cap_auto_workers(auto_plan(DistMode::Load, 10), &large, 10);
+        assert_eq!(sharded.workers, 2);
+
+        // LoadFile never exceeds number of files
+        let two_big_files = vec![
+            make_selected_module("test_a.py", 50, None, false),
+            make_selected_module("test_b.py", 50, None, false),
+        ];
+        let capped_lf = cap_auto_workers(auto_plan(DistMode::LoadFile, 10), &two_big_files, 1);
+        assert_eq!(capped_lf.workers, 2);
+
+        // LoadScope caps to distinct scopes on static suites
+        let one_scope = vec![make_selected_module("test_a.py", 40, Some("TestOnly"), false)];
+        let capped_ls = cap_auto_workers(auto_plan(DistMode::LoadScope, 10), &one_scope, 1);
+        assert_eq!(capped_ls.workers, 1);
+
+        // Dynamic modules are estimated conservatively
+        let dynamic = vec![make_selected_module("test_dyn.py", 4, None, true)];
+        let capped_dyn = cap_auto_workers(auto_plan(DistMode::Load, 10), &dynamic, 1);
+        assert_eq!(capped_dyn.workers, 4);
+
+        // Explicit `-n 8` (is_auto = false) is never capped
+        let explicit = XdistPlan {
+            is_auto: false,
+            ..auto_plan(DistMode::Load, 8)
+        };
+        assert_eq!(cap_auto_workers(explicit, &tiny, 1).workers, 8);
+
+        // `--dist=each` is never capped even under `-n auto`
+        let each = cap_auto_workers(auto_plan(DistMode::Each, 6), &tiny, 1);
+        assert_eq!(each.workers, 6);
     }
 }

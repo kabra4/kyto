@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import random
 import re
 import sys
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence
@@ -37,6 +36,8 @@ def _randomly_shuffle_items(items: List["_TestNode"], seed: int) -> List["_TestN
     """
     if len(items) <= 1:
         return list(items)
+    import random
+
     rng = random.Random(seed)
     # Group by module preserving discovery order of distinct modules
     mod_order: List[str] = []
@@ -78,6 +79,8 @@ def _random_order_shuffle_items(items: List["_TestNode"], bucket_type: str, seed
     shuffle the buckets. Seeds the global `random` with the seed string like the plugin, so the
     same seed gives the plugin's order for the same collected items.
     """
+    import random
+
     random.seed(seed)
     buckets: Dict[Any, List["_TestNode"]] = {}
     for it in items:
@@ -93,6 +96,8 @@ def _random_order_shuffle_items(items: List["_TestNode"], bucket_type: str, seed
 
 def _reseed_random(seed: int) -> None:
     """Reset Python stdlib `random` (and `numpy`/`faker` if already imported) to `seed`."""
+    import random
+
     random.seed(seed)
     np_random = sys.modules.get("numpy.random")
     if np_random is not None and hasattr(np_random, "seed"):

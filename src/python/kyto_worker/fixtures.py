@@ -3,11 +3,44 @@
 from __future__ import annotations
 
 import inspect
+import types
 from typing import Any, Callable, List, Optional
 
 
 SCOPE_ORDER = {"session": 0, "package": 1, "module": 2, "class": 3, "function": 4}
 _SCOPED_GROUP_ORDER = ("class", "module", "package", "session")
+_CO_COROUTINE = 0x80
+_CO_ASYNC_GENERATOR = 0x200
+_NON_FIXTURE_TYPES = frozenset(
+    {
+        str,
+        int,
+        float,
+        bool,
+        bytes,
+        list,
+        dict,
+        tuple,
+        set,
+        frozenset,
+        type(None),
+        types.ModuleType,
+        types.BuiltinFunctionType,
+        types.GetSetDescriptorType,
+        types.MemberDescriptorType,
+        types.MethodDescriptorType,
+        types.WrapperDescriptorType,
+    }
+)
+
+
+def _fast_is_coro_or_agen(fn: Any) -> tuple[bool, bool]:
+    if type(fn) is types.FunctionType:
+        d = fn.__dict__
+        if "__wrapped__" not in d and "_is_coroutine_marker" not in d:
+            flags = fn.__code__.co_flags
+            return bool(flags & _CO_COROUTINE), bool(flags & _CO_ASYNC_GENERATOR)
+    return inspect.iscoroutinefunction(fn), inspect.isasyncgenfunction(fn)
 
 
 def _canonical_param_key(pidx: int, pval: Any) -> Any:
@@ -28,7 +61,8 @@ class _FixtureDef:
         "_resolved_scope",
         "_resolved_config_id",
         "autouse",
-        "params",
+        "_params",
+        "_params_loader",
         "ids",
         "is_builtin",
         "owner_order",
@@ -46,6 +80,7 @@ class _FixtureDef:
         is_builtin: bool = False,
         owner_order: int = 0,
         is_method: bool = False,
+        params_loader: Optional[Callable[[], Optional[List[Any]]]] = None,
     ) -> None:
         self.name = name
         self.func = func
@@ -53,11 +88,25 @@ class _FixtureDef:
         self._resolved_scope: Optional[str] = scope if isinstance(scope, str) and scope in SCOPE_ORDER else None
         self._resolved_config_id: Optional[int] = None
         self.autouse = autouse
-        self.params = params
+        self._params = params
+        self._params_loader = params_loader
         self.ids = ids
         self.is_builtin = is_builtin
         self.owner_order = owner_order
         self.is_method = is_method
+
+    @property
+    def params(self) -> Optional[List[Any]]:
+        if self._params_loader is not None:
+            loader = self._params_loader
+            self._params_loader = None
+            self._params = loader()
+        return self._params
+
+    @params.setter
+    def params(self, value: Optional[List[Any]]) -> None:
+        self._params_loader = None
+        self._params = value
 
     @property
     def scope(self) -> str:
@@ -118,24 +167,35 @@ def _extract_fixture_def(
     is_method: bool = False,
 ) -> Optional[_FixtureDef]:
     # Reject classes (`type(obj)` avoids invoking lazy `__class__` descriptors like Django's
-    # `LazySettings`) and use `inspect.getattr_static` so proxy/mock objects
-    # (e.g., `unittest.mock.call` (`_Call`), `MagicMock`, `werkzeug.LocalProxy`)
-    # never invoke `__getattr__` and fabricate fake fixture markers.
-    if issubclass(type(obj), type):
+    # `LazySettings`) and fast-path plain functions/primitives before falling back to
+    # `inspect.getattr_static` (so mock/proxy objects like `MagicMock` / `LocalProxy` never
+    # invoke `__getattr__` and fabricate fake fixture markers).
+    obj_type = type(obj)
+    if obj_type is types.FunctionType:
+        d = obj.__dict__
+        if not d:
+            return None
+        has_marker = "_fixture_function_marker" in d
+        has_legacy = not has_marker and "_pytestfixturefunction" in d
+        has_shim = not has_marker and not has_legacy and "_kyto_fixture" in d
+        if not (has_marker or has_legacy or has_shim):
+            return None
+    elif obj_type in _NON_FIXTURE_TYPES or issubclass(obj_type, type):
         return None
-    try:
-        has_marker = inspect.getattr_static(obj, "_fixture_function_marker", None) is not None
-        has_legacy = (
-            not has_marker
-            and inspect.getattr_static(obj, "_pytestfixturefunction", None) is not None
-        )
-        has_shim = (
-            not has_marker
-            and not has_legacy
-            and inspect.getattr_static(obj, "_kyto_fixture", None) is not None
-        )
-    except Exception:
-        return None
+    else:
+        try:
+            has_marker = inspect.getattr_static(obj, "_fixture_function_marker", None) is not None
+            has_legacy = (
+                not has_marker
+                and inspect.getattr_static(obj, "_pytestfixturefunction", None) is not None
+            )
+            has_shim = (
+                not has_marker
+                and not has_legacy
+                and inspect.getattr_static(obj, "_kyto_fixture", None) is not None
+            )
+        except Exception:
+            return None
 
     if has_marker:
         try:

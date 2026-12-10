@@ -4,27 +4,15 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import pathlib
 import sys
-import uuid
 import warnings
 from typing import Any, Dict, List, Sequence
 
-from kyto_worker.async_runtime import _warning_cls
 from kyto_worker.config import _KytoConfigObj, _Session
-from kyto_worker.cov_tracer import _KytoCoverageTracer
-from kyto_worker import django_shim
-from kyto_worker.django_plugin import DjangoPlugin, plugin_is_active
-from kyto_worker.vcr_plugin import make_plugin as make_vcr_plugin
-from kyto_worker.mock_plugins import make_plugins as make_mock_plugins, marker_fixtures
-from kyto_worker.hypothesis_plugin import make_plugin as make_hypothesis_plugin
-from kyto_worker.filter_expr import _FilterExpr
 from kyto_worker.hooks import _HookManager
 from kyto_worker.options import _Parser
-from kyto_worker.outcomes import _KytoFallbackRequired, _KytoUsageError
-from kyto_worker.plugins import _check_mod_pytest_plugins, _norm_plugin_name, _scan_exotic_pytest11_plugins
+from kyto_worker.outcomes import _KytoFallbackRequired, _KytoUsageError, _warning_cls
 from kyto_worker.session_helpers import _apply_env_rules, _reseed_random
-from kyto_worker.terminal import collapse_header_lines
 from kyto_worker.tmp_cache import _UserCache
 from kyto_worker import tracebacks
 from kyto_worker.tracebacks import _format_traceback
@@ -119,6 +107,8 @@ class _RunnerInitMixin:
             self.rootdir = cmd["rootdir"]
             self.import_mode = str(cmd.get("import_mode") or "prepend")
             self.capture = bool(cmd.get("capture", True))
+            self.timeout_enabled = bool(cmd.get("timeout_enabled", False))
+            self.batch_results = bool(cmd.get("batch_results", not self.timeout_enabled))
             self.tb_style = cmd.get("tb_style", "short")
             self.xfail_strict = bool(cmd.get("xfail_strict", False))
             self.worker_id = str(cmd.get("worker_id") or "master")
@@ -146,7 +136,12 @@ class _RunnerInitMixin:
             self.is_xdist_worker = bool(cmd.get("is_xdist_worker", False)) and not self.xdist_disabled
             self.emit_logreports = bool(cmd.get("emit_logreports", False))
             self.worker_count = int(cmd.get("worker_count") or 0)
-            self.testrun_uid = str(cmd.get("testrun_uid") or "") or uuid.uuid4().hex
+            uid = str(cmd.get("testrun_uid") or "")
+            if not uid:
+                import uuid
+
+                uid = uuid.uuid4().hex
+            self.testrun_uid = uid
             self.dist_mode = "no" if self.xdist_disabled else str(cmd.get("dist_mode") or "no")
             raw_np = cmd.get("numprocesses_opt")
             self.numprocesses_opt = int(raw_np) if raw_np is not None else None
@@ -157,7 +152,10 @@ class _RunnerInitMixin:
                 os.environ["PYTEST_XDIST_WORKER_COUNT"] = str(max(1, self.worker_count))
                 os.environ["PYTEST_XDIST_TESTRUNUID"] = self.testrun_uid
             self._fallback_auto = bool(cmd.get("fallback_auto", False))
-            self._suppressed_plugins = {_norm_plugin_name(p) for p in cmd.get("suppressed_plugins", [])}
+            self._suppressed_plugins = {
+                p.strip().lower().replace("_", "-").replace(".", "-")
+                for p in cmd.get("suppressed_plugins", [])
+            }
 
             # Configure `pytest-asyncio` and `anyio` native runtime modes
             self.asyncio_disabled = bool(cmd.get("asyncio_disabled", False))
@@ -198,23 +196,42 @@ class _RunnerInitMixin:
             else:
                 self.effective_asyncio_mode = "auto"
 
-            # Built-in `pytest-django`: on when installed, loaded with `-p`, or configured.
+            # Optional built-in plugins: import each module only when active for this run.
             self._django_plugin = _make_django_plugin(self, cmd, autoload_disabled)
-            # Built-in `pytest-recording` / `pytest-vcr` (the host picks the installed one).
-            self._vcr_plugin = make_vcr_plugin(dict(cmd.get("vcr") or {}))
-            # Built-in HTTP / time mocking plugins (the host lists the installed ones).
-            self._mock_plugins = make_mock_plugins(cmd.get("mock_plugins") or [])
-            self._marker_fixtures = marker_fixtures(self._mock_plugins)
-            # Built-in Hypothesis plugin (the host says whether it is installed and active).
-            self._hypothesis_plugin = make_hypothesis_plugin(cmd.get("hypothesis"), self)
+            vcr_opts = cmd.get("vcr") or {}
+            if vcr_opts.get("plugin"):
+                from kyto_worker.vcr_plugin import make_plugin as make_vcr_plugin
 
-            # Rebuild built-in fixtures now that plugin disable flags (`-p no:asyncio`, `-p no:anyio`) are known.
+                self._vcr_plugin = make_vcr_plugin(dict(vcr_opts))
+            else:
+                self._vcr_plugin = None
+            mock_names = cmd.get("mock_plugins") or []
+            if mock_names:
+                from kyto_worker.mock_plugins import make_plugins as make_mock_plugins, marker_fixtures
+
+                self._mock_plugins = make_mock_plugins(mock_names)
+                self._marker_fixtures = marker_fixtures(self._mock_plugins)
+            else:
+                self._mock_plugins = []
+                self._marker_fixtures = []
+            hyp_opts = cmd.get("hypothesis")
+            if hyp_opts and hyp_opts.get("active"):
+                from kyto_worker.hypothesis_plugin import make_plugin as make_hypothesis_plugin
+
+                self._hypothesis_plugin = make_hypothesis_plugin(hyp_opts, self)
+            else:
+                self._hypothesis_plugin = None
+
+            # Build built-in fixtures once plugin disable flags (`-p no:asyncio`, `-p no:anyio`, etc.) are known.
             self.builtin_fixtures = self._make_builtin_fixtures()
 
-            if cmd.get("k_expr"):
-                self.k_expr = _FilterExpr.parse(cmd["k_expr"])
-            if cmd.get("m_expr"):
-                self.m_expr = _FilterExpr.parse(cmd["m_expr"])
+            if cmd.get("k_expr") or cmd.get("m_expr"):
+                from kyto_worker.filter_expr import _FilterExpr
+
+                if cmd.get("k_expr"):
+                    self.k_expr = _FilterExpr.parse(cmd["k_expr"])
+                if cmd.get("m_expr"):
+                    self.m_expr = _FilterExpr.parse(cmd["m_expr"])
             if cmd.get("lastfailed_only") is not None:
                 self.lastfailed_set = set(cmd["lastfailed_only"])
             if cmd.get("failed_first"):
@@ -233,7 +250,9 @@ class _RunnerInitMixin:
             self._configure_sys_path(cmd.get("pythonpath", []))
 
             # Runtime safety net for exotic sys.path layouts (Nix, Bazel, custom sitecustomize.py)
-            if self._fallback_auto and not os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+            if self._fallback_auto and not autoload_disabled:
+                from kyto_worker.plugins import _scan_exotic_pytest11_plugins
+
                 exotic_reason = _scan_exotic_pytest11_plugins(self._suppressed_plugins)
                 if exotic_reason:
                     raise _KytoFallbackRequired(exotic_reason)
@@ -255,6 +274,8 @@ class _RunnerInitMixin:
             # 3. Start built-in coverage tracer BEFORE importing conftest.py or test modules
             # so module-level defs/imports inside target packages are measured!
             if cmd.get("cov_enabled") and cmd.get("cov_shard_path"):
+                from kyto_worker.cov_tracer import _KytoCoverageTracer
+
                 self.cov_tracer = _KytoCoverageTracer(
                     rootdir=self.rootdir,
                     source_roots=cmd.get("cov_source_roots", []),
@@ -310,6 +331,8 @@ class _RunnerInitMixin:
             if initial_conftests:
                 loaded_cfs = self._load_conftests(initial_conftests)
                 if self._fallback_auto:
+                    from kyto_worker.plugins import _check_mod_pytest_plugins
+
                     for cf_mod in loaded_cfs:
                         cf_file = getattr(cf_mod, "__file__", None) or "conftest.py"
                         try:
@@ -542,6 +565,9 @@ class _RunnerInitMixin:
         """Lines from `pytest_report_header(config, start_path)`, shown under kyto's session header."""
         if not self.hook_manager.has_hooks("pytest_report_header"):
             return []
+        import pathlib
+        from kyto_worker.terminal import collapse_header_lines
+
         start_path = pathlib.Path(os.getcwd())
         results = self.hook_manager.call_hook(
             "pytest_report_header",
@@ -550,10 +576,33 @@ class _RunnerInitMixin:
         return collapse_header_lines(results or [])
 
 
+def _django_is_active(opts: Dict[str, Any], ini_values: Dict[str, Any], autoload_disabled: bool) -> bool:
+    """Fast check for whether built-in `pytest-django` should be loaded for this run."""
+    if opts.get("disabled"):
+        return False
+    if opts.get("explicitly_enabled") or opts.get("ds") or opts.get("dc"):
+        return True
+    if any(opts.get(k) for k in ("reuse_db", "create_db", "nomigrations", "liveserver", "fail_on_template_vars")):
+        return True
+    for key in ("DJANGO_SETTINGS_MODULE", "DJANGO_CONFIGURATION"):
+        val = ini_values.get(key)
+        if val not in (None, "", []):
+            return True
+    if autoload_disabled:
+        return False
+    try:
+        return importlib.util.find_spec("pytest_django") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def _make_django_plugin(runner: Any, cmd: Dict[str, Any], autoload_disabled: bool) -> Any:
     """The built-in `pytest-django` plugin, or `None` when it is off for this run."""
     opts = dict(cmd.get("django") or {})
-    if not plugin_is_active(opts, cmd.get("ini_values") or {}, autoload_disabled):
+    if not _django_is_active(opts, cmd.get("ini_values") or {}, autoload_disabled):
         return None
+    from kyto_worker import django_shim
+    from kyto_worker.django_plugin import DjangoPlugin
+
     django_shim.install()
     return DjangoPlugin(runner, opts)

@@ -17,6 +17,8 @@ pub struct XdistPlan {
     pub distributed: bool,
     /// Configured worker count (>= 1). For sequential runs this is 1.
     pub workers: usize,
+    /// True when `-n auto` or `-n logical` was requested (eligible for adaptive small-suite capping).
+    pub is_auto: bool,
     /// Effective distribution strategy (`DistMode::No` when sequential).
     pub dist_mode: DistMode,
     /// Value exposed via `config.option.numprocesses`.
@@ -677,6 +679,7 @@ impl Cli {
             return Ok(XdistPlan {
                 distributed: false,
                 workers: 1,
+                is_auto: false,
                 dist_mode: DistMode::No,
                 numprocesses_opt: None,
                 maxprocesses_opt: None,
@@ -711,11 +714,13 @@ impl Cli {
             None => None,
         };
 
+        let mut is_auto = false;
         let raw_numprocesses = match self.numprocesses.as_deref() {
             None => None,
             Some(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("logical") {
+                    is_auto = true;
                     let cpus = std::thread::available_parallelism()
                         .map(|n| n.get())
                         .unwrap_or(1);
@@ -737,6 +742,7 @@ impl Cli {
             return Ok(XdistPlan {
                 distributed: false,
                 workers: 1,
+                is_auto: false,
                 dist_mode: DistMode::No,
                 numprocesses_opt: if raw_numprocesses == Some(0) {
                     Some(0)
@@ -751,6 +757,7 @@ impl Cli {
             None => Ok(XdistPlan {
                 distributed: false,
                 workers: 1,
+                is_auto: false,
                 dist_mode: DistMode::No,
                 numprocesses_opt: None,
                 maxprocesses_opt,
@@ -758,6 +765,7 @@ impl Cli {
             Some(0) => Ok(XdistPlan {
                 distributed: false,
                 workers: 1,
+                is_auto: false,
                 dist_mode: DistMode::No,
                 numprocesses_opt: Some(0),
                 maxprocesses_opt,
@@ -767,6 +775,7 @@ impl Cli {
                 Ok(XdistPlan {
                     distributed: true,
                     workers,
+                    is_auto,
                     dist_mode: parsed_dist.unwrap_or(DistMode::Load),
                     numprocesses_opt: Some(workers),
                     maxprocesses_opt,

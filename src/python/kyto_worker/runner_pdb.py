@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import bdb
 import contextlib
 import importlib
-import logging
-import pdb
 import sys
 from typing import TYPE_CHECKING, Any, Dict
 
-from kyto_worker.log_capture import _LiveLogHandler, _parse_log_level
+from kyto_worker.log_capture import _make_live_log_handler, _parse_log_level
 from kyto_worker.outcomes import _KytoUsageError
 from kyto_worker.state import _REAL_STDERR, _REAL_STDIN, _REAL_STDOUT
 from kyto_worker.tracebacks import _format_traceback
@@ -20,9 +17,16 @@ if TYPE_CHECKING:
 
 
 class _RunnerPdbLoggingMixin:
+    def _get_pdb_cls(self) -> type:
+        if self._pdb_cls is None:
+            import pdb
+
+            self._pdb_cls = pdb.Pdb
+        return self._pdb_cls
+
     def _make_pdb_instance(self) -> Any:
         runner = self
-        base_cls = self._pdb_cls
+        base_cls = self._get_pdb_cls()
 
         class _KytoPdb(base_cls):  # type: ignore[valid-type,misc]
             def interaction(self, frame: Any, tb: Any) -> Any:
@@ -77,6 +81,8 @@ class _RunnerPdbLoggingMixin:
         dbg.set_trace(frame)
 
     def _enter_post_mortem(self, node: _TestNode, phase: str, exc: BaseException) -> None:
+        import bdb
+
         msg, lr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
         with self._suspend_capture_for_pdb() as (_real_in, real_out):
             banner = f"\n>>>>>>>>>>>>>>>>>>> PDB post_mortem ({node.nodeid} [{phase}]) >>>>>>>>>>>>>>>>>>>\n"
@@ -86,10 +92,11 @@ class _RunnerPdbLoggingMixin:
             elif msg:
                 real_out.write(msg + "\n")
             real_out.flush()
+            pdb_cls = self._get_pdb_cls()
             try:
-                dbg = self._pdb_cls(stdin=_REAL_STDIN, stdout=_REAL_STDOUT)
+                dbg = pdb_cls(stdin=_REAL_STDIN, stdout=_REAL_STDOUT)
             except TypeError:
-                dbg = self._pdb_cls()
+                dbg = pdb_cls()
             dbg.reset()
             try:
                 dbg.interaction(None, exc.__traceback__)
@@ -117,7 +124,7 @@ class _RunnerPdbLoggingMixin:
                 raise _KytoUsageError(f"failed to load --pdbcls {pdbcls_spec!r}: {exc}") from exc
             self._pdb_cls = cls_obj
         else:
-            self._pdb_cls = pdb.Pdb
+            self._pdb_cls = None
 
         if self._orig_breakpointhook is None:
             self._orig_breakpointhook = sys.breakpointhook
@@ -132,15 +139,19 @@ class _RunnerPdbLoggingMixin:
         self._log_date_format = cmd.get("log_date_format")
 
         if self._live_log_handler is not None:
+            import logging
+
             logging.getLogger().removeHandler(self._live_log_handler)
             self._live_log_handler = None
         if self._log_cli_level is not None:
+            import logging
+
             root_logger = logging.getLogger()
             if self._saved_root_log_level is None:
                 self._saved_root_log_level = root_logger.level
             if root_logger.level == logging.NOTSET or root_logger.level > self._log_cli_level:
                 root_logger.setLevel(self._log_cli_level)
-            self._live_log_handler = _LiveLogHandler(
+            self._live_log_handler = _make_live_log_handler(
                 self,
                 level=self._log_cli_level,
                 fmt=self._log_cli_format,

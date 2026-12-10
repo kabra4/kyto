@@ -2,37 +2,22 @@
 
 from __future__ import annotations
 
-import hashlib
-import pathlib
 import socket
 import sys
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List
 
-from kyto_worker.async_runtime import (
-    VALID_LOOP_SCOPES,
-    _FreePortFactory,
-    _extract_anyio_backend_and_options,
-    _get_available_anyio_backends,
-    _get_event_loop_policy,
-    _make_unused_port_factory,
-    _scoped_asyncio_runner_ctx,
-    _unused_port,
-    _warning_cls,
-)
-from kyto_worker.capture import _CapFD, _CapSys
-from kyto_worker.fixtures import _FixtureDef
-from kyto_worker.log_capture import _CapLog
-from kyto_worker.mocker import _MockerFixture
-from kyto_worker.monkeypatch import _KytoMonkeyPatch
+from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef
+from kyto_worker.outcomes import _warning_cls
 from kyto_worker.state import _REAL_STDERR, _REAL_STDOUT
-from kyto_worker.subtests import _Subtests
-from kyto_worker.tmp_cache import _LegacyTmpDir
-from kyto_worker.warnings_util import _RecWarn
 
 if TYPE_CHECKING:
+    import pathlib
     from kyto_worker.config import _KytoConfigObj, _Session
     from kyto_worker.nodes import _FixtureRequest, _TestNode
+
+
+_VALID_LOOP_SCOPES = tuple(SCOPE_ORDER.keys())
 
 
 class _RunnerBuiltinFixturesMixin:
@@ -51,10 +36,14 @@ class _RunnerBuiltinFixturesMixin:
 
         def fx_tmpdir(tmp_path: pathlib.Path):
             """Return a temporary directory (as `legacy_path`_ object) which is unique to each test function invocation."""
+            from kyto_worker.tmp_cache import _LegacyTmpDir
+
             return _LegacyTmpDir(tmp_path)
 
         def fx_monkeypatch():
             """A convenient fixture for monkey-patching."""
+            from kyto_worker.monkeypatch import _KytoMonkeyPatch
+
             mp = _KytoMonkeyPatch()
             yield mp
             mp.undo()
@@ -64,6 +53,8 @@ class _RunnerBuiltinFixturesMixin:
             if self._active_capsys is not None:
                 yield self._active_capsys
                 return
+            from kyto_worker.capture import _CapSys
+
             cs = _CapSys()
             cs.start()
             self._active_capsys = cs
@@ -75,6 +66,8 @@ class _RunnerBuiltinFixturesMixin:
 
         def fx_capfd():
             """Enable text capturing of writes to file descriptors ``1`` and ``2``."""
+            from kyto_worker.capture import _CapFD
+
             # Pause sys capture if active so fd capture sees prints
             prev_cs = self._active_capsys
             if prev_cs is not None and prev_cs._active:
@@ -97,18 +90,15 @@ class _RunnerBuiltinFixturesMixin:
             if self._active_caplog is not None:
                 yield self._active_caplog
                 return
-            cl = _CapLog(
-                level=self._log_level,
-                fmt=self._log_format,
-                datefmt=self._log_date_format,
-            )
-            try:
-                yield cl
-            finally:
-                cl.finish()
+            cl = self._ensure_persistent_caplog()
+            cl.reset_for_test(level=self._log_level)
+            self._active_caplog = cl
+            yield cl
 
         def fx_recwarn():
             """Return a :class:`WarningsRecorder` instance that records all warnings emitted by test functions."""
+            from kyto_worker.warnings_util import _RecWarn
+
             rw = _RecWarn()
             try:
                 yield rw
@@ -121,6 +111,8 @@ class _RunnerBuiltinFixturesMixin:
 
         def fx_mocker():
             """Return an object that has the same interface to the `mock` module, but takes care of automatically undoing all patches after each test."""
+            from kyto_worker.mocker import _MockerFixture
+
             m = _MockerFixture()
             try:
                 yield m
@@ -131,6 +123,8 @@ class _RunnerBuiltinFixturesMixin:
             """Provides subtests functionality."""
             if self._active_subtests is not None:
                 return self._active_subtests
+            from kyto_worker.subtests import _Subtests
+
             st = _Subtests(self, request.node)
             self._active_subtests = st
             return st
@@ -162,6 +156,8 @@ class _RunnerBuiltinFixturesMixin:
         if not getattr(self, "asyncio_disabled", False):
             def fx_event_loop_policy():
                 """Return an instance of the policy used to create asyncio event loops."""
+                from kyto_worker.async_runtime import _get_event_loop_policy
+
                 return _get_event_loop_policy()
 
             builtins["event_loop_policy"] = _FixtureDef(
@@ -171,13 +167,15 @@ class _RunnerBuiltinFixturesMixin:
             def _make_scoped_runner_fx(scope_name: str):
                 def _scoped_runner(event_loop_policy):
                     """Scoped asyncio.Runner fixture for pytest-asyncio loop scopes."""
+                    from kyto_worker.async_runtime import _scoped_asyncio_runner_ctx
+
                     with _scoped_asyncio_runner_ctx(event_loop_policy, self.asyncio_debug) as runner:
                         yield runner
 
                 _scoped_runner.__name__ = f"_{scope_name}_scoped_runner"
                 return _scoped_runner
 
-            for sc in VALID_LOOP_SCOPES:
+            for sc in _VALID_LOOP_SCOPES:
                 rname = f"_{sc}_scoped_runner"
                 builtins[rname] = _FixtureDef(
                     rname, _make_scoped_runner_fx(sc), scope=sc, is_builtin=True
@@ -185,18 +183,26 @@ class _RunnerBuiltinFixturesMixin:
 
             def fx_unused_tcp_port():
                 """Return an unused localhost TCP port."""
+                from kyto_worker.async_runtime import _unused_port
+
                 return _unused_port(socket.SOCK_STREAM)
 
             def fx_unused_udp_port():
                 """Return an unused localhost UDP port."""
+                from kyto_worker.async_runtime import _unused_port
+
                 return _unused_port(socket.SOCK_DGRAM)
 
             def fx_unused_tcp_port_factory():
                 """A factory function producing different unused localhost TCP ports."""
+                from kyto_worker.async_runtime import _make_unused_port_factory
+
                 return _make_unused_port_factory(socket.SOCK_STREAM)
 
             def fx_unused_udp_port_factory():
                 """A factory function producing different unused localhost UDP ports."""
+                from kyto_worker.async_runtime import _make_unused_port_factory
+
                 return _make_unused_port_factory(socket.SOCK_DGRAM)
 
             builtins["unused_tcp_port"] = _FixtureDef("unused_tcp_port", fx_unused_tcp_port, scope="function", is_builtin=True)
@@ -211,18 +217,26 @@ class _RunnerBuiltinFixturesMixin:
 
             def fx_anyio_backend_name(anyio_backend):
                 """The name of the currently active AnyIO backend."""
+                from kyto_worker.async_runtime import _extract_anyio_backend_and_options
+
                 return _extract_anyio_backend_and_options(anyio_backend)[0]
 
             def fx_anyio_backend_options(anyio_backend):
                 """The options dict for the currently active AnyIO backend."""
+                from kyto_worker.async_runtime import _extract_anyio_backend_and_options
+
                 return _extract_anyio_backend_and_options(anyio_backend)[1]
 
             def fx_free_tcp_port_factory():
                 """Return a factory producing unbound TCP ports (AnyIO)."""
+                from kyto_worker.async_runtime import _FreePortFactory
+
                 return _FreePortFactory(socket.SOCK_STREAM)
 
             def fx_free_udp_port_factory():
                 """Return a factory producing unbound UDP ports (AnyIO)."""
+                from kyto_worker.async_runtime import _FreePortFactory
+
                 return _FreePortFactory(socket.SOCK_DGRAM)
 
             def fx_free_tcp_port(free_tcp_port_factory):
@@ -233,11 +247,16 @@ class _RunnerBuiltinFixturesMixin:
                 """Return an unbound UDP port (AnyIO)."""
                 return free_udp_port_factory()
 
+            def _load_anyio_backends() -> List[Any]:
+                from kyto_worker.async_runtime import _get_available_anyio_backends
+
+                return list(_get_available_anyio_backends())
+
             builtins["anyio_backend"] = _FixtureDef(
                 "anyio_backend",
                 fx_anyio_backend,
                 scope="module",
-                params=list(_get_available_anyio_backends()),
+                params_loader=_load_anyio_backends,
                 is_builtin=True,
             )
             builtins["anyio_backend_name"] = _FixtureDef("anyio_backend_name", fx_anyio_backend_name, scope="function", is_builtin=True)
@@ -397,4 +416,6 @@ class _RunnerBuiltinFixturesMixin:
 
 def _shard_index(nodeid: str, num_shards: int) -> int:
     """pytest-shard's `sha256hash(nodeid) % num_shards`."""
+    import hashlib
+
     return int.from_bytes(hashlib.sha256(nodeid.encode()).digest(), "little") % num_shards

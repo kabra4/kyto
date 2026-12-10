@@ -26,13 +26,13 @@ pub(super) fn run_single_session<R, F, L, P>(
     interrupted: Arc<AtomicBool>,
     in_pdb: Arc<AtomicBool>,
     on_ready: R,
-    on_result: F,
+    on_results: F,
     on_live_log: L,
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
     R: Fn(&[String], usize),
-    F: Fn(&TestResultRecord),
+    F: Fn(&[TestResultRecord]),
     L: Fn(&str, &str, &str),
     P: Fn(),
 {
@@ -46,9 +46,9 @@ where
     )?;
     on_ready(&worker.report_header, 1);
     let mut results: Vec<TestResultRecord> = Vec::with_capacity(parse_error_records.len());
-    for rec in parse_error_records {
-        on_result(&rec);
-        results.push(rec);
+    if !parse_error_records.is_empty() {
+        on_results(&parse_error_records);
+        results.extend(parse_error_records);
     }
     let python_version = worker.python_version.clone();
     let pytest_version = worker.pytest_version.clone();
@@ -63,6 +63,7 @@ where
     let mut deselected_total = 0usize;
     let mut hit_maxfail = false;
     let mut retries_for_crash = 0usize;
+    let mut strict_tracking = cfg.timeout.is_some();
 
     'session_loop: loop {
         if hit_maxfail || interrupted.load(Ordering::SeqCst) {
@@ -158,8 +159,26 @@ where
                             }
                         }
                     }
-                    on_result(&rec);
+                    on_results(std::slice::from_ref(&rec));
                     results.push(rec);
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::TestResults { results: batch })) => {
+                    active_test = None;
+                    for rec in &batch {
+                        if !rec.is_subtest {
+                            completed_nodeids.push(rec.nodeid.clone());
+                            if rec.outcome.is_failure() {
+                                failures_count += 1;
+                                if let Some(mf) = cfg.maxfail {
+                                    if failures_count >= mf {
+                                        hit_maxfail = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    on_results(&batch);
+                    results.extend(batch);
                 }
                 Ok(ReadEventResult::Event(WorkerEvent::SessionRunDone { deselected })) => {
                     deselected_total = deselected;
@@ -183,7 +202,7 @@ where
                             hit_maxfail = true;
                         }
                     }
-                    on_result(&rec);
+                    on_results(std::slice::from_ref(&rec));
                     results.push(rec);
 
                     worker.kill_and_wait();
@@ -208,6 +227,26 @@ where
                         worker.kill_and_wait();
                         break 'session_loop;
                     }
+                    // If the worker crashed while running in batched / no-`test_start` mode,
+                    // respawn once with strict per-test tracking so passing tests before the
+                    // crash are preserved and the exact crashing test nodeid is isolated.
+                    if !strict_tracking && active_test.is_none() {
+                        strict_tracking = true;
+                        worker.kill_and_wait();
+                        match WorkerProcess::spawn_strict(
+                            cfg,
+                            worker_script,
+                            initial_conftests,
+                            "master",
+                            true,
+                            false,
+                            &interrupted,
+                        ) {
+                            Ok(w) => worker = w,
+                            Err(_) => break 'session_loop,
+                        }
+                        continue 'session_loop;
+                    }
                     let crashed_id = active_test
                         .take()
                         .map(|(id, _)| id)
@@ -220,7 +259,7 @@ where
                             hit_maxfail = true;
                         }
                     }
-                    on_result(&rec);
+                    on_results(std::slice::from_ref(&rec));
                     results.push(rec);
 
                     worker.kill_and_wait();
@@ -228,14 +267,27 @@ where
                         break 'session_loop;
                     }
                     retries_for_crash += 1;
-                    match WorkerProcess::spawn(
-                        cfg,
-                        worker_script,
-                        initial_conftests,
-                        "master",
-                        true,
-                        &interrupted,
-                    ) {
+                    let respawn = if strict_tracking {
+                        WorkerProcess::spawn_strict(
+                            cfg,
+                            worker_script,
+                            initial_conftests,
+                            "master",
+                            true,
+                            false,
+                            &interrupted,
+                        )
+                    } else {
+                        WorkerProcess::spawn(
+                            cfg,
+                            worker_script,
+                            initial_conftests,
+                            "master",
+                            true,
+                            &interrupted,
+                        )
+                    };
+                    match respawn {
                         Ok(w) => worker = w,
                         Err(_) => break 'session_loop,
                     }
@@ -254,9 +306,9 @@ where
         .then(|| summary_results(&results));
     let shutdown =
         worker.shutdown_with_summary(exitstatus, summary_input, &interrupted, &on_live_log);
-    for rec in shutdown.errors {
-        on_result(&rec);
-        results.push(rec);
+    if !shutdown.errors.is_empty() {
+        on_results(&shutdown.errors);
+        results.extend(shutdown.errors);
     }
 
     Ok(RunOutcome {

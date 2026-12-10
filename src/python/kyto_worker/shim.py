@@ -3,26 +3,39 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import sys
 import types
-import unittest
 from typing import Any, Callable, Iterable, Optional
 
 from kyto_worker.assert_runtime import _kyto_register_assert_rewrite
-from kyto_worker.monkeypatch import _KytoMonkeyPatch
 from kyto_worker.outcomes import _KytoExit, _KytoFailed, _KytoOutcome, _KytoSkipped, _KytoUsageError, _KytoXFailed
-from kyto_worker.shim_types import _ExitCode, _ShimApprox, _ShimMarkGenerator, _ShimParameterSet, _ShimRaisesContext, _ShimWarnsContext, _Stash, _StashKey
 
 
 def _install_pytest_shim_if_needed() -> Optional[str]:
+    existing = sys.modules.get("pytest")
+    if existing is not None:
+        existing.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[assignment]
+        return getattr(existing, "__version__", "unknown")
+    # If real pytest is installed, defer importing it until user code actually imports `pytest`
+    # (`_RewrittenMetaFinder` wires `register_assert_rewrite` and outcome classes on import).
     try:
-        import pytest as real_pytest  # type: ignore
-
-        # Wire real pytest's `register_assert_rewrite` into Kyto's import finder!
-        real_pytest.register_assert_rewrite = _kyto_register_assert_rewrite  # type: ignore[assignment]
-        return getattr(real_pytest, "__version__", "unknown")
-    except ImportError:
+        if importlib.util.find_spec("pytest") is not None:
+            return None
+    except (ImportError, ValueError):
         pass
+
+    from kyto_worker.monkeypatch import _KytoMonkeyPatch
+    from kyto_worker.shim_types import (
+        _ExitCode,
+        _ShimApprox,
+        _ShimMarkGenerator,
+        _ShimParameterSet,
+        _ShimRaisesContext,
+        _ShimWarnsContext,
+        _Stash,
+        _StashKey,
+    )
 
     mod = types.ModuleType("pytest")
 
@@ -180,26 +193,32 @@ def _install_pytest_shim_if_needed() -> Optional[str]:
     return None
 
 
-# Collect all outcome exception classes from both real pytest and kyto shim.
+# Collect all outcome exception classes from already-loaded real pytest / unittest and kyto shim.
 def _get_outcome_classes():
-    skipped = [_KytoSkipped, unittest.SkipTest]
+    skipped = [_KytoSkipped]
     failed = [_KytoFailed]
     xfailed = [_KytoXFailed]
     exited = [_KytoExit]
     usage_errors = [_KytoUsageError]
-    try:
-        from _pytest import outcomes as _po  # type: ignore
-
-        skipped.append(_po.Skipped)
-        failed.append(_po.Failed)
-        xfailed.append(_po.XFailed)
-        exited.append(_po.Exit)
-    except Exception:
-        pass
-    try:
-        from _pytest.config.exceptions import UsageError as _PytestUsageError  # type: ignore
-
-        usage_errors.append(_PytestUsageError)
-    except Exception:
-        pass
+    ut_mod = sys.modules.get("unittest")
+    if ut_mod is not None:
+        skip_test = getattr(ut_mod, "SkipTest", None)
+        if skip_test is not None:
+            skipped.append(skip_test)
+    po = sys.modules.get("_pytest.outcomes")
+    if po is not None:
+        for attr, bucket in (
+            ("Skipped", skipped),
+            ("Failed", failed),
+            ("XFailed", xfailed),
+            ("Exit", exited),
+        ):
+            cls = getattr(po, attr, None)
+            if cls is not None and cls not in bucket:
+                bucket.append(cls)
+    pce = sys.modules.get("_pytest.config.exceptions")
+    if pce is not None:
+        ue = getattr(pce, "UsageError", None)
+        if ue is not None and ue not in usage_errors:
+            usage_errors.append(ue)
     return tuple(skipped), tuple(failed), tuple(xfailed), tuple(exited), tuple(usage_errors)

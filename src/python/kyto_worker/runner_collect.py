@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
-import hashlib
 import inspect
 import itertools
 import os
-import pathlib
-import unittest
+import sys
+import types
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from kyto_worker.async_runtime import _parse_asyncio_marker, _warning_cls
-from kyto_worker.doctest_runner import find_module_doctests, parse_textfile_doctest
-from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, _canonical_param_key, _extract_fixture_def
+from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, _canonical_param_key, _extract_fixture_def, _fast_is_coro_or_agen
 from kyto_worker.marks import _check_registered_marks, _extract_marks, _format_param_id, _is_param_set, _normalize_mark
 from kyto_worker.nodes import _Metafunc, _TestNode
-from kyto_worker.outcomes import _KytoSkipped
+from kyto_worker.outcomes import _KytoSkipped, _warning_cls
 from kyto_worker.session_helpers import _random_order_shuffle_items, _randomly_shuffle_items
 from kyto_worker.shim_types import _ShimMark
+
+
+def _is_unittest_subclass(cls: type) -> bool:
+    ut = sys.modules.get("unittest")
+    if ut is None:
+        return False
+    tc = getattr(ut, "TestCase", None)
+    return tc is not None and issubclass(cls, tc) and cls is not tc
 
 
 class _RunnerCollectMixin:
@@ -202,10 +207,12 @@ class _RunnerCollectMixin:
             if kind == "doctest_textfile":
                 if self.doctest_disabled:
                     return [], 0
+                from kyto_worker.doctest_runner import parse_textfile_doctest
+
                 dt_nodes: List[_TestNode] = []
                 dt_deselected = 0
                 outcome_types = (
-                    self.skipped_types + self.failed_types + self.xfailed_types + self.exit_types
+                    lambda: self.skipped_types + self.failed_types + self.xfailed_types + self.exit_types
                 )
                 continue_on_fail = self.doctest_continue_on_failure and not self.pdb_enabled
                 parsed = parse_textfile_doctest(
@@ -263,8 +270,10 @@ class _RunnerCollectMixin:
         deselected = 0
 
         if kind in ("doctest_module", "python_test_and_doctest") and not self.doctest_disabled:
+            from kyto_worker.doctest_runner import find_module_doctests
+
             outcome_types = (
-                self.skipped_types + self.failed_types + self.xfailed_types + self.exit_types
+                lambda: self.skipped_types + self.failed_types + self.xfailed_types + self.exit_types
             )
             continue_on_fail = self.doctest_continue_on_failure and not self.pdb_enabled
             for dtest, runner in find_module_doctests(
@@ -321,12 +330,13 @@ class _RunnerCollectMixin:
             elif inspect.isclass(obj) and getattr(obj, "__module__", None) == mod.__name__:
                 if getattr(obj, "__test__", True) is False:
                     continue
-                is_ut = issubclass(obj, unittest.TestCase) and obj is not unittest.TestCase
+                is_ut = _is_unittest_subclass(obj)
                 if not is_ut and "__init__" in vars(obj):
                     continue
                 seen_methods: set = set()
+                ut_tc = getattr(sys.modules.get("unittest"), "TestCase", None) if is_ut else None
                 for base_cls in obj.__mro__:
-                    if base_cls is object or base_cls is unittest.TestCase:
+                    if base_cls is object or base_cls is ut_tc:
                         continue
                     for mname, mobj in vars(base_cls).items():
                         if mname in seen_methods:
@@ -366,13 +376,13 @@ class _RunnerCollectMixin:
                         is_st = isinstance(raw_attr, staticmethod)
                         fn = raw_attr.__func__ if is_st else getattr(cls, parts[2], None)
                         if callable(fn):
-                            is_ut = issubclass(cls, unittest.TestCase)
+                            is_ut = _is_unittest_subclass(cls)
                             raw_targets.append((base, cls, parts[2], fn, is_ut, is_st))
             order_map = {b: i for i, b in enumerate(allowed_base_nodeids)}
             raw_targets.sort(key=lambda r: order_map.get(r[0], 10**9))
 
         for base_nodeid, cls, func_name, func_obj, is_ut, is_st in raw_targets:
-            fmap = self._collect_fixture_map(conftests, mod, cls)
+            fmap, autouse_tops = self._collect_fixture_map_with_autouse(conftests, mod, cls)
 
             # Gather marks from module + class + function
             cls_marks = _extract_marks(cls) if cls is not None else []
@@ -409,59 +419,68 @@ class _RunnerCollectMixin:
             param_cases = self._expand_parametrize_layers(param_layers)
 
             # Determine native async framework participation (`anyio` / `pytest-asyncio`)
-            is_coro_test = (not is_ut) and inspect.iscoroutinefunction(func_obj)
-            is_agen_test = (not is_ut) and inspect.isasyncgenfunction(func_obj)
-            has_anyio_mark = any(m.name == "anyio" for m in all_marks)
-            has_anyio_backend_req = (
-                "anyio_backend" in func_argnames
-                or any(
-                    m.name == "usefixtures" and any(str(a) == "anyio_backend" for a in m.args)
-                    for m in all_marks
-                )
-            )
-            has_asyncio_mark = any(m.name == "asyncio" for m in all_marks)
-            use_anyio_at_collect = (
-                is_coro_test
-                and not self.anyio_disabled
-                and (has_anyio_mark or has_anyio_backend_req or self.effective_anyio_mode == "auto")
-            )
-            use_asyncio_at_collect = (
-                (is_coro_test or is_agen_test)
-                and not use_anyio_at_collect
-                and not self.asyncio_disabled
-                and (has_asyncio_mark or self.effective_asyncio_mode == "auto")
-            )
-
+            if is_ut:
+                is_coro_test, is_agen_test = False, False
+            else:
+                is_coro_test, is_agen_test = _fast_is_coro_or_agen(func_obj)
             extra_async_fxs: List[str] = []
-            if use_anyio_at_collect:
-                extra_async_fxs.append("anyio_backend")
-            elif use_asyncio_at_collect:
-                if not has_asyncio_mark:
-                    all_marks.append(_ShimMark("asyncio"))
-                if is_agen_test:
-                    unsupported_msg = (
-                        "Tests based on asynchronous generators are not supported. "
-                        f"{func_name} will be ignored."
+            use_anyio_at_collect = False
+            use_asyncio_at_collect = False
+            if is_coro_test or is_agen_test:
+                has_anyio_mark = any(m.name == "anyio" for m in all_marks)
+                has_anyio_backend_req = (
+                    "anyio_backend" in func_argnames
+                    or any(
+                        m.name == "usefixtures" and any(str(a) == "anyio_backend" for a in m.args)
+                        for m in all_marks
                     )
-                    warnings.warn(
-                        _warning_cls("PytestCollectionWarning", UserWarning)(unsupported_msg),
-                        stacklevel=1,
-                    )
-                    all_marks.append(_ShimMark("xfail", (), {"run": False, "reason": unsupported_msg}))
-                else:
-                    closest_asyncio = next((m for m in reversed(all_marks) if m.name == "asyncio"), None)
-                    explicit_ls = (
-                        _parse_asyncio_marker(closest_asyncio, base_nodeid)
-                        if closest_asyncio is not None
-                        else None
-                    )
-                    test_loop_scope = explicit_ls or self.asyncio_default_test_loop_scope
-                    extra_async_fxs.append(f"_{test_loop_scope}_scoped_runner")
+                )
+                has_asyncio_mark = any(m.name == "asyncio" for m in all_marks)
+                use_anyio_at_collect = (
+                    is_coro_test
+                    and not self.anyio_disabled
+                    and (has_anyio_mark or has_anyio_backend_req or self.effective_anyio_mode == "auto")
+                )
+                use_asyncio_at_collect = (
+                    not use_anyio_at_collect
+                    and not self.asyncio_disabled
+                    and (has_asyncio_mark or self.effective_asyncio_mode == "auto")
+                )
+
+                if use_anyio_at_collect:
+                    extra_async_fxs.append("anyio_backend")
+                elif use_asyncio_at_collect:
+                    if not has_asyncio_mark:
+                        all_marks.append(_ShimMark("asyncio"))
+                    if is_agen_test:
+                        unsupported_msg = (
+                            "Tests based on asynchronous generators are not supported. "
+                            f"{func_name} will be ignored."
+                        )
+                        warnings.warn(
+                            _warning_cls("PytestCollectionWarning", UserWarning)(unsupported_msg),
+                            stacklevel=1,
+                        )
+                        all_marks.append(_ShimMark("xfail", (), {"run": False, "reason": unsupported_msg}))
+                    else:
+                        from kyto_worker.async_runtime import _parse_asyncio_marker
+
+                        closest_asyncio = next((m for m in reversed(all_marks) if m.name == "asyncio"), None)
+                        explicit_ls = (
+                            _parse_asyncio_marker(closest_asyncio, base_nodeid)
+                            if closest_asyncio is not None
+                            else None
+                        )
+                        test_loop_scope = explicit_ls or self.asyncio_default_test_loop_scope
+                        extra_async_fxs.append(f"_{test_loop_scope}_scoped_runner")
 
             # Check for parametrized fixtures reachable by this test (following shadowing chains)!
             # Order stably by scope (session -> package -> module -> class -> function) matching pytest!
             needed_fxs, reachable_defs = self._collect_required_fixture_tree(
-                list(func_argnames) + extra_async_fxs, fmap, all_marks
+                list(func_argnames) + extra_async_fxs if extra_async_fxs else func_argnames,
+                fmap,
+                all_marks,
+                autouse_tops=autouse_tops,
             )
             parametrized_fxs: List[_FixtureDef] = [
                 fd for fd in reachable_defs if fd.params is not None
@@ -539,6 +558,8 @@ class _RunnerCollectMixin:
                             None,
                         )
                         if param_asyncio_mark is not None:
+                            from kyto_worker.async_runtime import _parse_asyncio_marker
+
                             item_is_asyncio = True
                             explicit_ls = _parse_asyncio_marker(param_asyncio_mark, full_nodeid)
                             item_ls = explicit_ls or self.asyncio_default_test_loop_scope
@@ -716,6 +737,8 @@ class _RunnerCollectMixin:
         # Apply `pytest-randomly` reorganization if enabled
         if self.randomly_seed is not None and self.randomly_reorganize:
             if nodes and len({n.rel_path for n in nodes}) == 1:
+                import hashlib
+
                 h = hashlib.sha256(f"{self.randomly_seed}:{nodes[0].rel_path}".encode("utf-8")).digest()
                 mod_seed = int.from_bytes(h[:8], "little")
                 nodes = _randomly_shuffle_items(nodes, mod_seed)
@@ -749,7 +772,7 @@ class _RunnerCollectMixin:
         expanded_any = False
         out: List[_TestNode] = []
         for node in nodes:
-            if node.is_unittest or node.is_doctest or not inspect.iscoroutinefunction(node.function):
+            if node.is_unittest or node.is_doctest or not _fast_is_coro_or_agen(node.function)[0]:
                 out.append(node)
                 continue
             if (
@@ -828,6 +851,8 @@ class _RunnerCollectMixin:
             ):
                 mk = node.get_closest_marker("asyncio")
                 if mk is not None:
+                    from kyto_worker.async_runtime import _parse_asyncio_marker
+
                     explicit_ls = _parse_asyncio_marker(mk, node.nodeid)
                     ls = explicit_ls or self.asyncio_default_test_loop_scope
                     rname = f"_{ls}_scoped_runner"
@@ -846,6 +871,8 @@ class _RunnerCollectMixin:
         """
         if not self.hook_manager.has_hooks("pytest_ignore_collect"):
             return False
+        import pathlib
+
         root = pathlib.Path(self.rootdir)
         target = pathlib.Path(abs_path)
         try:

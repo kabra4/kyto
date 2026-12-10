@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 from typing import Any, Callable, List, Optional, Tuple
 
 
@@ -58,6 +57,8 @@ def _format_eq_diff(lhs: Any, rhs: Any) -> List[str]:
                 lines.append(f"Right contains {len(rhs) - len(lhs)} more item(s), first extra item: {_safe_repr(rhs[min_len], 120)}")
         elif isinstance(lhs, str) and isinstance(rhs, str):
             if "\n" in lhs or "\n" in rhs:
+                import difflib
+
                 diff = list(
                     difflib.unified_diff(
                         rhs.splitlines(keepends=False),

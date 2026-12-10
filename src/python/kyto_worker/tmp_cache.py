@@ -3,34 +3,48 @@
 from __future__ import annotations
 
 import json
-import pathlib
+import os
 import re
-import shutil
-import tempfile
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    import pathlib
 
 
 class _TmpPathFactory:
     def __init__(self) -> None:
-        self._base = pathlib.Path(tempfile.mkdtemp(prefix="kyto-")).resolve()
+        self._base: Optional[pathlib.Path] = None
         self._counters: Dict[str, int] = {}
 
-    def getbasetemp(self) -> pathlib.Path:
+    def _ensure_base(self) -> pathlib.Path:
+        if self._base is None:
+            import pathlib
+            import tempfile
+
+            self._base = pathlib.Path(tempfile.mkdtemp(prefix="kyto-")).resolve()
         return self._base
 
+    def getbasetemp(self) -> pathlib.Path:
+        return self._ensure_base()
+
     def mktemp(self, basename: str, numbered: bool = True) -> pathlib.Path:
+        base = self._ensure_base()
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", basename).strip("_") or "tmp"
         if numbered:
             n = self._counters.get(safe, 0)
             self._counters[safe] = n + 1
-            p = self._base / f"{safe}{n}"
+            p = base / f"{safe}{n}"
         else:
-            p = self._base / safe
+            p = base / safe
         p.mkdir(parents=True, exist_ok=True)
         return p
 
     def cleanup(self) -> None:
-        shutil.rmtree(self._base, ignore_errors=True)
+        if self._base is not None:
+            import shutil
+
+            shutil.rmtree(self._base, ignore_errors=True)
+            self._base = None
 
 
 class _LegacyTmpDir:
@@ -106,21 +120,30 @@ class _LegacyTmpDir:
 
 class _UserCache:
     def __init__(self, rootdir: str) -> None:
-        self._path = pathlib.Path(rootdir) / ".kyto_cache" / "user_cache.json"
-        self._data: Dict[str, Any] = {}
-        if self._path.is_file():
-            try:
-                self._data = json.loads(self._path.read_text())
-            except Exception:
+        self._path = os.path.join(rootdir, ".kyto_cache", "user_cache.json")
+        self._data: Optional[Dict[str, Any]] = None
+
+    def _ensure_loaded(self) -> Dict[str, Any]:
+        if self._data is None:
+            if os.path.isfile(self._path):
+                try:
+                    with open(self._path, "r", encoding="utf-8") as fh:
+                        self._data = json.load(fh)
+                except Exception:
+                    self._data = {}
+            else:
                 self._data = {}
+        return self._data
 
     def get(self, key: str, default: Any) -> Any:
-        return self._data.get(key, default)
+        return self._ensure_loaded().get(key, default)
 
     def set(self, key: str, value: Any) -> None:
-        self._data[key] = value
+        data = self._ensure_loaded()
+        data[key] = value
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(self._data))
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            with open(self._path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
         except Exception:
             pass

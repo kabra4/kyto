@@ -6,13 +6,14 @@ import contextlib
 import io
 import os
 import sys
-import tempfile
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from kyto_worker.state import CaptureResult
 
 
 class _CapSys:
+    __slots__ = ("_out", "_err", "_prev_out", "_prev_err", "_active")
+
     def __init__(self) -> None:
         self._out = io.StringIO()
         self._err = io.StringIO()
@@ -22,11 +23,33 @@ class _CapSys:
 
     def start(self) -> None:
         if not self._active:
+            if self._out.closed:
+                self._out = io.StringIO()
+            if self._err.closed:
+                self._err = io.StringIO()
             self._prev_out = sys.stdout
             self._prev_err = sys.stderr
             sys.stdout = self._out
             sys.stderr = self._err
             self._active = True
+
+    def reset_and_start(self) -> None:
+        if self._out.closed:
+            self._out = io.StringIO()
+        elif self._out.getvalue():
+            self._out.seek(0)
+            self._out.truncate(0)
+        if self._err.closed:
+            self._err = io.StringIO()
+        elif self._err.getvalue():
+            self._err.seek(0)
+            self._err.truncate(0)
+        if not self._active:
+            self._prev_out = sys.stdout
+            self._prev_err = sys.stderr
+            self._active = True
+        sys.stdout = self._out
+        sys.stderr = self._err
 
     def stop(self) -> CaptureResult:
         if self._active:
@@ -34,6 +57,29 @@ class _CapSys:
             sys.stderr = self._prev_err
             self._active = False
         return CaptureResult(self._out.getvalue(), self._err.getvalue())
+
+    def stop_and_drain(self) -> Tuple[str, str]:
+        if self._active:
+            sys.stdout = self._prev_out
+            sys.stderr = self._prev_err
+            self._active = False
+        if self._out.closed:
+            out = ""
+            self._out = io.StringIO()
+        else:
+            out = self._out.getvalue()
+            if out:
+                self._out.seek(0)
+                self._out.truncate(0)
+        if self._err.closed:
+            err = ""
+            self._err = io.StringIO()
+        else:
+            err = self._err.getvalue()
+            if err:
+                self._err.seek(0)
+                self._err.truncate(0)
+        return out, err
 
     def readouterr(self) -> CaptureResult:
         out = self._out.getvalue()
@@ -71,6 +117,8 @@ class _CapFD:
     def start(self) -> None:
         if self._active:
             return
+        import tempfile
+
         sys.stdout.flush()
         sys.stderr.flush()
         self._saved_out_fd = os.dup(1)

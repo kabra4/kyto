@@ -183,10 +183,23 @@ class _HookManager:
         "pytest_recording_configure",
     )
 
+    _RUNTEST_HOOK_NAMES = frozenset(
+        {
+            "pytest_runtest_setup",
+            "pytest_runtest_call",
+            "pytest_runtest_teardown",
+            "pytest_runtest_makereport",
+            "pytest_runtest_logreport",
+            "pytest_runtest_logstart",
+            "pytest_runtest_logfinish",
+        }
+    )
+
     def __init__(self) -> None:
         self._entries: Dict[str, List[_HookEntry]] = {}
         self._registered_ids: set = set()
         self._seq: int = 0
+        self._has_any_runtest_hook: bool = False
         self.deselected_items: List[Any] = []
         self.proxy = _HookCallerProxy(self)
 
@@ -220,6 +233,8 @@ class _HookManager:
                 is_conftest=is_conftest,
             )
             self._entries.setdefault(hook_name, []).append(entry)
+            if hook_name in self._RUNTEST_HOOK_NAMES:
+                self._has_any_runtest_hook = True
 
     def has_hooks(self, hook_name: str) -> bool:
         return bool(self._entries.get(hook_name))

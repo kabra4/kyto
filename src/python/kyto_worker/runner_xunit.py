@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import inspect
-import unittest
+import sys
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 
-from kyto_worker.django_plugin import _is_django_test_class
 from kyto_worker.fixtures import _ActiveFixtureEntry
 
 if TYPE_CHECKING:
@@ -45,33 +44,44 @@ def _call_class_xunit_hook(cls: type, attr_name: str) -> None:
     _call_optional_arg_hook(fn, cls)
 
 
-class _KytoUnittestResult(unittest.TestResult):
-    """Bridges `unittest.TestCase.run` / `IsolatedAsyncioTestCase.run` into Kyto's outcome/traceback pipeline."""
+_UT_RESULT_CLS: Any = None
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.first_error: Optional[Tuple[Any, Any, Any]] = None
-        self.skip_reason: Optional[str] = None
-        self.unexpected_success: bool = False
 
-    def addError(self, test: Any, err: Any) -> None:
-        if self.first_error is None:
-            self.first_error = err
+def _make_unittest_result() -> Any:
+    global _UT_RESULT_CLS
+    if _UT_RESULT_CLS is None:
+        import unittest
 
-    def addFailure(self, test: Any, err: Any) -> None:
-        if self.first_error is None:
-            self.first_error = err
+        class _KytoUnittestResult(unittest.TestResult):
+            """Bridges `unittest.TestCase.run` / `IsolatedAsyncioTestCase.run` into Kyto's outcome/traceback pipeline."""
 
-    def addSkip(self, test: Any, reason: str) -> None:
-        if self.skip_reason is None:
-            self.skip_reason = reason
+            def __init__(self) -> None:
+                super().__init__()
+                self.first_error: Optional[Tuple[Any, Any, Any]] = None
+                self.skip_reason: Optional[str] = None
+                self.unexpected_success: bool = False
 
-    def addExpectedFailure(self, test: Any, err: Any) -> None:
-        if self.first_error is None:
-            self.first_error = err
+            def addError(self, test: Any, err: Any) -> None:
+                if self.first_error is None:
+                    self.first_error = err
 
-    def addUnexpectedSuccess(self, test: Any) -> None:
-        self.unexpected_success = True
+            def addFailure(self, test: Any, err: Any) -> None:
+                if self.first_error is None:
+                    self.first_error = err
+
+            def addSkip(self, test: Any, reason: str) -> None:
+                if self.skip_reason is None:
+                    self.skip_reason = reason
+
+            def addExpectedFailure(self, test: Any, err: Any) -> None:
+                if self.first_error is None:
+                    self.first_error = err
+
+            def addUnexpectedSuccess(self, test: Any) -> None:
+                self.unexpected_success = True
+
+        _UT_RESULT_CLS = _KytoUnittestResult
+    return _UT_RESULT_CLS()
 
 
 class _RunnerXunitMixin:
@@ -168,12 +178,18 @@ class _RunnerXunitMixin:
         ut_class_setup_done: Dict[type, bool],
         subtests_obj: Optional[_Subtests] = None,
     ) -> None:
+        import unittest
+
         cls = node.cls
         assert cls is not None
         method_name = node.originalname
         inst = node.get_class_instance()
-        if subtests_obj is not None:
-            inst.subTest = subtests_obj.test  # type: ignore[method-assign]
+        if subtests_obj is None:
+            from kyto_worker.subtests import _Subtests
+
+            subtests_obj = _Subtests(self, node)
+            self._active_subtests = subtests_obj
+        inst.subTest = subtests_obj.test  # type: ignore[method-assign]
 
         is_isolated_async = hasattr(unittest, "IsolatedAsyncioTestCase") and isinstance(
             inst, unittest.IsolatedAsyncioTestCase
@@ -183,10 +199,15 @@ class _RunnerXunitMixin:
         # keep native coroutine execution for backward compatibility.
         raw_method = getattr(inst, method_name)
         # Django test classes run async methods themselves (in `_setup_and_call`).
+        is_django_cls = False
+        if "django" in sys.modules:
+            from kyto_worker.django_plugin import _is_django_test_class
+
+            is_django_cls = _is_django_test_class(cls)
         if (
             not is_isolated_async
             and inspect.iscoroutinefunction(raw_method)
-            and not _is_django_test_class(cls)
+            and not is_django_cls
         ):
             inst.setUp()
             try:
@@ -211,7 +232,7 @@ class _RunnerXunitMixin:
 
                 setattr(inst, method_name, _bound_sync_wrapper)
 
-        ut_res = _KytoUnittestResult()
+        ut_res = _make_unittest_result()
         # `TestCase.__call__` (not `run`): Django's `SimpleTestCase.__call__` wraps the test in
         # `_pre_setup` / `_post_teardown` (per-test transactions, fixtures, settings).
         inst(ut_res)

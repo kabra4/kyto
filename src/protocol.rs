@@ -315,6 +315,13 @@ pub enum HostCommand {
         /// True when the distributed controller wants workers to stream `LogReport` events.
         #[serde(default)]
         emit_logreports: bool,
+        /// True when per-test `--timeout` enforcement is active (requires `TestStart` per test).
+        #[serde(default)]
+        timeout_enabled: bool,
+        /// True when passing `test_result` events may be batched into `test_results` IPC frames
+        /// (disabled under `--timeout` and `-v` verbose streaming).
+        #[serde(default = "default_true")]
+        batch_results: bool,
     },
     CollectModule {
         rel_path: String,
@@ -547,6 +554,10 @@ fn default_junit_family() -> String {
     "xunit2".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WorkerEvent {
@@ -611,6 +622,9 @@ pub enum WorkerEvent {
     LogReport(LogReportRecord),
     LogReportDone,
     TestResult(TestResultRecord),
+    TestResults {
+        results: Vec<TestResultRecord>,
+    },
     Warning(WarningRecord),
     LiveLog {
         nodeid: String,

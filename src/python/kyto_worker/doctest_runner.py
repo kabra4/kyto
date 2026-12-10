@@ -217,7 +217,8 @@ def _get_runner(
                 self, out: Any, test: Any, example: Any, exc_info: Any
             ) -> None:
                 exc = exc_info[1]
-                if self._outcome_types and isinstance(exc, self._outcome_types):
+                otypes = self._outcome_types() if callable(self._outcome_types) else self._outcome_types
+                if otypes and isinstance(exc, otypes):
                     raise exc
                 if isinstance(exc, bdb.BdbQuit):
                     raise exc

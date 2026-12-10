@@ -160,73 +160,79 @@ impl TerminalReporter {
     }
 
     pub fn on_test_result(&self, rec: &TestResultRecord) {
+        self.on_test_results(std::slice::from_ref(rec));
+    }
+
+    pub fn on_test_results(&self, recs: &[TestResultRecord]) {
+        if recs.is_empty() {
+            return;
+        }
         let mut st = self.state.lock().unwrap();
         st.last_log_header = None;
 
-        if rec.is_subtest {
+        for rec in recs {
+            if rec.is_subtest {
+                if self.verbose > 0 {
+                    st.any_emitted = true;
+                    st.mid_line = false;
+                    let badge = self.format_subtest_word(rec.outcome);
+                    let ctx = rec.subtest_context.as_deref().unwrap_or("");
+                    let dur = format!("{:.2}ms", rec.duration_ms);
+                    if self.use_color {
+                        println!("{} {}{} {}", rec.nodeid, badge, ctx, dur.dimmed());
+                    } else {
+                        println!("{} {}{} {}", rec.nodeid, badge, ctx, dur);
+                    }
+                }
+                continue;
+            }
+
+            st.any_emitted = true;
+
             if self.verbose > 0 {
-                st.any_emitted = true;
                 st.mid_line = false;
-                let badge = self.format_subtest_word(rec.outcome);
-                let ctx = rec.subtest_context.as_deref().unwrap_or("");
+                let badge = self.format_outcome_word(rec.outcome);
+                let rerun_note = if rec.reruns > 0 {
+                    format!(" (rerun x{})", rec.reruns)
+                } else {
+                    String::new()
+                };
                 let dur = format!("{:.2}ms", rec.duration_ms);
                 if self.use_color {
-                    println!("{} {}{} {}", rec.nodeid, badge, ctx, dur.dimmed());
+                    println!("{} {} {}{}", rec.nodeid, badge, dur.dimmed(), rerun_note);
                 } else {
-                    println!("{} {}{} {}", rec.nodeid, badge, ctx, dur);
+                    println!("{} {} {}{}", rec.nodeid, badge, dur, rerun_note);
                 }
-                let _ = io::stdout().flush();
+                continue;
             }
-            return;
-        }
 
-        st.any_emitted = true;
-
-        if self.verbose > 0 {
-            st.mid_line = false;
-            let badge = self.format_outcome_word(rec.outcome);
-            let rerun_note = if rec.reruns > 0 {
-                format!(" (rerun x{})", rec.reruns)
-            } else {
-                String::new()
-            };
-            let dur = format!("{:.2}ms", rec.duration_ms);
-            if self.use_color {
-                println!("{} {} {}{}", rec.nodeid, badge, dur.dimmed(), rerun_note);
-            } else {
-                println!("{} {} {}{}", rec.nodeid, badge, dur, rerun_note);
+            let ch = self.format_outcome_char(rec.outcome);
+            if self.quiet > 0 || st.parallel {
+                print!("{ch}");
+                st.col += 1;
+                st.mid_line = true;
+                if st.col >= 78 {
+                    println!();
+                    st.col = 0;
+                    st.mid_line = false;
+                }
+                continue;
             }
-            let _ = io::stdout().flush();
-            return;
-        }
 
-        let ch = self.format_outcome_char(rec.outcome);
-        if self.quiet > 0 || st.parallel {
+            // Default sequential pytest-like per-file grouping!
+            let file_part = rec.nodeid.split("::").next().unwrap_or(&rec.nodeid);
+            if st.last_file.as_deref() != Some(file_part) {
+                if st.mid_line {
+                    println!();
+                }
+                print!("{file_part} ");
+                st.last_file = Some(file_part.to_string());
+                st.col = file_part.len() + 1;
+            }
             print!("{ch}");
             st.col += 1;
             st.mid_line = true;
-            if st.col >= 78 {
-                println!();
-                st.col = 0;
-                st.mid_line = false;
-            }
-            let _ = io::stdout().flush();
-            return;
         }
-
-        // Default sequential pytest-like per-file grouping!
-        let file_part = rec.nodeid.split("::").next().unwrap_or(&rec.nodeid);
-        if st.last_file.as_deref() != Some(file_part) {
-            if st.mid_line {
-                println!();
-            }
-            print!("{file_part} ");
-            st.last_file = Some(file_part.to_string());
-            st.col = file_part.len() + 1;
-        }
-        print!("{ch}");
-        st.col += 1;
-        st.mid_line = true;
         let _ = io::stdout().flush();
     }
 

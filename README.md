@@ -259,7 +259,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **Cosmetic terminal reporters** — `pytest-sugar` and `pytest-rich` no longer force a fallback; GitHub Actions failure/warning annotations are native
 - [x] **Django** — `pytest-django` is built in: settings setup, test databases, DB blocking, its marks and fixtures, and Django `TestCase` classes
 - [x] **CI sharding** — `pytest-shard`'s `--shard-id` / `--num-shards` are built in, with the same split
-- [ ] **Fast worker boot & low-overhead hot loop** — lazy-import optional worker stdlib/plugins, reuse persistent capture and log handles, add a zero-hook fast path, batch passing IPC results, and cap `-n auto` workers adaptively on small suites
+- [x] **Fast worker boot & low-overhead hot loop** — lazy-import optional worker stdlib/plugins, reuse persistent capture and log handles, add a zero-hook fast path, batch passing IPC results, and cap `-n auto` workers adaptively on small suites
 - [ ] **Near-zero-overhead PEP 669 coverage** — switch `sys.monitoring` tracing to `PY_START` + per-code-object `LINE` events (skipping `site-packages`/stdlib line callbacks) and exclude `.kyto_cache` from `--cov=.`
 - [ ] **Duration-guided LPT scheduling** — persist per-test/file timings in `.kyto_cache/timings.json`, schedule longest work units first to eliminate parallel straggler tails, and align work-stealing partitions with pre-collected shards
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
