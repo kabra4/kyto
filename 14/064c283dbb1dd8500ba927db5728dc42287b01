@@ -1,0 +1,31 @@
+src/cache.rs
+  s_580c8eea938673::t_49046b95c073f7 10
+src/coverage/collect.rs
+  s_346a51389103d9::t_4d0925988d3985 114-120
+tests/integration/coverage.rs
+  s_346a51389103d9::t_26564de9862305 152-182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "14064c283dbb1dd8500ba927db5728dc42287b01",
+  "prompts": {},
+  "sessions": {
+    "s_346a51389103d9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3cdd0c10-c9e3-49b6-a7cf-25c90c19c511",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    },
+    "s_580c8eea938673": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08fa91d7-5bce-48cd-98ff-7131cb0b7519",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
