@@ -1,0 +1,39 @@
+README.md
+  s_856c20520ef21d::t_17bf118aeb18ec 154
+docs/plugin-roadmap.md
+  s_856c20520ef21d::t_77c1f84b0e24b5 5,39
+src/cli/args.rs
+  s_856c20520ef21d::t_65f6ecffc95470 428-430
+src/config/dotenv.rs
+  s_856c20520ef21d::t_5b9f26418591b9 1-587
+src/config/mod.rs
+  s_856c20520ef21d::t_83945f1847ee81 4
+src/fallback/plugins.rs
+  s_856c20520ef21d::t_a7e2c19c6eb9aa 107-108
+src/python/kyto_worker/plugins.py
+  s_856c20520ef21d::t_097d6429e86060 30
+src/run/addopts.rs
+  s_856c20520ef21d::t_5f16ab8eb2eaff 311-321
+src/run/mod.rs
+  s_856c20520ef21d::t_aa553e718aa914 151-162,187-196,1064-1091
+tests/integration/dotenv.rs
+  s_856c20520ef21d::t_a72a64f28dd78b 1-222
+tests/integration/main.rs
+  s_856c20520ef21d::t_37aca945838421 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6ac0f5c3927d74e49c28fd281a81c0201aea6b51",
+  "prompts": {},
+  "sessions": {
+    "s_856c20520ef21d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4aed993c-224c-42d2-a17b-42f1de404921",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
