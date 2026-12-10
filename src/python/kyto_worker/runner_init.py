@@ -281,6 +281,8 @@ class _RunnerInitMixin:
                     source_roots=cmd.get("cov_source_roots", []),
                     omit_patterns=cmd.get("cov_omit", []),
                     shard_path=cmd["cov_shard_path"],
+                    norecursedirs=cmd.get("cov_norecursedirs", []),
+                    include_patterns=cmd.get("cov_include", []),
                 )
                 self.cov_tracer.start()
 

@@ -186,6 +186,10 @@ pub enum HostCommand {
         #[serde(default)]
         cov_omit: Vec<String>,
         #[serde(default)]
+        cov_include: Vec<String>,
+        #[serde(default)]
+        cov_norecursedirs: Vec<String>,
+        #[serde(default)]
         cov_shard_path: Option<String>,
         #[serde(default)]
         worker_id: String,
