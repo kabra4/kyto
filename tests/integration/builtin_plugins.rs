@@ -251,12 +251,20 @@ def test_b4(): assert True
         .unwrap();
     let s_last = String::from_utf8_lossy(&out_last.stdout);
     assert!(out_last.status.success(), "stdout:\n{s_last}");
-    assert!(s_last.contains("Using --randomly-seed=424242"), "stdout:\n{s_last}");
+    assert!(
+        s_last.contains("Using --randomly-seed=424242"),
+        "stdout:\n{s_last}"
+    );
     assert_eq!(extract_order(&s_last), order1);
 
     // Run 3 with `--collect-only --randomly-seed=424242`: MUST match execution order!
     let out_co = Command::new(kyto_bin())
-        .args(["--collect-only", "-q", "--randomly-seed=424242", "--no-cache"])
+        .args([
+            "--collect-only",
+            "-q",
+            "--randomly-seed=424242",
+            "--no-cache",
+        ])
         .arg(tmp.path())
         .output()
         .unwrap();
@@ -275,7 +283,10 @@ def test_b4(): assert True
         .unwrap();
     assert!(out2.status.success());
     let order2 = extract_order(&String::from_utf8_lossy(&out2.stdout));
-    assert_ne!(order1, order2, "different random seeds should produce different orders");
+    assert_ne!(
+        order1, order2,
+        "different random seeds should produce different orders"
+    );
 
     // Run 5 with `--randomly-dont-reorganize`: keeps deterministic definition order!
     let out_noreorg = Command::new(kyto_bin())
@@ -352,9 +363,18 @@ class TestUTSub(unittest.TestCase):
     assert_eq!(out.status.code(), Some(1), "stdout:\n{stdout}");
 
     assert!(stdout.contains("SUBPASSED[ok] (i=0)"), "stdout:\n{stdout}");
-    assert!(stdout.contains("SUBFAILED[even] (i=1)"), "stdout:\n{stdout}");
-    assert!(stdout.contains("SUBFAILED[even] (i=3)"), "stdout:\n{stdout}");
-    assert!(stdout.contains("SUBSKIPPED[skipped_case]"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("SUBFAILED[even] (i=1)"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("SUBFAILED[even] (i=3)"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("SUBSKIPPED[skipped_case]"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("SUBFAILED(i=1)"), "stdout:\n{stdout}");
     assert!(
         stdout.contains("test_subtests_all_pass PASSED"),

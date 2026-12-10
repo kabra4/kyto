@@ -14,7 +14,9 @@ pub fn rewrite_assertions(source: &str) -> String {
     };
     let module = parsed.into_syntax();
 
-    let mut collector = AssertCollector { asserts: Vec::new() };
+    let mut collector = AssertCollector {
+        asserts: Vec::new(),
+    };
     for stmt in &module.body {
         collector.visit_stmt(stmt);
     }

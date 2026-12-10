@@ -245,6 +245,15 @@ class _FixtureRequest:
         self.path = node.path
         self.fspath = node.fspath
 
+    @property
+    def fixturenames(self) -> List[str]:
+        """Names of all active fixtures in this request (the test's fixture closure)."""
+        return list(self.node.fixturenames)
+
+    @property
+    def keywords(self) -> Dict[str, Any]:
+        return self.node.keywords
+
     def addfinalizer(self, finalizer: Callable[[], Any]) -> None:
         if self._owner_entry is not None:
             self._owner_entry.finalizers.append(finalizer)

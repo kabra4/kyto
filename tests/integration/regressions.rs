@@ -112,7 +112,9 @@ def test_strict_xpass():
         "expected --durations=2 in addopts to be accepted:\nSTDERR:\n{stderr_p9}"
     );
     assert!(
-        stdout_p9.contains("slowest") && stdout_p9.contains("1 failed") && stdout_p9.contains("1 passed"),
+        stdout_p9.contains("slowest")
+            && stdout_p9.contains("1 failed")
+            && stdout_p9.contains("1 passed"),
         "expected durations table + 1 failed + 1 passed:\nSTDOUT:\n{stdout_p9}\nSTDERR:\n{stderr_p9}"
     );
 
@@ -279,7 +281,12 @@ def test_imports_top_level_package(service_answer):
 
     for mode in ["prepend", "append"] {
         let out = Command::new(kyto_bin())
-            .args(["--no-fallback", "--color=no", &format!("--import-mode={mode}"), "tests/loads/test_no_shadow.py"])
+            .args([
+                "--no-fallback",
+                "--color=no",
+                &format!("--import-mode={mode}"),
+                "tests/loads/test_no_shadow.py",
+            ])
             .current_dir(tmp.path())
             .output()
             .unwrap();
@@ -295,7 +302,11 @@ def test_imports_top_level_package(service_answer):
     // because `pkg_root == parent_dir`.
     let tmp_nopkg = temp_dir();
     fs::create_dir_all(tmp_nopkg.path().join("tests_nopkg")).unwrap();
-    fs::write(tmp_nopkg.path().join("tests_nopkg/helper.py"), "VALUE = 7\n").unwrap();
+    fs::write(
+        tmp_nopkg.path().join("tests_nopkg/helper.py"),
+        "VALUE = 7\n",
+    )
+    .unwrap();
     fs::write(
         tmp_nopkg.path().join("tests_nopkg/conftest.py"),
         "import helper\nassert helper.VALUE == 7\n",

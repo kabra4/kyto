@@ -372,7 +372,10 @@ impl TerminalReporter {
             parts.push(format!("{failed} failed"));
         }
         if errors > 0 {
-            parts.push(format!("{errors} error{}", if errors == 1 { "" } else { "s" }));
+            parts.push(format!(
+                "{errors} error{}",
+                if errors == 1 { "" } else { "s" }
+            ));
         }
         if passed > 0 {
             parts.push(format!("{passed} passed"));
@@ -402,7 +405,10 @@ impl TerminalReporter {
             parts.push(format!("{deselected} deselected"));
         }
         if reruns > 0 {
-            parts.push(format!("{reruns} rerun{}", if reruns == 1 { "" } else { "s" }));
+            parts.push(format!(
+                "{reruns} rerun{}",
+                if reruns == 1 { "" } else { "s" }
+            ));
         }
         if warnings_count > 0 {
             parts.push(format!(

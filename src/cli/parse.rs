@@ -106,10 +106,12 @@ impl Cli {
         // Slow path: split known kyto flags from unknown flags + positionals so
         // `pytest_addoption` in conftest.py can parse custom flags accurately.
         let (known_longs, known_shorts) = known_flag_specs();
-        let mut known_argv: Vec<String> = vec![raw_argv
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "kyto".to_string())];
+        let mut known_argv: Vec<String> = vec![
+            raw_argv
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "kyto".to_string()),
+        ];
         let mut pending_tokens: Vec<String> = Vec::new();
         let mut unknown_flags: Vec<String> = Vec::new();
         let mut candidate_targets: Vec<String> = Vec::new();
@@ -168,12 +170,9 @@ impl Cli {
                         continue;
                     }
                     // All chars must be known non-value short flags (e.g. `-vq`, `-vv`, `-xs`)
-                    let all_known_bool = chars.iter().all(|c| {
-                        known_shorts
-                            .get(c)
-                            .map(|s| !s.takes_value)
-                            .unwrap_or(false)
-                    });
+                    let all_known_bool = chars
+                        .iter()
+                        .all(|c| known_shorts.get(c).map(|s| !s.takes_value).unwrap_or(false));
                     if all_known_bool {
                         known_argv.push(tok.clone());
                         i += 1;

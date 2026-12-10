@@ -10,12 +10,18 @@ pub(super) fn extract_static_parametrize_ids(
     let args = &call.arguments.args;
     let kwargs = &call.arguments.keywords;
 
-    let argnames_expr = args
-        .first()
-        .or_else(|| kwargs.iter().find(|k| k.arg.as_deref() == Some("argnames")).map(|k| &k.value))?;
-    let argvalues_expr = args
-        .get(1)
-        .or_else(|| kwargs.iter().find(|k| k.arg.as_deref() == Some("argvalues")).map(|k| &k.value))?;
+    let argnames_expr = args.first().or_else(|| {
+        kwargs
+            .iter()
+            .find(|k| k.arg.as_deref() == Some("argnames"))
+            .map(|k| &k.value)
+    })?;
+    let argvalues_expr = args.get(1).or_else(|| {
+        kwargs
+            .iter()
+            .find(|k| k.arg.as_deref() == Some("argvalues"))
+            .map(|k| &k.value)
+    })?;
 
     let argnames = extract_argnames(argnames_expr)?;
     let elements = match argvalues_expr {
@@ -25,31 +31,30 @@ pub(super) fn extract_static_parametrize_ids(
     };
 
     // Check optional `ids=` keyword
-    let explicit_ids: Option<Vec<String>> = if let Some(ids_kw) =
-        kwargs.iter().find(|k| k.arg.as_deref() == Some("ids"))
-    {
-        match &ids_kw.value {
-            Expr::NoneLiteral(_) => None,
-            Expr::List(l) => {
-                let mut out = Vec::with_capacity(l.elts.len());
-                for el in &l.elts {
-                    out.push(expr_to_literal_id(el)?);
+    let explicit_ids: Option<Vec<String>> =
+        if let Some(ids_kw) = kwargs.iter().find(|k| k.arg.as_deref() == Some("ids")) {
+            match &ids_kw.value {
+                Expr::NoneLiteral(_) => None,
+                Expr::List(l) => {
+                    let mut out = Vec::with_capacity(l.elts.len());
+                    for el in &l.elts {
+                        out.push(expr_to_literal_id(el)?);
+                    }
+                    Some(out)
                 }
-                Some(out)
-            }
-            Expr::Tuple(t) => {
-                let mut out = Vec::with_capacity(t.elts.len());
-                for el in &t.elts {
-                    out.push(expr_to_literal_id(el)?);
+                Expr::Tuple(t) => {
+                    let mut out = Vec::with_capacity(t.elts.len());
+                    for el in &t.elts {
+                        out.push(expr_to_literal_id(el)?);
+                    }
+                    Some(out)
                 }
-                Some(out)
+                // Callable ids=... -> dynamic!
+                _ => return None,
             }
-            // Callable ids=... -> dynamic!
-            _ => return None,
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
 
     let mut out_ids = Vec::with_capacity(elements.len());
     let mut has_param_marks = false;
@@ -172,7 +177,11 @@ fn expr_to_literal_id(expr: &Expr) -> Option<String> {
             Number::Float(f) => Some(format!("{f}")),
             Number::Complex { .. } => None,
         },
-        Expr::BooleanLiteral(b) => Some(if b.value { "True".into() } else { "False".into() }),
+        Expr::BooleanLiteral(b) => Some(if b.value {
+            "True".into()
+        } else {
+            "False".into()
+        }),
         Expr::NoneLiteral(_) => Some("None".into()),
         Expr::UnaryOp(u) if matches!(u.op, UnaryOp::USub) => {
             let inner = expr_to_literal_id(&u.operand)?;

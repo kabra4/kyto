@@ -54,11 +54,23 @@ def test_xpass_case():
         .unwrap();
     assert_eq!(out_ra.status.code(), Some(1));
     let s_ra = String::from_utf8_lossy(&out_ra.stdout);
-    assert!(s_ra.contains("FAILED test_reporting.py::test_fail_with_all_captures"), "stdout:\n{s_ra}");
-    assert!(s_ra.contains("SKIPPED test_reporting.py:"), "stdout:\n{s_ra}");
+    assert!(
+        s_ra.contains("FAILED test_reporting.py::test_fail_with_all_captures"),
+        "stdout:\n{s_ra}"
+    );
+    assert!(
+        s_ra.contains("SKIPPED test_reporting.py:"),
+        "stdout:\n{s_ra}"
+    );
     assert!(s_ra.contains("skip_reason_abc"), "stdout:\n{s_ra}");
-    assert!(s_ra.contains("XFAIL test_reporting.py::test_xfail_case - xfail_reason_xyz"), "stdout:\n{s_ra}");
-    assert!(s_ra.contains("XPASS test_reporting.py::test_xpass_case - xpass_reason_123"), "stdout:\n{s_ra}");
+    assert!(
+        s_ra.contains("XFAIL test_reporting.py::test_xfail_case - xfail_reason_xyz"),
+        "stdout:\n{s_ra}"
+    );
+    assert!(
+        s_ra.contains("XPASS test_reporting.py::test_xpass_case - xpass_reason_123"),
+        "stdout:\n{s_ra}"
+    );
     // Default `--show-capture=all` includes stdout, stderr, AND caplog!
     assert!(s_ra.contains("FAIL_STDOUT_MARKER"), "stdout:\n{s_ra}");
     assert!(s_ra.contains("FAIL_STDERR_MARKER"), "stdout:\n{s_ra}");
@@ -73,7 +85,10 @@ def test_xpass_case():
     let s_rp = String::from_utf8_lossy(&out_rp.stdout);
     assert!(s_rp.contains("PASSES"), "stdout:\n{s_rp}");
     assert!(s_rp.contains("PASS_STDOUT_MARKER"), "stdout:\n{s_rp}");
-    assert!(s_rp.contains("PASSED test_reporting.py::test_pass_with_output"), "stdout:\n{s_rp}");
+    assert!(
+        s_rp.contains("PASSED test_reporting.py::test_pass_with_output"),
+        "stdout:\n{s_rp}"
+    );
 
     // `-rN` suppresses short test summary info completely!
     let out_rn = Command::new(kyto_bin())
@@ -103,19 +118,34 @@ def test_xpass_case():
         .unwrap();
     let s_nocap = String::from_utf8_lossy(&out_nocap.stdout);
     assert!(!s_nocap.contains("FAIL_LOG_MARKER"), "stdout:\n{s_nocap}");
-    assert!(!s_nocap.contains("FAIL_STDOUT_MARKER"), "stdout:\n{s_nocap}");
-    assert!(!s_nocap.contains("FAIL_STDERR_MARKER"), "stdout:\n{s_nocap}");
+    assert!(
+        !s_nocap.contains("FAIL_STDOUT_MARKER"),
+        "stdout:\n{s_nocap}"
+    );
+    assert!(
+        !s_nocap.contains("FAIL_STDERR_MARKER"),
+        "stdout:\n{s_nocap}"
+    );
 
     // `--log-cli-level=INFO` streams live INFO logs even for passing tests!
     let out_live = Command::new(kyto_bin())
-        .args(["--log-cli-level=INFO", "-k", "test_pass_with_output", "--color=no", "--no-cache"])
+        .args([
+            "--log-cli-level=INFO",
+            "-k",
+            "test_pass_with_output",
+            "--color=no",
+            "--no-cache",
+        ])
         .arg(tmp.path())
         .output()
         .unwrap();
     let s_live = String::from_utf8_lossy(&out_live.stdout);
     assert!(out_live.status.success(), "stdout:\n{s_live}");
     assert!(s_live.contains("live log call"), "stdout:\n{s_live}");
-    assert!(s_live.contains("LIVE_INFO_PASS_MARKER"), "stdout:\n{s_live}");
+    assert!(
+        s_live.contains("LIVE_INFO_PASS_MARKER"),
+        "stdout:\n{s_live}"
+    );
 
     // 2. Interactive `--pdb` post-mortem with piped commands (`p secret_val` + `q` stopping next test!)
     let tmp_pdb = temp_dir();

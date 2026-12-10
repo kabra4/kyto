@@ -18,7 +18,10 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
     assert_eq!(out.status.code(), Some(0), "STDOUT:\n{so}\nSTDERR:\n{se}");
     assert!(so.contains("Result: runs natively with kyto"), "{so}");
     assert!(so.contains("tests in 5 files"), "{so}");
-    assert!(!so.contains("kyto test session"), "doctor must not run tests:\n{so}");
+    assert!(
+        !so.contains("kyto test session"),
+        "doctor must not run tests:\n{so}"
+    );
 
     // 2. Installed third-party `pytest11` plugin: exit 1 with the plugin named, nothing run.
     let tmp = temp_dir();
@@ -28,7 +31,11 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
     fs::create_dir_all(&dist_info).unwrap();
     fs::create_dir_all(&project).unwrap();
     fs::write(plugin_site.join("acme_plugin.py"), "").unwrap();
-    fs::write(dist_info.join("entry_points.txt"), "[pytest11]\nacme = acme_plugin\n").unwrap();
+    fs::write(
+        dist_info.join("entry_points.txt"),
+        "[pytest11]\nacme = acme_plugin\n",
+    )
+    .unwrap();
     fs::write(
         dist_info.join("METADATA"),
         "Metadata-Version: 2.1\nName: acme-pytest-plugin\nVersion: 1.0.0\n",
@@ -57,7 +64,10 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
     assert!(so.contains("Result: falls back to pytest"), "{so}");
     assert!(so.contains("acme"), "reason should name the plugin:\n{so}");
     assert!(so.contains("acme-pytest-plugin  needs pytest"), "{so}");
-    assert!(!se.contains("falling back to pytest"), "doctor must not delegate:\n{se}");
+    assert!(
+        !se.contains("falling back to pytest"),
+        "doctor must not delegate:\n{se}"
+    );
     assert!(!marker.exists(), "doctor must not run tests");
 
     // 3. Same plugin ignored via config: native again.
@@ -76,7 +86,10 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
     let so = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}");
     assert!(so.contains("acme-pytest-plugin  ignored"), "{so}");
-    assert!(so.contains("runs natively with kyto (1 test in 1 file)"), "{so}");
+    assert!(
+        so.contains("runs natively with kyto (1 test in 1 file)"),
+        "{so}"
+    );
     assert!(!marker.exists(), "doctor must not run tests");
 
     // 4. Unsupported CLI flag under `--fallback=never`: warns, exit 1.
@@ -87,7 +100,10 @@ fn doctor_reports_native_or_fallback_without_running_tests() {
         .unwrap();
     let so = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{so}");
-    assert!(so.contains("fallback is off") && so.contains("--runxfail"), "{so}");
+    assert!(
+        so.contains("fallback is off") && so.contains("--runxfail"),
+        "{so}"
+    );
 
     // 5. No tests match: exit 5, like a real run.
     let out = Command::new(kyto_bin())

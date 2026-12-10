@@ -221,7 +221,8 @@ fn discover_site_packages(
                 }
             } else if fname.ends_with(".egg-link") && path.is_file() {
                 if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(first_line) = content.lines().map(|l| l.trim()).find(|l| !l.is_empty())
+                    if let Some(first_line) =
+                        content.lines().map(|l| l.trim()).find(|l| !l.is_empty())
                     {
                         extra_targets.push(absolutize(sp_dir, Path::new(first_line)));
                     }
@@ -283,7 +284,11 @@ fn parse_pyvenv_cfg(path: &Path) -> PyvenvCfg {
     cfg
 }
 
-fn add_venv_site_packages(vroot: &Path, version_xy: Option<&str>, add_dir: &mut impl FnMut(PathBuf)) {
+fn add_venv_site_packages(
+    vroot: &Path,
+    version_xy: Option<&str>,
+    add_dir: &mut impl FnMut(PathBuf),
+) {
     // Windows layout
     add_dir(vroot.join("Lib").join("site-packages"));
 
@@ -338,7 +343,9 @@ fn add_non_venv_site_packages(
             // Debian/Ubuntu system Python
             if prefix == Path::new("/usr") {
                 add_dir(PathBuf::from("/usr/lib/python3/dist-packages"));
-                add_dir(PathBuf::from(format!("/usr/local/lib/python{xy}/dist-packages")));
+                add_dir(PathBuf::from(format!(
+                    "/usr/local/lib/python{xy}/dist-packages"
+                )));
             }
         } else {
             // Only fall back to scanning `<prefix>/lib/python3.*` directly on the immediate prefix

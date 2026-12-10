@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from kyto_worker import assert_runtime
 from kyto_worker.assert_runtime import __kyto_rt__
 from kyto_worker.async_runtime import _AnyioRunnerManager
+from kyto_worker.django_plugin import DjangoPlugin
 from kyto_worker.fixtures import SCOPE_ORDER, _ActiveFixtureEntry, _FixtureDef
 from kyto_worker.hooks import _HookManager
 from kyto_worker.loaders import _RewrittenMetaFinder
@@ -188,6 +189,9 @@ class _WorkerRunner(
         self.asyncio_default_test_loop_scope: str = "function"
         self.anyio_active_in_suite: bool = False
         self._anyio_manager = _AnyioRunnerManager()
+
+        # Built-in `pytest-django` plugin (set in `handle_init` when active)
+        self._django_plugin: Optional[DjangoPlugin] = None
 
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()

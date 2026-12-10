@@ -38,8 +38,13 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: .github/workflows/ci.yml
-      - name: Install pytest for parity checks
-        run: python -m pip install pytest
+      - name: Install pytest and Django for parity checks
+        # pytest-django goes to a side dir: only the Django parity test puts it on PYTHONPATH.
+        shell: bash
+        run: |
+          python -m pip install pytest django
+          python -m pip install --no-deps --target "$RUNNER_TEMP/pytest-django" pytest-django
+          echo "KYTO_TEST_PYTEST_DJANGO_DIR=$RUNNER_TEMP/pytest-django" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable

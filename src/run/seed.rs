@@ -38,7 +38,9 @@ pub(super) fn resolve_randomly_seed(
 
     let seed = match spec.trim() {
         "" | "default" => generate_random_seed(),
-        "last" => cache.load_randomly_seed().unwrap_or_else(generate_random_seed),
+        "last" => cache
+            .load_randomly_seed()
+            .unwrap_or_else(generate_random_seed),
         other => {
             if let Ok(n) = other.parse::<u64>() {
                 n

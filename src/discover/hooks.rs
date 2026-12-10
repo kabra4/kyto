@@ -52,7 +52,10 @@ pub(super) fn extract_pytest_plugins_expr(expr: &Expr) -> (Vec<String>, bool) {
 /// Returns the pytest hook name implemented by `f`, if any.
 /// Inspects `@pytest.hookimpl(specname=...)` / `@hookimpl(...)` decorators anywhere,
 /// and bare `def pytest_*` functions in `conftest.py` (or `pytest_generate_tests` anywhere).
-pub(super) fn extract_hook_name(f: &ruff_python_ast::StmtFunctionDef, is_conftest: bool) -> Option<String> {
+pub(super) fn extract_hook_name(
+    f: &ruff_python_ast::StmtFunctionDef,
+    is_conftest: bool,
+) -> Option<String> {
     let fname = f.name.as_str();
     for dec in &f.decorator_list {
         let (target, call_opt) = match &dec.expression {

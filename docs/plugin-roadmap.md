@@ -54,7 +54,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 - [ ] **Snapshot testing**: **`syrupy`** (`langchain`, `home-assistant`) and **`inline-snapshot`** (`fastapi`) — Custom snapshot storage/assertion hooks and `--snapshot-update` / `--inline-snapshot`.
 - [ ] **Benchmarking**: **`pytest-codspeed`** (`langchain`, `fastapi`, `home-assistant`, `scrapy`) and **`pytest-benchmark`** (`langchain`) — Even supporting disabled/non-benchmark runs (`--benchmark-disable` / no `--codspeed`) avoids unnecessary fallback during normal test runs.
 - [ ] **`hypothesis`** (`pytorch`, `vllm`) — Property-based testing (`--hypothesis-*` flags, reporting hooks, example database replay).
-- [ ] **`pytest-django`** (`sentry`) — Dominant across the Django ecosystem (DB lifecycle, transactions, settings overrides, client/fixtures).
+- [x] **`pytest-django`** (`sentry`) — Built in: settings setup (`--ds`, `--dc`, ini keys, `django_find_project`), test DB lifecycle (`--reuse-db`, `--create-db`, `--nomigrations`, per-worker names under `-n`), DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, all fixtures, Django `TestCase` classes and `@tag` marks, and the `pytest_django` import API.
 - [ ] **`pytest-run-parallel`** (`scikit-learn`) — Free-threaded Python concurrency testing (`--parallel-threads`, `thread_unsafe_fixtures`).
 - [ ] **`pytest-unordered`** (`home-assistant`) — Order-insensitive collection assertions (`pytest_assertrepr_compare`).
 

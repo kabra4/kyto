@@ -169,13 +169,8 @@ pub enum DoctestReport {
 }
 
 impl DoctestReport {
-    pub const VALID_NAMES: &'static [&'static str] = &[
-        "none",
-        "cdiff",
-        "ndiff",
-        "udiff",
-        "only_first_failure",
-    ];
+    pub const VALID_NAMES: &'static [&'static str] =
+        &["none", "cdiff", "ndiff", "udiff", "only_first_failure"];
 
     pub fn as_str(&self) -> &'static str {
         match self {

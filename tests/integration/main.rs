@@ -7,6 +7,7 @@ mod common;
 mod conftest_hooks;
 mod cosmetic_reporters;
 mod coverage;
+mod django;
 mod doctests;
 mod doctor;
 mod fallback;

@@ -154,11 +154,17 @@ pub fn build_work_units(
     if let Some(ff) = failed_first
         && !ff.is_empty()
     {
-        let ff_rank: HashMap<&str, usize> =
-            ff.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+        let ff_rank: HashMap<&str, usize> = ff
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.as_str(), i))
+            .collect();
         for unit in &mut units {
             if unit.nodeids.len() > 1
-                && unit.nodeids.iter().any(|n| ff_rank.contains_key(n.as_str()))
+                && unit
+                    .nodeids
+                    .iter()
+                    .any(|n| ff_rank.contains_key(n.as_str()))
             {
                 unit.nodeids.sort_by_key(|n| {
                     ff_rank
@@ -302,8 +308,11 @@ impl WorkStealQueues {
         if let Some(ff) = failed_first
             && !ff.is_empty()
         {
-            let ff_rank: HashMap<&str, usize> =
-                ff.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+            let ff_rank: HashMap<&str, usize> = ff
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.as_str(), i))
+                .collect();
             items.sort_by_key(|it| {
                 ff_rank
                     .get(it.nodeid.as_str())
@@ -333,7 +342,11 @@ impl WorkStealQueues {
 
     /// Pop the next item from `worker_idx`'s own deque, or steal half of the busiest peer's deque.
     pub fn pop_or_steal(&mut self, worker_idx: usize) -> Option<ScheduledItemInfo> {
-        if let Some(item) = self.deques.get_mut(worker_idx).and_then(VecDeque::pop_front) {
+        if let Some(item) = self
+            .deques
+            .get_mut(worker_idx)
+            .and_then(VecDeque::pop_front)
+        {
             return Some(item);
         }
 

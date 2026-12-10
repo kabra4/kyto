@@ -90,7 +90,10 @@ impl WorkerProcess {
         }
 
         let mut child = cmd.spawn().with_context(|| {
-            format!("failed to spawn Python worker using {}", python_exe.display())
+            format!(
+                "failed to spawn Python worker using {}",
+                python_exe.display()
+            )
         })?;
 
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -267,6 +270,7 @@ impl WorkerProcess {
             doctest_optionflags: cfg.doctest_optionflags.clone(),
             doctest_encoding: cfg.doctest_encoding.clone(),
             doctest_disabled: cfg.doctest_disabled,
+            django: cfg.django.clone(),
         })?;
 
         loop {
@@ -356,9 +360,10 @@ impl WorkerProcess {
                 }
                 Ok(_) => {
                     if line.ends_with('\n') {
-                        let ev: WorkerEvent = serde_json::from_str(line.trim()).with_context(
-                            || format!("invalid JSON from worker: {}", line.trim()),
-                        )?;
+                        let ev: WorkerEvent =
+                            serde_json::from_str(line.trim()).with_context(|| {
+                                format!("invalid JSON from worker: {}", line.trim())
+                            })?;
                         return Ok(ReadEventResult::Event(ev));
                     }
                 }

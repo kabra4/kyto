@@ -70,11 +70,7 @@ class Calc:
 "#,
     )
     .unwrap();
-    fs::write(
-        root.join("pkg/sub/__init__.py"),
-        "",
-    )
-    .unwrap();
+    fs::write(root.join("pkg/sub/__init__.py"), "").unwrap();
     fs::write(
         root.join("pkg/sub/helper.py"),
         r#"def greet(name):
@@ -125,7 +121,13 @@ def test_regular():
 
     // 1. Collect-only shows exact pytest-compatible nodeids
     let co = Command::new(kyto_bin())
-        .args(["--doctest-modules", "--collect-only", "-q", "--no-cache", "--color=no"])
+        .args([
+            "--doctest-modules",
+            "--collect-only",
+            "-q",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(root)
         .output()
         .unwrap();
@@ -147,8 +149,14 @@ def test_regular():
     ] {
         assert!(sco.contains(expected), "missing {expected} in:\n{sco}");
     }
-    assert!(!sco.contains("setup.py"), "setup.py should be excluded:\n{sco}");
-    assert!(!sco.contains("__main__.py"), "__main__.py should be excluded:\n{sco}");
+    assert!(
+        !sco.contains("setup.py"),
+        "setup.py should be excluded:\n{sco}"
+    );
+    assert!(
+        !sco.contains("__main__.py"),
+        "__main__.py should be excluded:\n{sco}"
+    );
 
     // 2. Full native run passes all 11 items without fallback
     let run = Command::new(kyto_bin())
@@ -169,8 +177,14 @@ def test_regular():
             "-v",
             "--no-cache",
             "--color=no",
-            &format!("{}::pkg.math_utils.add", root.join("pkg/math_utils.py").display()),
-            &format!("{}::test_mixed.square", root.join("test_mixed.py").display()),
+            &format!(
+                "{}::pkg.math_utils.add",
+                root.join("pkg/math_utils.py").display()
+            ),
+            &format!(
+                "{}::test_mixed.square",
+                root.join("test_mixed.py").display()
+            ),
         ])
         .output()
         .unwrap();
@@ -213,7 +227,11 @@ fn doctest_textfiles_globs_explicit_targets_encoding_and_disable() {
     fs::write(root.join("docs/guide.rst"), "Guide\n>>> 3 * 5\n15\n").unwrap();
     fs::write(root.join("README.md"), "```python\n>>> 10 - 3\n7\n\n```\n").unwrap();
     // Latin-1 encoded doctest file
-    fs::write(root.join("test_latin1.rst"), b"Caf\xe9\n>>> len('caf\xe9')\n4\n").unwrap();
+    fs::write(
+        root.join("test_latin1.rst"),
+        b"Caf\xe9\n>>> len('caf\xe9')\n4\n",
+    )
+    .unwrap();
 
     // 1. Default run collects `test*.txt` automatically
     let def_out = Command::new(kyto_bin())
@@ -224,7 +242,10 @@ fn doctest_textfiles_globs_explicit_targets_encoding_and_disable() {
     let sdef = String::from_utf8_lossy(&def_out.stdout);
     let edef = String::from_utf8_lossy(&def_out.stderr);
     assert!(def_out.status.success(), "STDOUT:\n{sdef}\nSTDERR:\n{edef}");
-    assert!(sdef.contains("test_default.txt::test_default.txt"), "STDOUT:\n{sdef}");
+    assert!(
+        sdef.contains("test_default.txt::test_default.txt"),
+        "STDOUT:\n{sdef}"
+    );
     assert!(sdef.contains("1 passed"), "STDOUT:\n{sdef}");
 
     // 2. Empty textfile returns exit code 5 (no tests collected)
@@ -260,10 +281,19 @@ fn doctest_textfiles_globs_explicit_targets_encoding_and_disable() {
         .unwrap();
     let sglob = String::from_utf8_lossy(&glob_out.stdout);
     let eglob = String::from_utf8_lossy(&glob_out.stderr);
-    assert!(glob_out.status.success(), "STDOUT:\n{sglob}\nSTDERR:\n{eglob}");
-    assert!(sglob.contains("docs/guide.rst::guide.rst"), "STDOUT:\n{sglob}");
+    assert!(
+        glob_out.status.success(),
+        "STDOUT:\n{sglob}\nSTDERR:\n{eglob}"
+    );
+    assert!(
+        sglob.contains("docs/guide.rst::guide.rst"),
+        "STDOUT:\n{sglob}"
+    );
     assert!(sglob.contains("README.md::README.md"), "STDOUT:\n{sglob}");
-    assert!(!sglob.contains("test_default.txt"), "custom glob should replace default:\n{sglob}");
+    assert!(
+        !sglob.contains("test_default.txt"),
+        "custom glob should replace default:\n{sglob}"
+    );
     assert!(sglob.contains("2 passed"), "STDOUT:\n{sglob}");
 
     // 5. `doctest_encoding = "latin-1"` in pyproject.toml
@@ -370,7 +400,10 @@ def extra_val():
         .unwrap();
     let sfx = String::from_utf8_lossy(&fx.stdout);
     assert!(fx.status.success(), "STDOUT:\n{sfx}");
-    assert!(sfx.contains("doctest_namespace [session scope]"), "STDOUT:\n{sfx}");
+    assert!(
+        sfx.contains("doctest_namespace [session scope]"),
+        "STDOUT:\n{sfx}"
+    );
 }
 
 #[test]
@@ -437,29 +470,49 @@ def runtime_pytest_skip():
         .unwrap();
     assert!(!err_run.status.success());
     let serr = String::from_utf8_lossy(&err_run.stdout);
-    assert!(serr.contains("broken_mod.py") && serr.contains("error"), "STDOUT:\n{serr}");
+    assert!(
+        serr.contains("broken_mod.py") && serr.contains("error"),
+        "STDOUT:\n{serr}"
+    );
 
     // 2. With --doctest-ignore-import-errors, broken_mod.py skips cleanly and flags_mod passes/skips
     let ok_run = Command::new(kyto_bin())
-        .args(["--doctest-ignore-import-errors", "-rs", "--no-cache", "--color=no"])
+        .args([
+            "--doctest-ignore-import-errors",
+            "-rs",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(root)
         .output()
         .unwrap();
     let sok = String::from_utf8_lossy(&ok_run.stdout);
     let eok = String::from_utf8_lossy(&ok_run.stderr);
     assert!(ok_run.status.success(), "STDOUT:\n{sok}\nSTDERR:\n{eok}");
-    assert!(sok.contains("1 passed") && sok.contains("3 skipped"), "STDOUT:\n{sok}");
+    assert!(
+        sok.contains("1 passed") && sok.contains("3 skipped"),
+        "STDOUT:\n{sok}"
+    );
 
     // 3. Parallel execution (`-n 2`) with doctests
     let par_run = Command::new(kyto_bin())
-        .args(["-n", "2", "--doctest-ignore-import-errors", "--no-cache", "--color=no"])
+        .args([
+            "-n",
+            "2",
+            "--doctest-ignore-import-errors",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(root)
         .output()
         .unwrap();
     let spar = String::from_utf8_lossy(&par_run.stdout);
     let epar = String::from_utf8_lossy(&par_run.stderr);
     assert!(par_run.status.success(), "STDOUT:\n{spar}\nSTDERR:\n{epar}");
-    assert!(spar.contains("1 passed") && spar.contains("3 skipped"), "STDOUT:\n{spar}");
+    assert!(
+        spar.contains("1 passed") && spar.contains("3 skipped"),
+        "STDOUT:\n{spar}"
+    );
 
     // 4. Failure reporting: default stops on first failure; `--doctest-continue-on-failure` reports both;
     //    `--doctest-report=ndiff` / `cdiff` / `none` work; invalid `--doctest-report` returns usage error (4).
@@ -512,7 +565,10 @@ def boom():
         .unwrap();
     let sf2 = String::from_utf8_lossy(&f2.stdout);
     assert_eq!(f2.status.code(), Some(1), "STDOUT:\n{sf2}");
-    assert!(sf2.contains(">>> 1 + 1") && sf2.contains(">>> 2 + 2"), "STDOUT:\n{sf2}");
+    assert!(
+        sf2.contains(">>> 1 + 1") && sf2.contains(">>> 2 + 2"),
+        "STDOUT:\n{sf2}"
+    );
     assert!(sf2.contains("Differences (ndiff"), "STDOUT:\n{sf2}");
 
     let bad_rep = Command::new(kyto_bin())
@@ -638,5 +694,8 @@ def test_regular_pass():
         Some(0),
         "kyto --verify mismatch!\nSTDOUT:\n{so}\nSTDERR:\n{eo}"
     );
-    assert!(so.contains("Result: all 8 test outcomes match"), "STDOUT:\n{so}");
+    assert!(
+        so.contains("Result: all 8 test outcomes match"),
+        "STDOUT:\n{so}"
+    );
 }

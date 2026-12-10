@@ -65,7 +65,10 @@ fn filters_by_keyword_and_marker_expressions() {
     let stdout_k = String::from_utf8_lossy(&out_k.stdout);
     assert!(out_k.status.success(), "stdout:\n{stdout_k}");
     assert!(stdout_k.contains("2 passed"), "stdout:\n{stdout_k}");
-    assert!(stdout_k.contains("test_add[cancel_out]"), "stdout:\n{stdout_k}");
+    assert!(
+        stdout_k.contains("test_add[cancel_out]"),
+        "stdout:\n{stdout_k}"
+    );
     assert!(
         stdout_k.contains("test_parametrized_fixture[alpha]"),
         "stdout:\n{stdout_k}"
@@ -100,10 +103,16 @@ def test_fast_after():
 
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("test_fast_before PASSED"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("test_fast_before PASSED"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("test_hangs FAILED"), "stdout:\n{stdout}");
     assert!(stdout.contains("TimeoutError"), "stdout:\n{stdout}");
-    assert!(stdout.contains("test_fast_after PASSED"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("test_fast_after PASSED"),
+        "stdout:\n{stdout}"
+    );
     assert!(stdout.contains("1 failed, 2 passed"), "stdout:\n{stdout}");
 }
 
@@ -136,7 +145,10 @@ def test_passes_on_third_try():
         .unwrap();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "flaky test should pass with --reruns 2:\n{stdout}");
+    assert!(
+        out.status.success(),
+        "flaky test should pass with --reruns 2:\n{stdout}"
+    );
     assert!(stdout.contains("1 passed"), "stdout:\n{stdout}");
     assert!(stdout.contains("2 reruns"), "stdout:\n{stdout}");
 }
@@ -168,7 +180,10 @@ def test_bad_2():
         .unwrap();
     assert_eq!(out_x.status.code(), Some(1));
     let stdout_x = String::from_utf8_lossy(&out_x.stdout);
-    assert!(stdout_x.contains("1 failed, 1 passed"), "stdout:\n{stdout_x}");
+    assert!(
+        stdout_x.contains("1 failed, 1 passed"),
+        "stdout:\n{stdout_x}"
+    );
 
     // 2. Full run with --junitxml populates lastfailed cache
     let out_full = Command::new(kyto_bin())

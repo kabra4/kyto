@@ -8,6 +8,7 @@ use crate::cache::CacheStore;
 use crate::cli::{Cli, DoctestReport, XdistPlan};
 use crate::config::KytoConfig;
 use crate::fallback::{FallbackReason, delegate_to_pytest};
+use crate::protocol::DjangoOptions;
 use crate::reporter::{ReportFlags, TerminalReporter};
 use crate::worker::{
     ResolvedPython, WorkerFallbackRequired, WorkerInitError, build_worker_runtime_config,
@@ -32,6 +33,7 @@ pub(super) fn run_show_fixtures(
     xdist_disabled: bool,
     doctest_report: DoctestReport,
     doctest_disabled: bool,
+    django: &DjangoOptions,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     interrupted: &Arc<AtomicBool>,
@@ -72,6 +74,7 @@ pub(super) fn run_show_fixtures(
         xdist_disabled,
         doctest_report,
         doctest_disabled,
+        django.clone(),
     )?;
     let listing = match list_fixtures(&runtime_cfg, &modules, cache, interrupted) {
         Ok(l) => l,

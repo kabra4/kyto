@@ -17,6 +17,18 @@ fn cli_has_flag(raw_args: &[String], flag: &str) -> bool {
     false
 }
 
+/// `--ds` / `--dc` / `--liveserver` from addopts; a value given on the CLI wins.
+fn set_django_value(cli: &mut Cli, flag: &str, value: &str) {
+    let slot = match flag {
+        "--ds" => &mut cli.ds,
+        "--dc" => &mut cli.dc,
+        _ => &mut cli.liveserver,
+    };
+    if slot.is_none() {
+        *slot = Some(value.to_string());
+    }
+}
+
 fn parse_tb_style(s: &str) -> Option<TbStyle> {
     match s.trim().to_ascii_lowercase().as_str() {
         "short" => Some(TbStyle::Short),
@@ -54,6 +66,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
     let cli_had_color = cli_has_flag(&cli.raw_args, "--color") || cli.color != ColorWhen::Auto;
     let cli_had_reruns = cli_has_flag(&cli.raw_args, "--reruns") || cli.reruns != 0;
     let cli_had_fallback = cli.fallback.is_some() || cli.no_fallback;
+    let cli_had_migrations_flag = cli.nomigrations || cli.migrations;
 
     let mut custom_tokens = Vec::new();
     let mut i = 0;
@@ -180,7 +193,8 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                 i += 1;
             }
             _ if tok.starts_with("--ignore-glob=") => {
-                cli.ignore_glob.push(tok["--ignore-glob=".len()..].to_string());
+                cli.ignore_glob
+                    .push(tok["--ignore-glob=".len()..].to_string());
             }
             "--deselect" if i + 1 < addopts.len() => {
                 cli.deselect.push(addopts[i + 1].clone());
@@ -196,6 +210,33 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--sw-reset" | "--stepwise-reset" => cli.stepwise_reset = true,
             "--setup-show" => cli.setup_show = true,
             "--asyncio-debug" => cli.asyncio_debug = true,
+            "--reuse-db" => cli.reuse_db = true,
+            "--create-db" => cli.create_db = true,
+            "--fail-on-template-vars" => cli.fail_on_template_vars = true,
+            // `--nomigrations` / `--migrations`: the CLI wins over addopts (last flag wins in pytest).
+            "--nomigrations" | "--no-migrations" => {
+                if !cli_had_migrations_flag {
+                    cli.nomigrations = true;
+                    cli.migrations = false;
+                }
+            }
+            "--migrations" => {
+                if !cli_had_migrations_flag {
+                    cli.nomigrations = false;
+                    cli.migrations = true;
+                }
+            }
+            "--ds" | "--dc" | "--liveserver" if i + 1 < addopts.len() => {
+                set_django_value(cli, tok, &addopts[i + 1]);
+                i += 1;
+            }
+            _ if tok.starts_with("--ds=")
+                || tok.starts_with("--dc=")
+                || tok.starts_with("--liveserver=") =>
+            {
+                let (flag, value) = tok.split_once('=').unwrap_or((tok, ""));
+                set_django_value(cli, flag, value);
+            }
             "--asyncio-mode" if i + 1 < addopts.len() => {
                 if cli.asyncio_mode.is_none() {
                     cli.asyncio_mode = Some(addopts[i + 1].clone());
@@ -572,7 +613,9 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             _ if tok.starts_with('-')
                 && !tok.starts_with("--")
                 && tok.len() > 2
-                && tok[1..].chars().all(|c| matches!(c, 'v' | 'q' | 'x' | 's' | 'l')) =>
+                && tok[1..]
+                    .chars()
+                    .all(|c| matches!(c, 'v' | 'q' | 'x' | 's' | 'l')) =>
             {
                 for ch in tok[1..].chars() {
                     match ch {
@@ -755,7 +798,12 @@ mod tests {
         let mut cli_async = parse_cli(&[]);
         let custom_async = apply_addopts(
             &mut cli_async,
-            &to_strings(&["--asyncio-mode=auto", "--asyncio-debug", "--anyio-mode", "auto"]),
+            &to_strings(&[
+                "--asyncio-mode=auto",
+                "--asyncio-debug",
+                "--anyio-mode",
+                "auto",
+            ]),
         );
         assert!(custom_async.is_empty());
         assert_eq!(cli_async.asyncio_mode.as_deref(), Some("auto"));
@@ -821,5 +869,52 @@ mod tests {
         assert!(custom_dt_ovr.is_empty());
         assert_eq!(cli_dt_ovr.doctest_report.as_deref(), Some("none"));
         assert_eq!(cli_dt_ovr.doctest_glob, vec!["*.txt", "*.rst"]);
+    }
+
+    #[test]
+    fn django_flags_from_addopts_keep_cli_precedence() {
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--ds=proj.settings",
+                "--dc",
+                "Dev",
+                "--reuse-db",
+                "--create-db",
+                "--nomigrations",
+                "--liveserver=localhost:8081",
+                "--fail-on-template-vars",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        let opts = cli.django_options(false, false);
+        assert_eq!(opts.ds.as_deref(), Some("proj.settings"));
+        assert_eq!(opts.dc.as_deref(), Some("Dev"));
+        assert!(opts.reuse_db && opts.create_db && opts.nomigrations && opts.fail_on_template_vars);
+        assert_eq!(opts.liveserver.as_deref(), Some("localhost:8081"));
+
+        // CLI values win over addopts; `--migrations` on the CLI beats `--nomigrations` in addopts.
+        let mut cli_ovr = parse_cli(&["--ds", "cli.settings", "--migrations"]);
+        let custom_ovr = apply_addopts(
+            &mut cli_ovr,
+            &to_strings(&["--ds=ini.settings", "--no-migrations"]),
+        );
+        assert!(custom_ovr.is_empty());
+        let opts = cli_ovr.django_options(false, false);
+        assert_eq!(opts.ds.as_deref(), Some("cli.settings"));
+        assert!(!opts.nomigrations);
+
+        // On the CLI the last of `--nomigrations` / `--migrations` wins, like pytest.
+        assert!(
+            parse_cli(&["--migrations", "--nomigrations"])
+                .django_options(false, false)
+                .nomigrations
+        );
+        assert!(
+            !parse_cli(&["--nomigrations", "--migrations"])
+                .django_options(false, false)
+                .nomigrations
+        );
     }
 }

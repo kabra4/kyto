@@ -101,7 +101,11 @@ impl CoverageSession {
     /// Merge all worker coverage shards, analyze executable statements in parallel via Ruff AST + Rayon,
     /// emit all requested reports, check `--cov-fail-under`, and remove the temporary shard directory.
     /// Returns `(CoverageSummary, passed_fail_under)`.
-    pub fn finalize_and_report(&self, use_color: bool, quiet: u8) -> Result<(CoverageSummary, bool)> {
+    pub fn finalize_and_report(
+        &self,
+        use_color: bool,
+        quiet: u8,
+    ) -> Result<(CoverageSummary, bool)> {
         let (merged_hits, shards_merged) = merge_coverage_shards(&self.shard_dir)?;
         let _ = fs::remove_dir_all(&self.shard_dir);
 
@@ -124,11 +128,7 @@ impl CoverageSession {
                 let mut missing_lines = Vec::new();
                 for span in &spans {
                     let is_hit = hits
-                        .map(|set| {
-                            set.range(span.start_line..=span.end_line)
-                                .next()
-                                .is_some()
-                        })
+                        .map(|set| set.range(span.start_line..=span.end_line).next().is_some())
                         .unwrap_or(false);
                     if is_hit {
                         executed_lines.push(span.start_line);
@@ -173,12 +173,7 @@ impl CoverageSession {
                     skip_covered,
                 } => {
                     if quiet == 0 || *show_missing {
-                        print_terminal_coverage(
-                            &summary,
-                            *show_missing,
-                            *skip_covered,
-                            use_color,
-                        );
+                        print_terminal_coverage(&summary, *show_missing, *skip_covered, use_color);
                     }
                 }
                 CovReportSpec::Xml(p) => {

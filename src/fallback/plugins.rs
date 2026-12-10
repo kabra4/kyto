@@ -86,6 +86,8 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "pytest-asyncio"
             | "asyncio"
             | "anyio"
+            | "pytest-django"
+            | "django"
             // Cosmetic terminal reporters: kyto keeps its own reporter (`pytest-sugar`,
             // `pytest-rich`) and emits GitHub Actions annotations natively.
             | "pytest-sugar"
@@ -332,7 +334,10 @@ mod tests {
             classify_plugin("pytest_mock", "pytest-mock"),
             PluginTier::Builtin
         );
-        assert_eq!(classify_plugin("xdist", "pytest-xdist"), PluginTier::Builtin);
+        assert_eq!(
+            classify_plugin("xdist", "pytest-xdist"),
+            PluginTier::Builtin
+        );
         assert_eq!(
             classify_plugin("pytest_cov", "pytest-cov"),
             PluginTier::Builtin
@@ -345,7 +350,7 @@ mod tests {
         assert_eq!(classify_plugin("faker", "Faker"), PluginTier::Dormant);
         assert_eq!(
             classify_plugin("django", "pytest-django"),
-            PluginTier::Eager
+            PluginTier::Builtin
         );
         assert_eq!(
             classify_plugin("acme_internal", "acme-pytest-plugin"),
@@ -355,8 +360,14 @@ mod tests {
 
     #[test]
     fn strips_pep508_specifiers_from_required_plugins() {
-        assert_eq!(strip_requirement_specifier("pytest-django>=4.5,<5"), "pytest-django");
-        assert_eq!(strip_requirement_specifier("pytest_mock[dev]==3.14"), "pytest_mock");
+        assert_eq!(
+            strip_requirement_specifier("pytest-django>=4.5,<5"),
+            "pytest-django"
+        );
+        assert_eq!(
+            strip_requirement_specifier("pytest_mock[dev]==3.14"),
+            "pytest_mock"
+        );
         assert_eq!(strip_requirement_specifier("  anyio  "), "anyio");
     }
 }

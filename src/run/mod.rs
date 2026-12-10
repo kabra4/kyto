@@ -22,8 +22,8 @@ use std::time::Instant;
 use addopts::apply_addopts;
 use collect_only::run_collect_only;
 use delegate::fall_back;
-use seed::resolve_randomly_seed;
 use fixtures::run_show_fixtures;
+use seed::resolve_randomly_seed;
 use select::{apply_static_deselect, static_nodeid_selected};
 
 use crate::cache::{CacheStore, hash_bytes};
@@ -31,7 +31,7 @@ use crate::cli::{Cli, FallbackMode, TargetSpec, TbStyle};
 use crate::config::KytoConfig;
 use crate::coverage::CoverageSession;
 use crate::discover::{
-    AsyncDiscoveryHints, DoctestDiscoveryOptions, IgnoreRules, discover_tests,
+    DiscoveryHints, DoctestDiscoveryOptions, IgnoreRules, discover_tests,
     find_initial_conftests_for_addoption,
 };
 use crate::expr::FilterExpr;
@@ -40,7 +40,7 @@ use crate::fallback::{
     check_post_discovery_fallback, check_pre_discovery_fallback, delegate_to_pytest,
     scan_installed_pytest_plugins,
 };
-use crate::protocol::TestOutcome;
+use crate::protocol::{DjangoOptions, TestOutcome};
 use crate::reporter::{GithubAnnotator, ReportFlags, TerminalReporter, write_junit_xml};
 use crate::rewrite::rewrite_assertions;
 use crate::worker::{
@@ -172,6 +172,12 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         }
     }
 
+    // Built-in pytest-django flags (`-p no:django` turns the plugin off).
+    let django_opts = cli.django_options(
+        pctx.is_disabled("django"),
+        pctx.is_explicitly_enabled("django"),
+    );
+
     // Resolve custom CLI options (`pytest_addoption`) when unknown flags were supplied on CLI or addopts.
     if !cli.pending_custom_tokens.is_empty() || !addopts_custom.is_empty() {
         let initial_scan = find_initial_conftests_for_addoption(&config, &initial_target_paths);
@@ -184,11 +190,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
         if !cli.pending_custom_tokens.is_empty() {
             if !initial_scan.has_addoption {
-                let bad: Vec<&str> = cli
-                    .extra_args
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect();
+                let bad: Vec<&str> = cli.extra_args.iter().map(|s| s.as_str()).collect();
                 eprintln!("kyto: error: unrecognized arguments: {}", bad.join(" "));
                 return Ok(exit_code::USAGE_ERROR);
             }
@@ -203,6 +205,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 &config,
                 &initial_scan.conftests,
                 &combined_tokens,
+                &django_opts,
                 &interrupted,
             )?;
             if !parsed.ok {
@@ -323,7 +326,14 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         .as_deref()
         .or(config.asyncio_mode.as_deref());
     let effective_anyio_mode = cli.anyio_mode.as_deref().or(config.anyio_mode.as_deref());
-    let async_hints = AsyncDiscoveryHints {
+    let async_hints = DiscoveryHints {
+        django_tags: django_may_be_active(
+            &django_opts,
+            &config,
+            &plugin_scan,
+            &pctx,
+            check_fallback,
+        ),
         asyncio_auto: !asyncio_disabled && effective_asyncio_mode != Some("strict"),
         anyio_auto: !anyio_disabled && effective_anyio_mode == Some("auto"),
         asyncio_disabled,
@@ -477,6 +487,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             xdist_disabled,
             doctest_report,
             doctest_disabled,
+            &django_opts,
             &discovery,
             &cache,
             &interrupted,
@@ -508,6 +519,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             xdist_disabled,
             doctest_report,
             doctest_disabled,
+            &django_opts,
             &discovery,
             &cache,
             discovery_dur,
@@ -554,7 +566,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             config.config_source.as_deref(),
             &py,
             xdist_plan.workers,
-            xdist_plan.distributed.then(|| xdist_plan.dist_mode.as_str()),
+            xdist_plan
+                .distributed
+                .then(|| xdist_plan.dist_mode.as_str()),
             !cli.no_rewrite,
             discovery.total_files_scanned,
             discovery.cache_hits,
@@ -580,11 +594,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     // Set up coverage session & shard directory if `--cov` is enabled
     let cov_session: Option<CoverageSession> = if cli.coverage_enabled() {
         let seq = COV_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let shard_dir = std::env::temp_dir().join(format!(
-            "kyto_cov_{}_{}",
-            std::process::id(),
-            seq
-        ));
+        let shard_dir =
+            std::env::temp_dir().join(format!("kyto_cov_{}_{}", std::process::id(), seq));
         match CoverageSession::from_cli_and_config(&cli, &config, shard_dir) {
             Ok(cs) => Some(cs),
             Err(err) => {
@@ -639,6 +650,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         xdist_disabled,
         doctest_report,
         doctest_disabled,
+        django_opts.clone(),
     )?;
     runtime_cfg.stepwise_start = stepwise_plan.as_ref().and_then(|p| p.start.clone());
     runtime_cfg.has_collection_modifyitems_hook = discovery.has_collection_modifyitems_hook;
@@ -655,7 +667,9 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         report_flags,
     );
 
-    let dist_label = xdist_plan.distributed.then(|| xdist_plan.dist_mode.as_str());
+    let dist_label = xdist_plan
+        .distributed
+        .then(|| xdist_plan.dist_mode.as_str());
     let run_outcome = match run_test_modules(
         &runtime_cfg,
         &discovery.modules,
@@ -826,7 +840,9 @@ fn config_strict_markers(config: &KytoConfig) -> bool {
             _ => None,
         })
     };
-    get("strict_markers").or_else(|| get("strict")).unwrap_or(false)
+    get("strict_markers")
+        .or_else(|| get("strict"))
+        .unwrap_or(false)
 }
 
 /// Marker names known without importing anything: config `markers` plus pytest's own and
@@ -943,4 +959,36 @@ fn github_annotator(
                 && !pctx.is_suppressed(&p.entry_point, &p.dist_name)
         })
         .then_some(annotator)
+}
+
+/// Whether the built-in pytest-django plugin may run (the worker makes the final call).
+/// Without a plugin scan (`--fallback=never`), assume it may.
+fn django_may_be_active(
+    opts: &DjangoOptions,
+    config: &KytoConfig,
+    scan: &PluginScanResult,
+    pctx: &PluginContext,
+    scanned: bool,
+) -> bool {
+    if opts.disabled {
+        return false;
+    }
+    let configured = opts.explicitly_enabled
+        || opts.ds.is_some()
+        || opts.dc.is_some()
+        || ["DJANGO_SETTINGS_MODULE", "DJANGO_CONFIGURATION"]
+            .iter()
+            .any(|k| {
+                config
+                    .ini_values
+                    .get(*k)
+                    .is_some_and(|v| v.as_str() != Some(""))
+            });
+    let installed = !pctx.autoload_disabled
+        && (!scanned
+            || scan
+                .installed
+                .iter()
+                .any(|p| p.dist_name.eq_ignore_ascii_case("pytest-django")));
+    configured || installed
 }

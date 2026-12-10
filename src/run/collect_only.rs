@@ -11,6 +11,7 @@ use crate::cli::{Cli, DoctestReport, XdistPlan};
 use crate::config::KytoConfig;
 use crate::expr::FilterExpr;
 use crate::fallback::{FallbackReason, delegate_to_pytest};
+use crate::protocol::DjangoOptions;
 use crate::worker::{
     ResolvedPython, WorkerFallbackRequired, WorkerInitError, build_worker_runtime_config,
     collect_dynamic_modules, collect_session_modules,
@@ -34,6 +35,7 @@ pub(super) fn run_collect_only(
     xdist_disabled: bool,
     doctest_report: DoctestReport,
     doctest_disabled: bool,
+    django: &DjangoOptions,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     discovery_dur: std::time::Duration,
@@ -88,35 +90,32 @@ pub(super) fn run_collect_only(
             xdist_disabled,
             doctest_report,
             doctest_disabled,
+            django.clone(),
         )?;
-        let session_res = match collect_session_modules(
-            &runtime_cfg,
-            &runnable_mods,
-            cache,
-            interrupted,
-        ) {
-            Ok(r) => r,
-            Err(err) => {
-                if let Some(fb) = err.downcast_ref::<WorkerFallbackRequired>() {
-                    return delegate_to_pytest(
-                        cli,
-                        resolved_py,
-                        pytest_detected,
-                        &FallbackReason::new(fb.reason.clone()),
-                        in_pdb,
-                    );
+        let session_res =
+            match collect_session_modules(&runtime_cfg, &runnable_mods, cache, interrupted) {
+                Ok(r) => r,
+                Err(err) => {
+                    if let Some(fb) = err.downcast_ref::<WorkerFallbackRequired>() {
+                        return delegate_to_pytest(
+                            cli,
+                            resolved_py,
+                            pytest_detected,
+                            &FallbackReason::new(fb.reason.clone()),
+                            in_pdb,
+                        );
+                    }
+                    if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
+                        eprintln!("kyto: error: {}", init_err.message);
+                        return Ok(if init_err.usage_error {
+                            exit_code::USAGE_ERROR
+                        } else {
+                            exit_code::INTERRUPTED_OR_ERROR
+                        });
+                    }
+                    return Err(err);
                 }
-                if let Some(init_err) = err.downcast_ref::<WorkerInitError>() {
-                    eprintln!("kyto: error: {}", init_err.message);
-                    return Ok(if init_err.usage_error {
-                        exit_code::USAGE_ERROR
-                    } else {
-                        exit_code::INTERRUPTED_OR_ERROR
-                    });
-                }
-                return Err(err);
-            }
-        };
+            };
         if interrupted.load(Ordering::SeqCst) {
             return Ok(exit_code::INTERRUPTED_OR_ERROR);
         }
@@ -191,6 +190,7 @@ pub(super) fn run_collect_only(
             xdist_disabled,
             doctest_report,
             doctest_disabled,
+            django.clone(),
         )?;
         match collect_dynamic_modules(&runtime_cfg, &dynamic_mods, cache, interrupted) {
             Ok(r) => r,

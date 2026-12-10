@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Sequence
 from kyto_worker.async_runtime import _warning_cls
 from kyto_worker.config import _KytoConfigObj, _Session
 from kyto_worker.cov_tracer import _KytoCoverageTracer
+from kyto_worker import django_shim
+from kyto_worker.django_plugin import DjangoPlugin, plugin_is_active
 from kyto_worker.filter_expr import _FilterExpr
 from kyto_worker.hooks import _HookManager
 from kyto_worker.options import _Parser
@@ -63,6 +65,12 @@ class _RunnerInitMixin:
                 ini_values=cmd.get("ini_values"),
                 config_file=cmd.get("config_file"),
             )
+            self._django_plugin = _make_django_plugin(
+                self, cmd, bool(os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"))
+            )
+            if self._django_plugin is not None:
+                self._django_plugin.seed_config(self.config_obj)
+                self._django_plugin.initialize(self.config_obj, cmd.get("tokens") or [])
 
             self._load_conftests(cmd.get("conftests", []))
             self.hook_manager.call_hook(
@@ -180,6 +188,9 @@ class _RunnerInitMixin:
             else:
                 self.effective_asyncio_mode = "auto"
 
+            # Built-in `pytest-django`: on when installed, loaded with `-p`, or configured.
+            self._django_plugin = _make_django_plugin(self, cmd, autoload_disabled)
+
             # Rebuild built-in fixtures now that plugin disable flags (`-p no:asyncio`, `-p no:anyio`) are known.
             self.builtin_fixtures = self._make_builtin_fixtures()
 
@@ -233,6 +244,8 @@ class _RunnerInitMixin:
             self.parser = _Parser()
             self.hook_manager = _HookManager()
             self._register_builtin_filter_plugin()
+            if self._django_plugin is not None:
+                self.hook_manager.register_plugin(self._django_plugin, is_builtin=True)
             self.config_obj = _KytoConfigObj(
                 self.rootdir,
                 self.user_cache,
@@ -246,6 +259,10 @@ class _RunnerInitMixin:
             self._seed_xdist_config_options(cmd.get("raw_args") or [])
             self._seed_doctest_config_options()
             self.session = _Session(self.config_obj)
+            if self._django_plugin is not None:
+                # pytest-django sets Django up before conftest.py files are imported.
+                self._django_plugin.seed_config(self.config_obj)
+                self._django_plugin.initialize(self.config_obj, cmd.get("raw_args") or [])
             self._extra_args = list(cmd.get("extra_args", []))
             self._config_filterwarnings = list(cmd.get("filterwarnings", []))
             self._cli_pythonwarnings = list(cmd.get("pythonwarnings", []))
@@ -284,6 +301,8 @@ class _RunnerInitMixin:
                 self._seed_async_config_options()
                 self._seed_xdist_config_options(cmd.get("raw_args") or [])
                 self._seed_doctest_config_options()
+                if self._django_plugin is not None:
+                    self._django_plugin.seed_config(self.config_obj)
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]
@@ -296,6 +315,9 @@ class _RunnerInitMixin:
                 lifo=False,
             )
             self._configured = True
+            if self._django_plugin is not None:
+                # Settings may be configured in a `pytest_configure` hook (`settings.configure()`).
+                self._django_plugin.setup_django()
 
             # Check if pytest_configure dynamically registered plugins with unsupported hooks or hookspecs
             if self._fallback_auto:
@@ -456,3 +478,12 @@ class _RunnerInitMixin:
             {"config": self.config_obj, "start_path": start_path, "startdir": start_path},
         )
         return collapse_header_lines(results or [])
+
+
+def _make_django_plugin(runner: Any, cmd: Dict[str, Any], autoload_disabled: bool) -> Any:
+    """The built-in `pytest-django` plugin, or `None` when it is off for this run."""
+    opts = dict(cmd.get("django") or {})
+    if not plugin_is_active(opts, cmd.get("ini_values") or {}, autoload_disabled):
+        return None
+    django_shim.install()
+    return DjangoPlugin(runner, opts)

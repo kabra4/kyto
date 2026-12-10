@@ -56,7 +56,9 @@ fn merge_module_kind(a: ModuleKind, b: ModuleKind) -> ModuleKind {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct AsyncDiscoveryHints {
+pub struct DiscoveryHints {
+    /// True when built-in pytest-django may run: Django `@tag(...)` on test classes become marks at runtime.
+    pub django_tags: bool,
     /// True when `async def` tests can gain the `asyncio` marker automatically at runtime.
     pub asyncio_auto: bool,
     /// True when `anyio_mode == "auto"` (every `async def` test uses `anyio_backend`).
@@ -73,7 +75,7 @@ pub fn discover_tests(
     m_expr: Option<&FilterExpr>,
     lastfailed_only: Option<&[String]>,
     ignore_rules: &IgnoreRules,
-    async_hints: AsyncDiscoveryHints,
+    async_hints: DiscoveryHints,
     doctest_opts: &DoctestDiscoveryOptions,
     cache: &mut CacheStore,
 ) -> Result<DiscoverySummary> {
@@ -181,7 +183,8 @@ pub fn discover_tests(
 
     // Check stat cache first on main thread, collect misses to parse in parallel via Rayon.
     // Pure doctest modules & doctest textfiles do not need Rust Python-test AST parsing.
-    let mut discoveries: HashMap<PathBuf, FileDiscovery> = HashMap::with_capacity(total_files_scanned);
+    let mut discoveries: HashMap<PathBuf, FileDiscovery> =
+        HashMap::with_capacity(total_files_scanned);
     let mut to_parse: Vec<(PathBuf, String, Option<(u64, u32, u64)>)> = Vec::new();
     let mut cache_hits = 0usize;
 
@@ -412,7 +415,10 @@ pub fn discover_tests(
             };
             if let Some(ref lf_set) = lastfailed_set {
                 let prefix = format!("{rel_path}::");
-                if !lf_set.iter().any(|id| id == &rel_path || id.starts_with(&prefix)) {
+                if !lf_set
+                    .iter()
+                    .any(|id| id == &rel_path || id.starts_with(&prefix))
+                {
                     continue;
                 }
             }
@@ -511,6 +517,7 @@ pub fn discover_tests(
                 && item.is_async
                 && async_hints.asyncio_auto
                 && !item_uses_anyio;
+            let item_can_gain_django_tags = async_hints.django_tags && item.class_name.is_some();
             let uses_param_fx = item_uses_anyio
                 || item_uses_param_policy
                 || (!parametrized_fx_names.is_empty()
@@ -524,9 +531,9 @@ pub fn discover_tests(
 
             // 1. Explicit nodeid selector matching (e.g. `TestCls`, `TestCls::test_a`, `test_a[1-2]`)
             if !explicit_sels.is_empty() {
-                let matches_any_sel = explicit_sels.iter().any(|sel| {
-                    matches_node_selector(&item, sel)
-                });
+                let matches_any_sel = explicit_sels
+                    .iter()
+                    .any(|sel| matches_node_selector(&item, sel));
                 if !matches_any_sel {
                     static_deselected_count += expanded_count;
                     continue;
@@ -551,20 +558,24 @@ pub fn discover_tests(
                     || item.has_dynamic_marks
                     || uses_param_fx
                     || has_conftest_modifyitems_hook
-                    || item_can_gain_asyncio_mark;
+                    || item_can_gain_asyncio_mark
+                    || item_can_gain_django_tags;
                 if !can_have_runtime_marks && !me.eval_markers(&item.markers) {
                     static_deselected_count += expanded_count;
                     continue;
                 }
-                if item_can_gain_asyncio_mark {
+                if item_can_gain_asyncio_mark || item_can_gain_django_tags {
                     needs_runtime = true;
                 }
             }
 
             // 4. Static -k filter (only drop if no parametrize/param-fixture/modifyitems OR all param IDs are known statically)
             if let Some(ke) = k_expr {
-                let markers_lower: Vec<String> =
-                    item.markers.iter().map(|m| m.to_ascii_lowercase()).collect();
+                let markers_lower: Vec<String> = item
+                    .markers
+                    .iter()
+                    .map(|m| m.to_ascii_lowercase())
+                    .collect();
                 if !has_conftest_modifyitems_hook
                     && !item.has_parametrize
                     && !uses_param_fx
@@ -581,7 +592,8 @@ pub fn discover_tests(
                 {
                     if let Some(ref ids) = item.static_param_ids {
                         let any_matches = ids.iter().any(|pid| {
-                            let full = format!("{}[{}]", item.base_nodeid, pid).to_ascii_lowercase();
+                            let full =
+                                format!("{}[{}]", item.base_nodeid, pid).to_ascii_lowercase();
                             ke.eval_keywords(&full, &markers_lower)
                         });
                         if !any_matches {
@@ -707,4 +719,3 @@ pub fn discover_tests(
         fallback_signals,
     })
 }
-

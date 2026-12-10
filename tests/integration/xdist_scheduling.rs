@@ -130,10 +130,8 @@ def test_fn_after(request, worker_id, mod_fx):
     let entries = read_trace(&trace_path);
     assert_eq!(entries.len(), 9, "entries: {entries:?}");
 
-    let by_id: HashMap<&str, &TraceEntry> = entries
-        .iter()
-        .map(|e| (e.nodeid.as_str(), e))
-        .collect();
+    let by_id: HashMap<&str, &TraceEntry> =
+        entries.iter().map(|e| (e.nodeid.as_str(), e)).collect();
 
     // Standalone module functions (even interleaved before & after classes) share ONE worker + module fixture.
     let fn_before = by_id["test_scopes.py::test_fn_before"];
@@ -520,10 +518,8 @@ def test_mod_db_2(log_trace):
 
     let entries = read_trace(&trace_path);
     assert_eq!(entries.len(), 24);
-    let by_id: HashMap<&str, &TraceEntry> = entries
-        .iter()
-        .map(|e| (e.nodeid.as_str(), e))
-        .collect();
+    let by_id: HashMap<&str, &TraceEntry> =
+        entries.iter().map(|e| (e.nodeid.as_str(), e)).collect();
 
     let assert_same_worker = |label: &str, ids: &[&str]| {
         let workers: HashSet<&str> = ids.iter().map(|id| by_id[id].worker_id.as_str()).collect();
@@ -576,7 +572,10 @@ def test_mod_db_2(log_trace):
     );
     assert_same_worker(
         "hook_grp",
-        &["test_a.py::test_hook_target_1", "test_b.py::test_hook_target_2"],
+        &[
+            "test_a.py::test_hook_target_1",
+            "test_b.py::test_hook_target_2",
+        ],
     );
 
     // Every worker shared the exact same testrun_uid.
@@ -647,10 +646,8 @@ def test_unmarked(request, worker_id):
 
     let s_entries = read_trace(&trace_static);
     assert_eq!(s_entries.len(), 6);
-    let s_by_id: HashMap<&str, &TraceEntry> = s_entries
-        .iter()
-        .map(|e| (e.nodeid.as_str(), e))
-        .collect();
+    let s_by_id: HashMap<&str, &TraceEntry> =
+        s_entries.iter().map(|e| (e.nodeid.as_str(), e)).collect();
     assert_eq!(
         s_by_id["test_s1.py::test_shared"].worker_id,
         s_by_id["test_s2.py::test_shared"].worker_id
@@ -747,10 +744,8 @@ def _rec(request, worker_id, delay):
 
     let ws_entries = read_trace(&trace_ws);
     assert_eq!(ws_entries.len(), 8);
-    let ws_by_id: HashMap<&str, &TraceEntry> = ws_entries
-        .iter()
-        .map(|e| (e.nodeid.as_str(), e))
-        .collect();
+    let ws_by_id: HashMap<&str, &TraceEntry> =
+        ws_entries.iter().map(|e| (e.nodeid.as_str(), e)).collect();
     assert_eq!(ws_by_id["test_steal.py::test_ws_0"].worker_id, "gw0");
     // gw1 finished [4,5,6,7] and stole at least [2,3] from gw0's back while gw0 was sleeping on test_ws_0!
     assert_eq!(
@@ -1039,13 +1034,25 @@ def test_other_ok():
         .unwrap();
     let stdout_to = String::from_utf8_lossy(&out_to.stdout);
     assert_eq!(out_to.status.code(), Some(1), "STDOUT:\n{stdout_to}");
-    assert!(stdout_to.contains("1 failed, 3 passed"), "STDOUT:\n{stdout_to}");
-    assert!(stdout_to.contains("test_2_hangs FAILED"), "STDOUT:\n{stdout_to}");
-    assert!(stdout_to.contains("test_3_after PASSED"), "STDOUT:\n{stdout_to}");
+    assert!(
+        stdout_to.contains("1 failed, 3 passed"),
+        "STDOUT:\n{stdout_to}"
+    );
+    assert!(
+        stdout_to.contains("test_2_hangs FAILED"),
+        "STDOUT:\n{stdout_to}"
+    );
+    assert!(
+        stdout_to.contains("test_3_after PASSED"),
+        "STDOUT:\n{stdout_to}"
+    );
     let to_entries = read_trace(&trace_to);
     assert_eq!(to_entries.len(), 2);
     assert_eq!(to_entries[0].worker_id, to_entries[1].worker_id);
-    assert_ne!(to_entries[0].pid, to_entries[1].pid, "expected fresh respawned PID");
+    assert_ne!(
+        to_entries[0].pid, to_entries[1].pid,
+        "expected fresh respawned PID"
+    );
 
     // 2. Import error in a multi-class file under `--dist=loadscope` is reported ONCE (not duplicated).
     let tmp_imp = temp_dir();
@@ -1064,13 +1071,16 @@ class TestBrokenB:
         pass
 "#,
     );
-    write(
-        di,
-        "test_healthy.py",
-        "def test_ok():\n    assert True\n",
-    );
+    write(di, "test_healthy.py", "def test_ok():\n    assert True\n");
     let out_imp = Command::new(kyto_bin())
-        .args(["-n", "2", "--dist=loadscope", "-v", "--no-cache", "--color=no"])
+        .args([
+            "-n",
+            "2",
+            "--dist=loadscope",
+            "-v",
+            "--no-cache",
+            "--color=no",
+        ])
         .arg(di)
         .output()
         .unwrap();
@@ -1129,8 +1139,16 @@ def pytest_terminal_summary(terminalreporter, exitstatus):
         out_cov.status.success(),
         "cov+hooks loadgroup failed:\nSTDOUT:\n{stdout_cov}\nSTDERR:\n{stderr_cov}"
     );
-    assert_eq!(stdout_cov.matches("XDIST_HEADER_MARKER").count(), 1, "{stdout_cov}");
-    assert_eq!(stdout_cov.matches("XDIST_SUMMARY_PASSED=2 EXIT=0").count(), 1, "{stdout_cov}");
+    assert_eq!(
+        stdout_cov.matches("XDIST_HEADER_MARKER").count(),
+        1,
+        "{stdout_cov}"
+    );
+    assert_eq!(
+        stdout_cov.matches("XDIST_SUMMARY_PASSED=2 EXIT=0").count(),
+        1,
+        "{stdout_cov}"
+    );
     assert!(stdout_cov.contains("100.00%"), "STDOUT:\n{stdout_cov}");
 
     // 4. `pytest_terminal_summary` + `pytest_report_header` under `--dist=each -n 2` also print once
@@ -1142,8 +1160,16 @@ def pytest_terminal_summary(terminalreporter, exitstatus):
         .unwrap();
     let stdout_es = String::from_utf8_lossy(&out_each_sum.stdout);
     assert!(out_each_sum.status.success(), "STDOUT:\n{stdout_es}");
-    assert_eq!(stdout_es.matches("XDIST_HEADER_MARKER").count(), 1, "{stdout_es}");
-    assert_eq!(stdout_es.matches("XDIST_SUMMARY_PASSED=4 EXIT=0").count(), 1, "{stdout_es}");
+    assert_eq!(
+        stdout_es.matches("XDIST_HEADER_MARKER").count(),
+        1,
+        "{stdout_es}"
+    );
+    assert_eq!(
+        stdout_es.matches("XDIST_SUMMARY_PASSED=4 EXIT=0").count(),
+        1,
+        "{stdout_es}"
+    );
 }
 
 #[test]
@@ -1207,6 +1233,9 @@ class TestScope:
             out.status.success(),
             "--verify --dist={dist} failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
         );
-        assert!(stdout.contains("all 4 test outcomes match"), "STDOUT:\n{stdout}");
+        assert!(
+            stdout.contains("all 4 test outcomes match"),
+            "STDOUT:\n{stdout}"
+        );
     }
 }

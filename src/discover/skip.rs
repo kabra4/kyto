@@ -10,10 +10,7 @@ pub(super) fn stmt_has_module_level_skip(stmt: &Stmt) -> bool {
         Stmt::FunctionDef(_) | Stmt::ClassDef(_) => false,
         Stmt::Expr(e) => expr_has_module_level_skip(&e.value),
         Stmt::Assign(a) => expr_has_module_level_skip(&a.value),
-        Stmt::AnnAssign(a) => a
-            .value
-            .as_deref()
-            .is_some_and(expr_has_module_level_skip),
+        Stmt::AnnAssign(a) => a.value.as_deref().is_some_and(expr_has_module_level_skip),
         Stmt::AugAssign(a) => expr_has_module_level_skip(&a.value),
         Stmt::Raise(r) => r.exc.as_deref().is_some_and(expr_is_skiptest_raise),
         Stmt::If(s) => {
@@ -77,11 +74,7 @@ fn expr_has_module_level_skip(expr: &Expr) -> bool {
             };
             is_skip_call
                 || expr_has_module_level_skip(&call.func)
-                || call
-                    .arguments
-                    .args
-                    .iter()
-                    .any(expr_has_module_level_skip)
+                || call.arguments.args.iter().any(expr_has_module_level_skip)
                 || call
                     .arguments
                     .keywords
