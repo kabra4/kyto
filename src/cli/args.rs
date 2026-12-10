@@ -149,6 +149,14 @@ pub struct Cli {
     #[arg(long = "fail-on-template-vars")]
     pub fail_on_template_vars: bool,
 
+    /// Django turbo DB pool: content-addressed schema-hash templates, cross-worker cloning, and zero-wait teardown
+    #[arg(long = "fast-db", overrides_with = "no_fast_db")]
+    pub fast_db: bool,
+
+    /// Disable `--fast-db` even if enabled in project config or addopts
+    #[arg(long = "no-fast-db", overrides_with = "fast_db")]
+    pub no_fast_db: bool,
+
     /// Run doctests in all .py modules
     #[arg(long = "doctest-modules")]
     pub doctest_modules: bool,
@@ -626,7 +634,12 @@ impl Cli {
     }
 
     /// Built-in `pytest-django` flags for the worker.
-    pub fn django_options(&self, disabled: bool, explicitly_enabled: bool) -> DjangoOptions {
+    pub fn django_options(
+        &self,
+        disabled: bool,
+        explicitly_enabled: bool,
+        config_fast_db: bool,
+    ) -> DjangoOptions {
         DjangoOptions {
             disabled,
             explicitly_enabled,
@@ -637,6 +650,8 @@ impl Cli {
             nomigrations: self.nomigrations && !self.migrations,
             liveserver: self.liveserver.clone(),
             fail_on_template_vars: self.fail_on_template_vars,
+            fast_db: (self.fast_db || config_fast_db) && !self.no_fast_db,
+            schema_hash: None,
         }
     }
 

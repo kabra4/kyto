@@ -273,6 +273,9 @@ impl KytoConfig {
                 self.junit_duration_report = Some(s.to_string());
             }
         }
+        if let Some(b) = toml_bool(tbl.get("fast_db")) {
+            self.fast_db = b;
+        }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
                 for item in arr {

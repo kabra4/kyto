@@ -107,6 +107,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
     let cli_had_reruns = cli_has_flag(&cli.raw_args, "--reruns") || cli.reruns != 0;
     let cli_had_fallback = cli.fallback.is_some() || cli.no_fallback;
     let cli_had_migrations_flag = cli.nomigrations || cli.migrations;
+    let cli_had_fast_db_flag = cli.fast_db || cli.no_fast_db;
 
     let mut custom_tokens = Vec::new();
     let mut i = 0;
@@ -296,6 +297,18 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                 if !cli_had_migrations_flag {
                     cli.nomigrations = false;
                     cli.migrations = true;
+                }
+            }
+            "--fast-db" => {
+                if !cli_had_fast_db_flag {
+                    cli.fast_db = true;
+                    cli.no_fast_db = false;
+                }
+            }
+            "--no-fast-db" => {
+                if !cli_had_fast_db_flag {
+                    cli.fast_db = false;
+                    cli.no_fast_db = true;
                 }
             }
             "--ds" | "--dc" | "--liveserver" if i + 1 < addopts.len() => {
@@ -1100,33 +1113,44 @@ mod tests {
             ]),
         );
         assert!(custom.is_empty(), "{custom:?}");
-        let opts = cli.django_options(false, false);
+        let opts = cli.django_options(false, false, false);
         assert_eq!(opts.ds.as_deref(), Some("proj.settings"));
         assert_eq!(opts.dc.as_deref(), Some("Dev"));
         assert!(opts.reuse_db && opts.create_db && opts.nomigrations && opts.fail_on_template_vars);
         assert_eq!(opts.liveserver.as_deref(), Some("localhost:8081"));
 
         // CLI values win over addopts; `--migrations` on the CLI beats `--nomigrations` in addopts.
-        let mut cli_ovr = parse_cli(&["--ds", "cli.settings", "--migrations"]);
+        let mut cli_ovr = parse_cli(&["--ds", "cli.settings", "--migrations", "--no-fast-db"]);
         let custom_ovr = apply_addopts(
             &mut cli_ovr,
-            &to_strings(&["--ds=ini.settings", "--no-migrations"]),
+            &to_strings(&["--ds=ini.settings", "--no-migrations", "--fast-db"]),
         );
         assert!(custom_ovr.is_empty());
-        let opts = cli_ovr.django_options(false, false);
+        let opts = cli_ovr.django_options(false, false, true);
         assert_eq!(opts.ds.as_deref(), Some("cli.settings"));
         assert!(!opts.nomigrations);
+        assert!(!opts.fast_db);
 
         // On the CLI the last of `--nomigrations` / `--migrations` wins, like pytest.
         assert!(
             parse_cli(&["--migrations", "--nomigrations"])
-                .django_options(false, false)
+                .django_options(false, false, false)
                 .nomigrations
         );
         assert!(
             !parse_cli(&["--nomigrations", "--migrations"])
-                .django_options(false, false)
+                .django_options(false, false, false)
                 .nomigrations
+        );
+        assert!(
+            parse_cli(&["--no-fast-db", "--fast-db"])
+                .django_options(false, false, false)
+                .fast_db
+        );
+        assert!(
+            !parse_cli(&["--fast-db", "--no-fast-db"])
+                .django_options(false, false, true)
+                .fast_db
         );
     }
 

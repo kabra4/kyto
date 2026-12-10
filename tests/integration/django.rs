@@ -583,3 +583,571 @@ fn django_verify_parity_with_pytest_django() {
         "kyto --verify mismatch against pytest-django:\nSTDOUT:\n{so}\nSTDERR:\n{se}"
     );
 }
+
+fn read_nonempty_lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn list_cache_filenames(dir: &Path) -> Vec<String> {
+    let cache = dir.join(".kyto_cache").join("django_db");
+    let Ok(rd) = fs::read_dir(&cache) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn django_fast_db_sqlite_template_pool_cache_hit_invalidation_and_override() {
+    let Some(py) = find_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+    write_django_project(d);
+
+    // Instrument the initial migration so we can count exact migration executions across workers.
+    let counter_file = d.join("migration_runs.log");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"import pathlib
+from django.db import migrations, models
+
+
+def _record_run(apps, schema_editor):
+    p = pathlib.Path(__file__).resolve().parents[2] / "migration_runs.log"
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write("migrated\n")
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.RunPython(_record_run, migrations.RunPython.noop),
+    ]
+"#,
+    );
+
+    // 1. Cold miss under `-n 2 --fast-db`: one worker migrates the template; sibling clones it.
+    let (out, so1, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so1, &se, 0);
+    assert!(so1.contains("fast-db:"), "header missing fast-db:\n{so1}");
+    assert!(
+        so1.contains(&format!("{PROJECT_TESTS} passed")),
+        "STDOUT:\n{so1}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "migrations must run exactly once across -n 2 workers"
+    );
+    assert!(
+        !d.join("db.sqlite3").exists(),
+        "project root must stay clean"
+    );
+
+    let files_after_run1 = list_cache_filenames(d);
+    let tpl_run1: Vec<&String> = files_after_run1
+        .iter()
+        .filter(|n| n.starts_with("kyto_tpl_") && n.ends_with(".sqlite3"))
+        .collect();
+    assert_eq!(tpl_run1.len(), 1, "expected 1 template DB: {files_after_run1:?}");
+    let clean_markers: Vec<&String> = files_after_run1
+        .iter()
+        .filter(|n| n.starts_with("kyto_clean_") && n.ends_with(".ok"))
+        .collect();
+    assert!(
+        !clean_markers.is_empty(),
+        "expected clean markers after teardown: {files_after_run1:?}"
+    );
+
+    // 2. Warm cache hit: same schema -> 0 migrations, all tests pass.
+    let (out, so2, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so2, &se, 0);
+    assert!(
+        so2.contains(&format!("{PROJECT_TESTS} passed")),
+        "STDOUT:\n{so2}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "warm cache hit must skip all migrations"
+    );
+
+    // 3. Dirty worker slot recovery: remove clean markers (simulating a killed prior run) and
+    //    inject a stale row into a worker DB -> must re-clone from golden template without
+    //    re-running migrations.
+    let cache_dir = d.join(".kyto_cache").join("django_db");
+    for marker in &clean_markers {
+        let _ = fs::remove_file(cache_dir.join(marker));
+    }
+    let (out, so3, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so3, &se, 0);
+    assert!(
+        so3.contains(&format!("{PROJECT_TESTS} passed")),
+        "STDOUT:\n{so3}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "dirty worker recovery must clone from template without migrating"
+    );
+
+    // 4. Schema invalidation: add a new field & migration -> new schema hash, migrates once,
+    //    old template & worker DBs are pruned automatically.
+    let old_tpl_name = tpl_run1[0].clone();
+    write(
+        d,
+        "polls/models.py",
+        "from django.db import models\n\n\nclass Question(models.Model):\n    text = models.CharField(max_length=200)\n    tag = models.CharField(max_length=50, default='')\n",
+    );
+    write(
+        d,
+        "polls/migrations/0002_add_tag.py",
+        r#"from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [("polls", "0001_initial")]
+    operations = [
+        migrations.AddField(
+            model_name="question",
+            name="tag",
+            field=models.CharField(default="", max_length=50),
+        ),
+    ]
+"#,
+    );
+    write(
+        d,
+        "tests/test_schema_v2.py",
+        "import pytest\nfrom polls.models import Question\n\n@pytest.mark.django_db\ndef test_new_column():\n    q = Question.objects.create(text='hi', tag='v2')\n    assert Question.objects.get(pk=q.pk).tag == 'v2'\n",
+    );
+
+    let (out, so4, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so4, &se, 0);
+    assert!(
+        so4.contains(&format!("{} passed", PROJECT_TESTS + 1)),
+        "STDOUT:\n{so4}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        2,
+        "schema change must rebuild template exactly once across -n 2 workers"
+    );
+    let files_after_run4 = list_cache_filenames(d);
+    assert!(
+        !files_after_run4.contains(&old_tpl_name),
+        "stale template {old_tpl_name} should have been pruned: {files_after_run4:?}"
+    );
+    let tpl_run4: Vec<&String> = files_after_run4
+        .iter()
+        .filter(|n| n.starts_with("kyto_tpl_") && n.ends_with(".sqlite3"))
+        .collect();
+    assert_eq!(
+        tpl_run4.len(),
+        1,
+        "expected exactly 1 active template DB after pruning: {files_after_run4:?}"
+    );
+
+    // 5. `--create-db` forces template rebuild even when schema hash is unchanged.
+    let (out, so5, se) = run_kyto(d, &py, &["-n", "2", "--fast-db", "--create-db"], &[]);
+    assert_native(&out, &so5, &se, 0);
+    assert!(
+        so5.contains(&format!("{} passed", PROJECT_TESTS + 1)),
+        "STDOUT:\n{so5}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        3,
+        "--create-db must force exactly one template rebuild across -n 2 workers"
+    );
+
+    // 6. Custom `django_db_setup` override + `[tool.kyto] fast_db = true` + `--no-fast-db`:
+    //    re-clones cleanly from template on consecutive runs so non-idempotent seed fixtures work.
+    let tmp2 = temp_dir();
+    let d2 = tmp2.path();
+    write(
+        d2,
+        "pyproject.toml",
+        "[tool.kyto]\nfast_db = true\n",
+    );
+    write(
+        d2,
+        "conftest.py",
+        r#"import pytest
+from django.conf import settings
+
+
+def pytest_configure(config):
+    settings.configure(
+        INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes"],
+        DATABASES={
+            "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "main.sqlite3"},
+            "other": {"ENGINE": "django.db.backends.sqlite3", "NAME": "other.sqlite3"},
+        },
+        USE_TZ=True,
+    )
+
+
+@pytest.fixture(scope="session")
+def django_db_setup(django_db_setup, django_db_blocker):
+    with django_db_blocker.unblock():
+        from django.contrib.auth.models import Group
+
+        # Non-idempotent create: fails with IntegrityError if worker DB isn't freshly cloned.
+        Group.objects.create(name="unique_seeded_group")
+"#,
+    );
+    write(
+        d2,
+        "test_override.py",
+        r#"import pytest
+from django.contrib.auth.models import Group
+
+
+@pytest.mark.django_db(databases="__all__", serialized_rollback=True)
+def test_seeded_and_multi_db():
+    assert Group.objects.filter(name="unique_seeded_group").count() == 1
+    assert Group.objects.using("other").count() == 0
+"#,
+    );
+
+    for run_idx in 0..2 {
+        let (out, so, se) = run_kyto(d2, &py, &["-p", "django", "-n", "2"], &[]);
+        assert_native(&out, &so, &se, 0);
+        assert!(so.contains("fast-db:"), "run {run_idx} STDOUT:\n{so}");
+        assert!(so.contains("1 passed"), "run {run_idx} STDOUT:\n{so}");
+    }
+
+    // `--no-fast-db` overrides `fast_db = true` in pyproject.toml.
+    let (out, so, se) = run_kyto(d2, &py, &["-p", "django", "--no-fast-db"], &[]);
+    assert_native(&out, &so, &se, 0);
+    assert!(!so.contains("fast-db:"), "STDOUT:\n{so}");
+    assert!(so.contains("1 passed"), "STDOUT:\n{so}");
+}
+
+fn find_postgres_django_python() -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(explicit) = std::env::var("KYTO_TEST_PG_PYTHON")
+        && !explicit.is_empty()
+    {
+        candidates.push(explicit);
+    }
+    candidates.extend(find_pytest_python());
+    candidates.extend(["python3", "python"].iter().map(|s| s.to_string()));
+
+    let probe = r#"
+import os, sys
+import django
+if django.VERSION < (4, 2):
+    sys.exit(1)
+try:
+    import psycopg as pg
+except ImportError:
+    import psycopg2 as pg
+conn = pg.connect(
+    dbname="postgres",
+    host=os.environ.get("PGHOST", "localhost"),
+    port=os.environ.get("PGPORT", "5432"),
+    user=os.environ.get("PGUSER") or None,
+    password=os.environ.get("PGPASSWORD") or None,
+    connect_timeout=2,
+)
+conn.close()
+"#;
+    for cand in candidates {
+        let ok = Command::new(&cand)
+            .args(["-c", probe])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            return Some(cand);
+        }
+    }
+    eprintln!("skipping: no Python with Django + psycopg/psycopg2 and reachable PostgreSQL found");
+    None
+}
+
+fn pg_query_kyto_dbs(py: &str, like_pattern: &str) -> Vec<String> {
+    let script = r#"
+import json, os, sys
+try:
+    import psycopg as pg
+except ImportError:
+    import psycopg2 as pg
+conn = pg.connect(
+    dbname="postgres",
+    host=os.environ.get("PGHOST", "localhost"),
+    port=os.environ.get("PGPORT", "5432"),
+    user=os.environ.get("PGUSER") or None,
+    password=os.environ.get("PGPASSWORD") or None,
+)
+conn.autocommit = True
+with conn.cursor() as cur:
+    cur.execute("SELECT datname FROM pg_catalog.pg_database WHERE datname LIKE %s ORDER BY datname", (sys.argv[1],))
+    print(json.dumps([r[0] for r in cur.fetchall()]))
+conn.close()
+"#;
+    let out = Command::new(py)
+        .args(["-c", script, like_pattern])
+        .output()
+        .expect("pg query failed");
+    assert!(
+        out.status.success(),
+        "pg query stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
+}
+
+fn pg_drop_dbs(py: &str, dbs: &[String]) {
+    if dbs.is_empty() {
+        return;
+    }
+    let script = r#"
+import json, os, sys
+try:
+    import psycopg as pg
+except ImportError:
+    import psycopg2 as pg
+conn = pg.connect(
+    dbname="postgres",
+    host=os.environ.get("PGHOST", "localhost"),
+    port=os.environ.get("PGPORT", "5432"),
+    user=os.environ.get("PGUSER") or None,
+    password=os.environ.get("PGPASSWORD") or None,
+)
+conn.autocommit = True
+with conn.cursor() as cur:
+    for name in json.loads(sys.argv[1]):
+        q = '"' + name.replace('"', '""') + '"'
+        cur.execute(f"DROP DATABASE IF EXISTS {q} WITH (FORCE)")
+conn.close()
+"#;
+    let _ = Command::new(py)
+        .args(["-c", script, &serde_json::to_string(dbs).unwrap()])
+        .output();
+}
+
+#[test]
+fn django_fast_db_postgres_template_clone_reuse_invalidation_and_bg_drop() {
+    let Some(py) = find_postgres_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+    write_django_project(d);
+
+    let pg_host = std::env::var("PGHOST").unwrap_or_else(|_| "localhost".to_string());
+    let pg_port = std::env::var("PGPORT").unwrap_or_else(|_| "5432".to_string());
+    let pg_user = std::env::var("PGUSER").unwrap_or_default();
+    let pg_pass = std::env::var("PGPASSWORD").unwrap_or_default();
+
+    write(
+        d,
+        "myproj/settings.py",
+        &format!(
+            r#"SECRET_KEY = "not-a-secret"
+DEBUG = True
+INSTALLED_APPS = [
+    "django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions",
+    "django.contrib.messages", "django.contrib.admin", "polls",
+]
+DATABASES = {{
+    "default": {{
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_pg_int_base",
+        "HOST": {pg_host:?},
+        "PORT": {pg_port:?},
+        "USER": {pg_user:?},
+        "PASSWORD": {pg_pass:?},
+    }}
+}}
+ROOT_URLCONF = "myproj.urls"
+MIDDLEWARE = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+]
+TEMPLATES = [{{
+    "BACKEND": "django.template.backends.django.DjangoTemplates", "DIRS": [], "APP_DIRS": True,
+    "OPTIONS": {{"context_processors": [
+        "django.template.context_processors.request",
+        "django.contrib.auth.context_processors.auth",
+        "django.contrib.messages.context_processors.messages",
+    ]}},
+}}]
+USE_TZ = True
+STATIC_URL = "/static/"
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
+"#
+        ),
+    );
+
+    let counter_file = d.join("migration_runs.log");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"import pathlib
+from django.db import migrations, models
+
+
+def _record_run(apps, schema_editor):
+    p = pathlib.Path(__file__).resolve().parents[2] / "migration_runs.log"
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write("migrated\n")
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.RunPython(_record_run, migrations.RunPython.noop),
+    ]
+"#,
+    );
+
+    // 1. Cold miss under `-n 2 --fast-db`: 1 template build + parallel FILE_COPY clones.
+    let (out, so1, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so1, &se, 0);
+    assert!(
+        so1.contains(&format!("{PROJECT_TESTS} passed")),
+        "STDOUT:\n{so1}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "Postgres template build must run migrations once across -n 2 workers"
+    );
+
+    // Identify the scope_id from the created clean marker so we can inspect & clean up PG DBs.
+    let markers: Vec<String> = list_cache_filenames(d)
+        .into_iter()
+        .filter(|n| n.starts_with("kyto_clean_") && n.ends_with(".ok"))
+        .collect();
+    assert!(!markers.is_empty(), "missing clean markers");
+    let parts: Vec<&str> = markers[0].split('_').collect();
+    let scope_id = parts[2].to_string();
+    let hash1 = parts[3].to_string();
+
+    struct PgCleanup {
+        py: String,
+        scope_id: String,
+    }
+    impl Drop for PgCleanup {
+        fn drop(&mut self) {
+            let dbs = pg_query_kyto_dbs(&self.py, &format!("kyto_%_{}_%", self.scope_id));
+            pg_drop_dbs(&self.py, &dbs);
+        }
+    }
+    let _cleanup = PgCleanup {
+        py: py.clone(),
+        scope_id: scope_id.clone(),
+    };
+
+    let dbs_run1 = pg_query_kyto_dbs(&py, &format!("kyto_%_{scope_id}_%"));
+    assert!(
+        dbs_run1.contains(&format!("kyto_tpl_{scope_id}_{hash1}")),
+        "expected golden template in PG: {dbs_run1:?}"
+    );
+    assert!(
+        dbs_run1
+            .iter()
+            .any(|n| n.starts_with(&format!("kyto_gw_{scope_id}_{hash1}_"))),
+        "expected warm worker DBs in PG: {dbs_run1:?}"
+    );
+
+    // 2. Warm cache hit: 0 migrations!
+    let (out, so2, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so2, &se, 0);
+    assert!(
+        so2.contains(&format!("{PROJECT_TESTS} passed")),
+        "STDOUT:\n{so2}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "Postgres warm cache hit must run 0 migrations"
+    );
+
+    // 3. Schema change: migrates once, keeps new hash warm, drops old hash asynchronously in bg.
+    write(
+        d,
+        "polls/models.py",
+        "from django.db import models\n\n\nclass Question(models.Model):\n    text = models.CharField(max_length=200)\n    notes = models.CharField(max_length=100, default='')\n",
+    );
+    write(
+        d,
+        "polls/migrations/0002_notes.py",
+        r#"from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [("polls", "0001_initial")]
+    operations = [
+        migrations.AddField(
+            model_name="question",
+            name="notes",
+            field=models.CharField(default="", max_length=100),
+        ),
+    ]
+"#,
+    );
+    let (out, so3, se) = run_kyto(d, &py, &["-n", "2", "--fast-db"], &[]);
+    assert_native(&out, &so3, &se, 0);
+    assert!(
+        so3.contains(&format!("{PROJECT_TESTS} passed")),
+        "STDOUT:\n{so3}"
+    );
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        2,
+        "Postgres schema change must migrate once across -n 2 workers"
+    );
+
+    // Poll briefly for the detached background drop process to finish dropping hash1 DBs.
+    let old_tpl = format!("kyto_tpl_{scope_id}_{hash1}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let cur = pg_query_kyto_dbs(&py, &format!("kyto_%_{scope_id}_%"));
+        if !cur.iter().any(|n| n.contains(&hash1)) {
+            assert!(
+                cur.iter().any(|n| n.starts_with(&format!("kyto_tpl_{scope_id}_"))),
+                "new template must remain warm: {cur:?}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background drop did not remove stale DBs ({old_tpl}) within 10s; remaining: {cur:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}

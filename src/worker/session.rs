@@ -11,6 +11,7 @@ use crate::protocol::{
 };
 
 use super::config::WorkerRuntimeConfig;
+use super::django_db::DjangoDbCoordinator;
 use super::process::{ReadEventResult, WorkerProcess};
 use super::results::{
     RunOutcome, compute_exitstatus, make_crash_record, make_timeout_record, summary_results,
@@ -64,6 +65,7 @@ where
     let mut hit_maxfail = false;
     let mut retries_for_crash = 0usize;
     let mut strict_tracking = cfg.timeout.is_some();
+    let db_coord = DjangoDbCoordinator::new();
 
     'session_loop: loop {
         if hit_maxfail || interrupted.load(Ordering::SeqCst) {
@@ -142,6 +144,22 @@ where
                 Ok(ReadEventResult::Event(WorkerEvent::PdbExit)) => {
                     worker_in_pdb = false;
                     in_pdb.store(false, Ordering::SeqCst);
+                    if let Some((nid, _)) = active_test.take() {
+                        active_test = Some((nid, Instant::now()));
+                    }
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::DjangoDbAcquire { key, scope_id })) => {
+                    let grant = db_coord.acquire(0, &key, &scope_id, &interrupted);
+                    let _ = worker.send_cmd(&HostCommand::DjangoDbGrant {
+                        role: grant.role,
+                        prune_stale: grant.prune_stale,
+                    });
+                    if let Some((nid, _)) = active_test.take() {
+                        active_test = Some((nid, Instant::now()));
+                    }
+                }
+                Ok(ReadEventResult::Event(WorkerEvent::DjangoDbBuilt { key, ok })) => {
+                    db_coord.complete(&key, ok);
                     if let Some((nid, _)) = active_test.take() {
                         active_test = Some((nid, Instant::now()));
                     }

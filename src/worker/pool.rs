@@ -19,6 +19,7 @@ use crate::protocol::{
 };
 
 use super::config::WorkerRuntimeConfig;
+use super::django_db::{DjangoDbCoordinator, WorkerCoordGuard};
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
 use super::process::{ReadEventResult, ScheduleCollectionOutput, WorkerProcess};
 use super::results::{
@@ -392,6 +393,7 @@ where
     let on_live_log_ref = &on_live_log;
     let on_pdb_enter_ref = &on_pdb_enter;
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let db_coord = DjangoDbCoordinator::new();
 
     if let Some(ctrl) = controller.as_mut() {
         if !ctrl.init_warnings.is_empty() {
@@ -433,6 +435,7 @@ where
             let in_pdb = Arc::clone(&in_pdb);
             let runtime_info = Arc::clone(&runtime_info);
             let first_err = Arc::clone(&first_err);
+            let db_coord = Arc::clone(&db_coord);
             let worker_id = if cfg.is_xdist_worker {
                 format!("gw{widx}")
             } else {
@@ -440,6 +443,7 @@ where
             };
 
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
+                let _coord_guard = WorkerCoordGuard::new(Arc::clone(&db_coord), widx);
                 let mut worker = match WorkerProcess::spawn_xdist_worker(
                     cfg,
                     worker_script,
@@ -592,6 +596,29 @@ where
                                         active_test = Some((nid, Instant::now()));
                                     }
                                 }
+                                Ok(ReadEventResult::Event(WorkerEvent::DjangoDbAcquire {
+                                    key,
+                                    scope_id,
+                                })) => {
+                                    let grant =
+                                        db_coord.acquire(widx, &key, &scope_id, &interrupted);
+                                    let _ = worker.send_cmd(&HostCommand::DjangoDbGrant {
+                                        role: grant.role,
+                                        prune_stale: grant.prune_stale,
+                                    });
+                                    if let Some((nid, _)) = active_test.take() {
+                                        active_test = Some((nid, Instant::now()));
+                                    }
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::DjangoDbBuilt {
+                                    key,
+                                    ok,
+                                })) => {
+                                    db_coord.complete(&key, ok);
+                                    if let Some((nid, _)) = active_test.take() {
+                                        active_test = Some((nid, Instant::now()));
+                                    }
+                                }
                                 Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
                                     if !rec.is_subtest {
                                         active_test = None;
@@ -642,6 +669,7 @@ where
                                     break 'module_loop;
                                 }
                                 Ok(ReadEventResult::Timeout) => {
+                                    db_coord.release_worker(widx);
                                     let timed_out_id = active_test
                                         .take()
                                         .map(|(id, _)| id)
@@ -687,6 +715,7 @@ where
                                     continue 'module_loop;
                                 }
                                 Ok(ReadEventResult::Eof) | Err(_) => {
+                                    db_coord.release_worker(widx);
                                     if interrupted.load(Ordering::SeqCst) {
                                         worker.kill_and_wait();
                                         break 'module_loop;
@@ -846,6 +875,7 @@ where
     let stop_flag = Arc::new(AtomicBool::new(false));
     let runtime_info: RuntimeInfoSlot = Arc::new(Mutex::new(None));
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let db_coord = DjangoDbCoordinator::new();
     let on_ready_ref = &on_ready;
     let on_result_ref = &on_result;
     let on_live_log_ref = &on_live_log;
@@ -890,9 +920,11 @@ where
             let in_pdb = Arc::clone(&in_pdb);
             let runtime_info = Arc::clone(&runtime_info);
             let first_err = Arc::clone(&first_err);
+            let db_coord = Arc::clone(&db_coord);
             let worker_id = format!("gw{widx}");
 
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
+                let _coord_guard = WorkerCoordGuard::new(Arc::clone(&db_coord), widx);
                 let mut worker = match WorkerProcess::spawn_xdist_worker(
                     cfg,
                     worker_script,
@@ -1027,6 +1059,25 @@ where
                                     active_test = Some((nid, Instant::now()));
                                 }
                             }
+                            Ok(ReadEventResult::Event(WorkerEvent::DjangoDbAcquire {
+                                key,
+                                scope_id,
+                            })) => {
+                                let grant = db_coord.acquire(widx, &key, &scope_id, &interrupted);
+                                let _ = worker.send_cmd(&HostCommand::DjangoDbGrant {
+                                    role: grant.role,
+                                    prune_stale: grant.prune_stale,
+                                });
+                                if let Some((nid, _)) = active_test.take() {
+                                    active_test = Some((nid, Instant::now()));
+                                }
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::DjangoDbBuilt { key, ok })) => {
+                                db_coord.complete(&key, ok);
+                                if let Some((nid, _)) = active_test.take() {
+                                    active_test = Some((nid, Instant::now()));
+                                }
+                            }
                             Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
                                 if !rec.is_subtest {
                                     active_test = None;
@@ -1078,6 +1129,7 @@ where
                                 break 'session_loop;
                             }
                             Ok(ReadEventResult::Timeout) => {
+                                db_coord.release_worker(widx);
                                 let timed_out_id = active_test
                                     .take()
                                     .map(|(id, _)| id)
@@ -1123,6 +1175,7 @@ where
                                 continue 'session_loop;
                             }
                             Ok(ReadEventResult::Eof) | Err(_) => {
+                                db_coord.release_worker(widx);
                                 if interrupted.load(Ordering::SeqCst) {
                                     worker.kill_and_wait();
                                     break 'session_loop;
@@ -1849,6 +1902,7 @@ where
         }
     }
 
+    let db_coord = DjangoDbCoordinator::new();
     let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(num_workers);
         for widx in 0..num_workers {
@@ -1867,9 +1921,11 @@ where
             let in_pdb = Arc::clone(&in_pdb);
             let runtime_info = Arc::clone(&runtime_info);
             let first_err = Arc::clone(&first_err);
+            let db_coord = Arc::clone(&db_coord);
             let worker_id = format!("gw{widx}");
 
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
+                let _coord_guard = WorkerCoordGuard::new(Arc::clone(&db_coord), widx);
                 let (mut worker, mut sent_modules, mut session_loaded) = match taken_pre {
                     Some(pre) => (pre.process, pre.sent_modules, pre.session_loaded),
                     None => match WorkerProcess::spawn_xdist_worker(
@@ -2077,6 +2133,29 @@ where
                                         active_test = Some((nid, Instant::now()));
                                     }
                                 }
+                                Ok(ReadEventResult::Event(WorkerEvent::DjangoDbAcquire {
+                                    key,
+                                    scope_id,
+                                })) => {
+                                    let grant =
+                                        db_coord.acquire(widx, &key, &scope_id, &interrupted);
+                                    let _ = worker.send_cmd(&HostCommand::DjangoDbGrant {
+                                        role: grant.role,
+                                        prune_stale: grant.prune_stale,
+                                    });
+                                    if let Some((nid, _)) = active_test.take() {
+                                        active_test = Some((nid, Instant::now()));
+                                    }
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::DjangoDbBuilt {
+                                    key,
+                                    ok,
+                                })) => {
+                                    db_coord.complete(&key, ok);
+                                    if let Some((nid, _)) = active_test.take() {
+                                        active_test = Some((nid, Instant::now()));
+                                    }
+                                }
                                 Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
                                     if rec.phase == "collect" {
                                         let is_new = reported_collect_mods
@@ -2146,6 +2225,7 @@ where
                                     break 'unit_loop;
                                 }
                                 Ok(ReadEventResult::Timeout) => {
+                                    db_coord.release_worker(widx);
                                     let had_active = active_test.is_some();
                                     let timed_out_id = active_test
                                         .take()
@@ -2197,6 +2277,7 @@ where
                                     continue 'unit_loop;
                                 }
                                 Ok(ReadEventResult::Eof) | Err(_) => {
+                                    db_coord.release_worker(widx);
                                     if interrupted.load(Ordering::SeqCst) {
                                         worker.kill_and_wait();
                                         break 'unit_loop;

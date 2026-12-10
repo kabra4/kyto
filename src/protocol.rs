@@ -43,6 +43,12 @@ pub struct DjangoOptions {
     pub liveserver: Option<String>,
     #[serde(default)]
     pub fail_on_template_vars: bool,
+    /// `--fast-db` / `[tool.kyto] fast_db = true`: content-addressed schema-hash template DB pool.
+    #[serde(default)]
+    pub fast_db: bool,
+    /// Rust-computed `blake3` hash of Django migrations/models/settings/config (when `fast_db`).
+    #[serde(default)]
+    pub schema_hash: Option<String>,
 }
 
 /// Built-in `pytest-recording` / `pytest-vcr` for the worker.
@@ -388,6 +394,13 @@ pub enum HostCommand {
     LogReport {
         report: LogReportRecord,
     },
+    /// Response to `WorkerEvent::DjangoDbAcquire`: tells the worker whether to build the golden
+    /// template DB, clone/reuse it, or fall back to standard Django setup.
+    DjangoDbGrant {
+        role: String,
+        #[serde(default)]
+        prune_stale: bool,
+    },
     TeardownSession {
         #[serde(default)]
         exitstatus: i32,
@@ -637,6 +650,16 @@ pub enum WorkerEvent {
     },
     PdbEnter,
     PdbExit,
+    /// Worker requesting permission to build or clone a `--fast-db` golden template database.
+    DjangoDbAcquire {
+        key: String,
+        scope_id: String,
+    },
+    /// Builder worker reporting whether creating the golden template database succeeded.
+    DjangoDbBuilt {
+        key: String,
+        ok: bool,
+    },
     ModuleDone {
         rel_path: String,
         deselected: usize,

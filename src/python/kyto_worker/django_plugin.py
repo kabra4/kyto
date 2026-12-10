@@ -394,12 +394,24 @@ def _tryfirst(fn: Callable[..., Any]) -> Callable[..., Any]:
 class _DbState:
     """Test databases created by the built-in `django_db_setup` (extended lazily per test)."""
 
-    def __init__(self, verbosity: int, setup_kwargs: Dict[str, Any]) -> None:
+    def __init__(
+        self,
+        verbosity: int,
+        setup_kwargs: Dict[str, Any],
+        *,
+        fast_db: bool = False,
+        force_rebuild: bool = False,
+        has_custom_setup: bool = False,
+    ) -> None:
         self.verbosity = verbosity
         self.setup_kwargs = setup_kwargs
+        self.fast_db = fast_db
+        self.force_rebuild = force_rebuild
+        self.has_custom_setup = has_custom_setup
         self.aliases: Set[str] = set()
         self.serialized: Set[str] = set()
         self.configs: List[Any] = []
+        self.fast_entries: List[Any] = []
 
 
 class DjangoPlugin:
@@ -408,9 +420,28 @@ class DjangoPlugin:
     def __init__(self, runner: Any, opts: Dict[str, Any]) -> None:
         self.runner = runner
         self.opts = dict(opts or {})
+        self.fast_db = bool(self.opts.get("fast_db"))
         self.blocker = DjangoDbBlocker(_ispytest=True)
         self.report_header: List[str] = []
         self.db_state: Optional[_DbState] = None
+        self._base_db_names: Dict[str, str] = {}
+
+    def _snapshot_base_db_names(self) -> None:
+        if self._base_db_names:
+            return
+        from django.conf import settings as dj_settings
+
+        for alias, db_settings in dj_settings.DATABASES.items():
+            test_name = (db_settings.get("TEST") or {}).get("NAME")
+            name = test_name or db_settings.get("NAME") or ""
+            self._base_db_names[alias] = str(name)
+
+    def base_db_name(self, alias: str, conn: Any) -> str:
+        if alias in self._base_db_names:
+            return self._base_db_names[alias]
+        sd = conn.settings_dict
+        test_name = (sd.get("TEST") or {}).get("NAME")
+        return str(test_name or sd.get("NAME") or "")
 
     # ---- Startup (pytest-django's `pytest_load_initial_conftests` + `pytest_configure`) ----
 
@@ -516,6 +547,9 @@ class DjangoPlugin:
             import django
 
             header.insert(0, f"version: {django.get_version()}")
+        if self.fast_db and header:
+            sh = self.opts.get("schema_hash")
+            header.append(f"fast-db: {sh[:8]}" if sh else "fast-db: on")
         if header:
             return ["django: " + ", ".join(header)]
         return None
@@ -608,6 +642,20 @@ class DjangoPlugin:
         to_serialize = (needed - state.serialized) if serialize else set()
         if not missing and not to_serialize:
             return
+        if state.fast_db:
+            from kyto_worker.django_fast_db import prepare_fast_db_aliases
+
+            with self.blocker.unblock():
+                prepare_fast_db_aliases(
+                    self,
+                    state,
+                    needed,
+                    to_serialize,
+                    verbosity=state.verbosity,
+                    force_rebuild=state.force_rebuild,
+                    has_custom_setup=state.has_custom_setup,
+                )
+            return
         from django.db import connections
 
         with self.blocker.unblock():
@@ -662,12 +710,14 @@ class DjangoPlugin:
 
         def django_db_modify_db_settings_tox_suffix():
             skip_if_no_django()
+            plugin._snapshot_base_db_names()
             tox_environment = os.getenv("TOX_PARALLEL_ENV")
             if tox_environment:
                 _set_suffix_to_test_databases(suffix=tox_environment)
 
         def django_db_modify_db_settings_xdist_suffix(request: _FixtureRequest):
             skip_if_no_django()
+            plugin._snapshot_base_db_names()
             xdist_suffix = (getattr(request.config, "workerinput", None) or {}).get("workerid")
             if xdist_suffix:
                 _set_suffix_to_test_databases(suffix=xdist_suffix)
@@ -711,8 +761,58 @@ class DjangoPlugin:
             if django_db_keepdb and not django_db_createdb:
                 setup_kwargs["keepdb"] = True
             verbosity = int(getattr(request.config.option, "verbose", 0) or 0)
-            state = _DbState(verbosity, setup_kwargs)
             aliases, serialized_aliases = _get_databases_for_setup(plugin.known_nodes(request.node))
+            if plugin.fast_db:
+                from kyto_worker.django_fast_db import prepare_fast_db_aliases, teardown_fast_dbs
+
+                plugin._snapshot_base_db_names()
+                setup_kwargs["nomigrations"] = not django_db_use_migrations
+                has_custom_setup = (
+                    len(plugin.runner._current_fixture_map.get("django_db_setup", ())) > 1
+                )
+                state = _DbState(
+                    verbosity,
+                    setup_kwargs,
+                    fast_db=True,
+                    force_rebuild=bool(django_db_createdb),
+                    has_custom_setup=has_custom_setup,
+                )
+                with django_db_blocker.unblock():
+                    prepare_fast_db_aliases(
+                        plugin,
+                        state,
+                        aliases,
+                        serialized_aliases,
+                        verbosity=verbosity,
+                        force_rebuild=state.force_rebuild,
+                        has_custom_setup=has_custom_setup,
+                    )
+                plugin.db_state = state
+                yield
+                plugin.db_state = None
+                with django_db_blocker.unblock():
+                    try:
+                        teardown_fast_dbs(state)
+                    except Exception as exc:  # noqa: BLE001
+                        warnings.warn(
+                            _pytest_warning(
+                                f"Error when trying to teardown fast test databases: {exc!r}"
+                            ),
+                            stacklevel=1,
+                        )
+                    if state.configs and not django_db_keepdb:
+                        try:
+                            teardown_databases(state.configs, verbosity=verbosity)
+                        except Exception as exc:  # noqa: BLE001
+                            warnings.warn(
+                                _pytest_warning(
+                                    f"Error when trying to teardown test databases: {exc!r}"
+                                ),
+                                stacklevel=1,
+                            )
+                return
+
+            state = _DbState(verbosity, setup_kwargs)
             with django_db_blocker.unblock():
                 state.configs.extend(
                     setup_databases(

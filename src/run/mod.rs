@@ -327,9 +327,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
 
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
-    let django_opts = cli.django_options(
+    let mut django_opts = cli.django_options(
         pctx.is_disabled("django"),
         pctx.is_explicitly_enabled("django"),
+        config.fast_db,
     );
 
     // Resolve custom CLI options (`pytest_addoption`) when unknown flags were supplied on CLI or addopts.
@@ -850,6 +851,20 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     let mut timings = cache.load_timings();
     let xdist_plan =
         worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
+
+    if django_opts.fast_db
+        && (async_hints.django_tags
+            || std::env::var_os("DJANGO_SETTINGS_MODULE").is_some_and(|v| !v.is_empty()))
+    {
+        django_opts.schema_hash = Some(worker::compute_django_schema_hash(
+            &config.rootdir,
+            &config.norecursedirs,
+            config.config_source.as_deref(),
+            django_opts.ds.as_deref(),
+            django_opts.dc.as_deref(),
+            django_opts.nomigrations,
+        ));
+    }
 
     let mut runtime_cfg = build_worker_runtime_config(
         &cli,
