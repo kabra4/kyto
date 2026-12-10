@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, and `pytest-freezegun`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, `pytest-freezegun`, and `hypothesis`.
 
 ---
 
@@ -54,7 +54,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 
 - [ ] **Snapshot testing**: **`syrupy`** (`langchain`, `home-assistant`) and **`inline-snapshot`** (`fastapi`) — Custom snapshot storage/assertion hooks and `--snapshot-update` / `--inline-snapshot`.
 - [ ] **Benchmarking**: **`pytest-codspeed`** (`langchain`, `fastapi`, `home-assistant`, `scrapy`) and **`pytest-benchmark`** (`langchain`) — Even supporting disabled/non-benchmark runs (`--benchmark-disable` / no `--codspeed`) avoids unnecessary fallback during normal test runs.
-- [ ] **`hypothesis`** (`pytorch`, `vllm`) — Property-based testing (`--hypothesis-*` flags, reporting hooks, example database replay).
+- [x] **`hypothesis`** (`pytorch`, `vllm`) — Property-based testing: `@given` tests and their `hypothesis` mark, `--hypothesis-*` flags (CLI and addopts), the function-scoped fixture health check, per-parametrization database keys, the `Hypothesis` report section, statistics (terminal summary and JUnit) and the failing-examples patch. Several distinct bugs show as one failure (kyto doesn't render exception groups).
 - [x] **`pytest-django`** (`sentry`) — Built in: settings setup (`--ds`, `--dc`, ini keys, `django_find_project`), test DB lifecycle (`--reuse-db`, `--create-db`, `--nomigrations`, per-worker names under `-n`), DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, all fixtures, Django `TestCase` classes and `@tag` marks, and the `pytest_django` import API.
 - [ ] **`pytest-run-parallel`** (`scikit-learn`) — Free-threaded Python concurrency testing (`--parallel-threads`, `thread_unsafe_fixtures`).
 - [ ] **`pytest-unordered`** (`home-assistant`) — Order-insensitive collection assertions (`pytest_assertrepr_compare`).

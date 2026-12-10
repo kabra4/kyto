@@ -293,6 +293,39 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         cli.mock_plugins.retain(|p| p != "pytest-freezegun");
     }
 
+    // Built-in Hypothesis plugin: runs when `hypothesis` is installed; only then its flags exist.
+    cli.hypothesis_active = native_plugin_active(
+        "hypothesis",
+        &config,
+        &pctx,
+        mock_scan
+            .as_ref()
+            .or(check_fallback.then_some(&plugin_scan)),
+        resolved_py.as_ref(),
+    ) || (pctx.autoload_disabled
+        && HYPOTHESIS_PLUGIN_NAMES
+            .iter()
+            .any(|n| pctx.is_explicitly_enabled(n)));
+    let stray_hypothesis_flags = if cli.hypothesis_active {
+        Vec::new()
+    } else {
+        cli.hypothesis_flags()
+    };
+    if !stray_hypothesis_flags.is_empty() {
+        if check_fallback {
+            let reason = FallbackReason::new(format!(
+                "{} without its plugin (hypothesis)",
+                stray_hypothesis_flags.join(", ")
+            ));
+            return fall_back(&cli, &facts, &reason, &in_pdb);
+        }
+        eprintln!(
+            "kyto: error: unrecognized arguments: {}",
+            stray_hypothesis_flags.join(" ")
+        );
+        return Ok(exit_code::USAGE_ERROR);
+    }
+
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
     let django_opts = cli.django_options(
         pctx.is_disabled("django"),
@@ -499,6 +532,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         anyio_auto: !anyio_disabled && effective_anyio_mode == Some("auto"),
         asyncio_disabled,
         anyio_disabled,
+        hypothesis_marks: cli.hypothesis_active,
     };
 
     let doctest_opts = DoctestDiscoveryOptions {
@@ -544,7 +578,12 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     if cli.strict_markers {
         // Only the worker knows markers registered in `pytest_configure`, so modules with an
         // unregistered static marker must be imported, even for `--collect-only`.
-        let registered = registered_markers(&config, cli.vcr_plugin.as_deref(), &cli.mock_plugins);
+        let registered = registered_markers(
+            &config,
+            cli.vcr_plugin.as_deref(),
+            &cli.mock_plugins,
+            cli.hypothesis_active,
+        );
         for m in &mut discovery.modules {
             if m.items
                 .iter()
@@ -1039,8 +1078,12 @@ fn registered_markers<'a>(
     config: &'a KytoConfig,
     vcr_plugin: Option<&str>,
     mock_plugins: &[String],
+    hypothesis_active: bool,
 ) -> HashSet<&'a str> {
     let mut set: HashSet<&str> = BUILTIN_MARKERS.iter().copied().collect();
+    if hypothesis_active {
+        set.insert("hypothesis");
+    }
     for plugin in mock_plugins {
         set.extend(match plugin.as_str() {
             "pytest-responses" => &["withoutresponses"][..],
@@ -1205,6 +1248,9 @@ fn django_may_be_active(
                 .any(|p| p.dist_name.eq_ignore_ascii_case("pytest-django")));
     configured || installed
 }
+
+/// `-p` names that load the Hypothesis plugin (entry point and module).
+const HYPOTHESIS_PLUGIN_NAMES: &[&str] = &["hypothesispytest", "_hypothesis_pytestplugin"];
 
 /// Built-in HTTP / time mocking plugins: (normalized distribution name, `-p` module name).
 /// Keep in sync with `MOCK_PLUGINS` in the worker's `mock_plugins.py`.

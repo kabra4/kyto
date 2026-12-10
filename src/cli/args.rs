@@ -3,7 +3,7 @@
 use clap::Parser;
 use std::path::PathBuf;
 
-use crate::protocol::{DjangoOptions, VcrOptions};
+use crate::protocol::{DjangoOptions, HypothesisOptions, VcrOptions};
 
 use super::options::{
     CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
@@ -482,6 +482,30 @@ pub struct Cli {
     #[arg(skip)]
     pub vcr_plugin: Option<String>,
 
+    /// Hypothesis: load in a registered hypothesis.settings profile
+    #[arg(long = "hypothesis-profile", value_name = "PROFILE")]
+    pub hypothesis_profile: Option<String>,
+
+    /// Hypothesis: override profile with verbosity setting specified
+    #[arg(long = "hypothesis-verbosity", value_name = "LEVEL", value_parser = ["quiet", "normal", "verbose", "debug"])]
+    pub hypothesis_verbosity: Option<String>,
+
+    /// Hypothesis: print statistics after the test run
+    #[arg(long = "hypothesis-show-statistics")]
+    pub hypothesis_show_statistics: bool,
+
+    /// Hypothesis: set a seed to use for all Hypothesis tests
+    #[arg(long = "hypothesis-seed", value_name = "SEED")]
+    pub hypothesis_seed: Option<String>,
+
+    /// Hypothesis: enable the `explain` phase for failing Hypothesis tests
+    #[arg(long = "hypothesis-explain")]
+    pub hypothesis_explain: bool,
+
+    /// True when the built-in Hypothesis plugin runs, set after the plugin scan.
+    #[arg(skip)]
+    pub hypothesis_active: bool,
+
     /// Active built-in HTTP / time mocking plugins (normalized distribution names), set after
     /// the plugin scan.
     #[arg(skip)]
@@ -527,6 +551,40 @@ impl Cli {
             vcr_record_mode: self.vcr_record_mode.clone(),
             disable_vcr: self.disable_vcr,
         }
+    }
+
+    /// Built-in Hypothesis plugin and flags for the worker.
+    pub fn hypothesis_options(&self) -> HypothesisOptions {
+        HypothesisOptions {
+            active: self.hypothesis_active,
+            profile: self.hypothesis_profile.clone(),
+            verbosity: self.hypothesis_verbosity.clone(),
+            show_statistics: self.hypothesis_show_statistics,
+            seed: self.hypothesis_seed.clone(),
+            explain: self.hypothesis_explain,
+            verbose: self.verbose,
+        }
+    }
+
+    /// Hypothesis flags given on the CLI or in addopts.
+    pub fn hypothesis_flags(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.hypothesis_profile.is_some() {
+            out.push("--hypothesis-profile");
+        }
+        if self.hypothesis_verbosity.is_some() {
+            out.push("--hypothesis-verbosity");
+        }
+        if self.hypothesis_show_statistics {
+            out.push("--hypothesis-show-statistics");
+        }
+        if self.hypothesis_seed.is_some() {
+            out.push("--hypothesis-seed");
+        }
+        if self.hypothesis_explain {
+            out.push("--hypothesis-explain");
+        }
+        out
     }
 
     /// pytest-recording flags given on the CLI or in addopts.

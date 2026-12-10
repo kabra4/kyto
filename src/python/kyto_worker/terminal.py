@@ -117,7 +117,10 @@ def build_stats(records: List[Dict[str, Any]]) -> Dict[str, List[Any]]:
             wasxfail=(r.get("reason") or "") if kind in ("xfailed", "xpassed") else None,
             message=r.get("message") or "",
             reason=r.get("reason"),
+            sections=[tuple(s) for s in r.get("sections") or ()],
         )
+        for key, value in r.get("report_extras") or ():
+            rep.__dict__[key] = value
         stats.setdefault(kind, []).append(rep)
     return stats
 

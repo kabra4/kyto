@@ -115,6 +115,22 @@ impl TerminalReporter {
                 println!();
             }
         }
+        // Plugin sections (`report.sections`, e.g. `Hypothesis`): pytest shows them with
+        // `--show-capture=all` only, unless the name holds the chosen capture kind.
+        for (name, content) in &rec.sections {
+            let shown = match self.show_capture {
+                ShowCapture::All => true,
+                ShowCapture::No => false,
+                ShowCapture::Stdout => name.contains("stdout"),
+                ShowCapture::Stderr => name.contains("stderr"),
+                ShowCapture::Log => name.contains("log"),
+            };
+            if !shown {
+                continue;
+            }
+            println!("{}", center_banner(name, '-', 80));
+            println!("{}", content.strip_suffix('\n').unwrap_or(content));
+        }
     }
 
     pub fn print_passes_output(&self, results: &[TestResultRecord]) {

@@ -51,6 +51,24 @@ fn set_vcr_value(cli: &mut Cli, flag: &str, value: &str) -> bool {
     true
 }
 
+/// Hypothesis value flags from addopts; a value given on the CLI wins. Returns false for a
+/// verbosity the plugin rejects, so pytest reports it.
+fn set_hypothesis_value(cli: &mut Cli, flag: &str, value: &str) -> bool {
+    const VERBOSITY: &[&str] = &["quiet", "normal", "verbose", "debug"];
+    let (slot, valid) = match flag {
+        "--hypothesis-profile" => (&mut cli.hypothesis_profile, true),
+        "--hypothesis-seed" => (&mut cli.hypothesis_seed, true),
+        _ => (&mut cli.hypothesis_verbosity, VERBOSITY.contains(&value)),
+    };
+    if !valid {
+        return false;
+    }
+    if slot.is_none() {
+        *slot = Some(value.to_string());
+    }
+    true
+}
+
 fn parse_tb_style(s: &str) -> Option<TbStyle> {
     match s.trim().to_ascii_lowercase().as_str() {
         "short" => Some(TbStyle::Short),
@@ -371,6 +389,26 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             _ if tok.starts_with("--envfile=") => {
                 if cli.envfile.is_none() {
                     cli.envfile = Some(tok["--envfile=".len()..].to_string());
+                }
+            }
+            "--hypothesis-show-statistics" => cli.hypothesis_show_statistics = true,
+            "--hypothesis-explain" => cli.hypothesis_explain = true,
+            "--hypothesis-profile" | "--hypothesis-seed" | "--hypothesis-verbosity"
+                if i + 1 < addopts.len() =>
+            {
+                if !set_hypothesis_value(cli, tok, &addopts[i + 1]) {
+                    custom_tokens.push(tok.to_string());
+                    custom_tokens.push(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--hypothesis-profile=")
+                || tok.starts_with("--hypothesis-seed=")
+                || tok.starts_with("--hypothesis-verbosity=") =>
+            {
+                let (flag, value) = tok.split_once('=').unwrap_or((tok, ""));
+                if !set_hypothesis_value(cli, flag, value) {
+                    custom_tokens.push(tok.to_string());
                 }
             }
             "--block-network" => cli.block_network = true,
@@ -1139,6 +1177,40 @@ mod tests {
             to_strings(&["--record-mode", "sometimes", "--vcr-record=rewrite"])
         );
         assert!(cli_bad.record_mode.is_none() && cli_bad.vcr_record.is_none());
+    }
+
+    #[test]
+    fn applies_hypothesis_flags_from_addopts_with_cli_precedence() {
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--hypothesis-profile",
+                "ci",
+                "--hypothesis-seed=42",
+                "--hypothesis-verbosity",
+                "verbose",
+                "--hypothesis-show-statistics",
+                "--hypothesis-explain",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        assert_eq!(cli.hypothesis_profile.as_deref(), Some("ci"));
+        assert_eq!(cli.hypothesis_seed.as_deref(), Some("42"));
+        assert_eq!(cli.hypothesis_verbosity.as_deref(), Some("verbose"));
+        assert!(cli.hypothesis_show_statistics && cli.hypothesis_explain);
+
+        // The CLI value wins over addopts.
+        let mut cli_ovr = parse_cli(&["--hypothesis-seed", "1"]);
+        let custom_ovr = apply_addopts(&mut cli_ovr, &to_strings(&["--hypothesis-seed=2"]));
+        assert!(custom_ovr.is_empty());
+        assert_eq!(cli_ovr.hypothesis_seed.as_deref(), Some("1"));
+
+        // A verbosity the plugin rejects stays a custom token, so pytest reports it.
+        let mut cli_bad = parse_cli(&[]);
+        let custom_bad = apply_addopts(&mut cli_bad, &to_strings(&["--hypothesis-verbosity=loud"]));
+        assert_eq!(custom_bad, to_strings(&["--hypothesis-verbosity=loud"]));
+        assert!(cli_bad.hypothesis_verbosity.is_none());
     }
 
     #[test]

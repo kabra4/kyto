@@ -564,8 +564,10 @@ class _RunnerExecuteMixin:
         message = ""
         longrepr = ""
         reason: Optional[str] = None
+        phase_rep = rep_call
 
         if rep_setup is not None and not rep_setup.passed:
+            phase_rep = rep_setup
             phase = "setup"
             if rep_setup.skipped:
                 if getattr(rep_setup, "wasxfail", None) is not None:
@@ -603,6 +605,7 @@ class _RunnerExecuteMixin:
                 longrepr = rep_call.longreprtext
 
         if rep_teardown is not None and rep_teardown.failed and outcome == "passed":
+            phase_rep = rep_teardown
             phase = "teardown"
             outcome = "error"
             message = rep_teardown._message or (rep_teardown.longreprtext.splitlines()[0] if rep_teardown.longreprtext else "teardown error")
@@ -633,6 +636,12 @@ class _RunnerExecuteMixin:
             "user_properties": [(str(k), str(v)) for k, v in node.user_properties],
             "xml_attributes": list(node._xml_attributes),
         }
+        sections = _plugin_sections(phase_rep)
+        if sections:
+            parent_rec["sections"] = sections
+        extras = _report_extras(rep_setup, rep_call, rep_teardown)
+        if extras:
+            parent_rec["report_extras"] = extras
         return parent_rec, subtests_obj.records
 
     def _setup_node(self, node: _TestNode, call_kwargs: Dict[str, Any]) -> None:
@@ -880,3 +889,36 @@ class _RunnerExecuteMixin:
             if mod is not None:
                 ids.add(id(mod))
         return ids
+
+
+# `_TestReport` attributes kyto sends itself; any other string attribute is a plugin's.
+_REPORT_OWN_ATTRS = frozenset(
+    {
+        "nodeid", "location", "keywords", "outcome", "longrepr", "when", "duration",
+        "user_properties", "sections", "wasxfail", "capstdout", "capstderr", "caplog",
+        "_message", "_reason",
+    }
+)
+
+
+def _plugin_sections(rep: Optional[_TestReport]) -> List[Tuple[str, str]]:
+    """`report.sections` that plugins added (e.g. `Hypothesis`); kyto sends captured output apart."""
+    if rep is None:
+        return []
+    return [
+        (str(name), str(content))
+        for name, content in getattr(rep, "sections", ())
+        if not str(name).startswith("Captured ")
+    ]
+
+
+def _report_extras(*reps: Optional[_TestReport]) -> List[Tuple[str, str]]:
+    """String attributes plugins set on the phase reports, for `pytest_terminal_summary`."""
+    out: Dict[str, str] = {}
+    for rep in reps:
+        if rep is None:
+            continue
+        for key, value in vars(rep).items():
+            if key not in _REPORT_OWN_ATTRS and isinstance(value, str):
+                out[key] = value
+    return list(out.items())
