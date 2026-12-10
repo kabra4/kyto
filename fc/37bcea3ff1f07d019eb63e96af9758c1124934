@@ -1,0 +1,26 @@
+README.md
+  h_6181359c4b34ed 126,166,277
+src/cli/args.rs
+  h_6181359c4b34ed 152
+src/python/kyto_worker/django_dirty_flush.py
+  h_6181359c4b34ed 1-1204
+src/python/kyto_worker/django_fast_db.py
+  h_6181359c4b34ed 816,819-827
+src/python/kyto_worker/django_plugin.py
+  h_6181359c4b34ed 415,536-539,542-545,775-778,781,807
+src/worker/script.rs
+  h_6181359c4b34ed 35
+tests/integration/django.rs
+  h_6181359c4b34ed 1154-1872
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fc37bcea3ff1f07d019eb63e96af9758c1124934",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
