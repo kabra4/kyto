@@ -1,7 +1,7 @@
 //! Shared helpers: kyto binary, temp dirs, fixture suite, pytest lookup.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
 
@@ -89,4 +89,13 @@ pub(crate) fn find_pytest_python() -> Option<String> {
         }
     }
     None
+}
+
+/// kyto run with `dir` as cwd. On Windows CI the repo is on D: and %TEMP% on C:, so with the
+/// repo as cwd a delegated pytest picks the repo as rootdir and walks C:\...\Temp, where
+/// parallel tests delete dirs (`FileNotFoundError` during collection).
+pub(crate) fn kyto_in(dir: &Path) -> Command {
+    let mut cmd = Command::new(kyto_bin());
+    cmd.current_dir(dir);
+    cmd
 }

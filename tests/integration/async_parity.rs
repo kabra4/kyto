@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use crate::common::{find_pytest_python, kyto_bin, temp_dir};
+use crate::common::{find_pytest_python, kyto_bin, kyto_in, temp_dir};
 
 fn run_kyto(dir: &Path, args: &[&str]) -> (Output, String, String) {
     let out = Command::new(kyto_bin())
@@ -870,7 +870,7 @@ async def test_unmarked_fails_same_as_pytest():
     await asyncio.sleep(0)
 "#,
         );
-        let out = Command::new(kyto_bin())
+        let out = kyto_in(d)
             .args(["--verify", "--no-cache", "--python", &py_exe])
             .arg(d)
             .output()
@@ -911,7 +911,7 @@ async def test_f():
     assert asyncio.get_running_loop() is not LOOPS[0]
 "#,
         );
-        let out = Command::new(kyto_bin())
+        let out = kyto_in(d)
             .args(["--verify", "--no-cache", "--python", &py_exe])
             .arg(d)
             .output()

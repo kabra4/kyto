@@ -2,12 +2,12 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
-use crate::common::{find_pytest_python, kyto_bin, temp_dir};
+use crate::common::{find_pytest_python, kyto_in, temp_dir};
 
 fn verify(py: &str, project: &Path, extra: &[&str]) -> (Output, String) {
-    let out = Command::new(kyto_bin())
+    let out = kyto_in(project)
         .args(["--verify", "--no-cache", "--python", py])
         .args(extra)
         .arg(project)
