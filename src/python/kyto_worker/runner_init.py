@@ -15,6 +15,7 @@ from kyto_worker.config import _KytoConfigObj, _Session
 from kyto_worker.cov_tracer import _KytoCoverageTracer
 from kyto_worker import django_shim
 from kyto_worker.django_plugin import DjangoPlugin, plugin_is_active
+from kyto_worker.vcr_plugin import make_plugin as make_vcr_plugin
 from kyto_worker.filter_expr import _FilterExpr
 from kyto_worker.hooks import _HookManager
 from kyto_worker.options import _Parser
@@ -190,6 +191,8 @@ class _RunnerInitMixin:
 
             # Built-in `pytest-django`: on when installed, loaded with `-p`, or configured.
             self._django_plugin = _make_django_plugin(self, cmd, autoload_disabled)
+            # Built-in `pytest-recording` / `pytest-vcr` (the host picks the installed one).
+            self._vcr_plugin = make_vcr_plugin(dict(cmd.get("vcr") or {}))
 
             # Rebuild built-in fixtures now that plugin disable flags (`-p no:asyncio`, `-p no:anyio`) are known.
             self.builtin_fixtures = self._make_builtin_fixtures()
@@ -252,6 +255,8 @@ class _RunnerInitMixin:
             self._register_builtin_filter_plugin()
             if self._django_plugin is not None:
                 self.hook_manager.register_plugin(self._django_plugin, is_builtin=True)
+            if self._vcr_plugin is not None:
+                self.hook_manager.register_plugin(self._vcr_plugin, is_builtin=True)
             self.config_obj = _KytoConfigObj(
                 self.rootdir,
                 self.user_cache,
@@ -265,6 +270,8 @@ class _RunnerInitMixin:
             self._seed_xdist_config_options(cmd.get("raw_args") or [])
             self._seed_doctest_config_options()
             self.session = _Session(self.config_obj)
+            if self._vcr_plugin is not None:
+                self._vcr_plugin.seed_config(self.config_obj)
             if self._django_plugin is not None:
                 # pytest-django sets Django up before conftest.py files are imported.
                 self._django_plugin.seed_config(self.config_obj)
@@ -309,6 +316,8 @@ class _RunnerInitMixin:
                 self._seed_doctest_config_options()
                 if self._django_plugin is not None:
                     self._django_plugin.seed_config(self.config_obj)
+                if self._vcr_plugin is not None:
+                    self._vcr_plugin.seed_config(self.config_obj)
             elif self._extra_args:
                 # Filter out non-flag positionals if any slipped through; reject unknown flags
                 bad = [a for a in self._extra_args if a.startswith("-")]

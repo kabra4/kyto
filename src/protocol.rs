@@ -45,6 +45,30 @@ pub struct DjangoOptions {
     pub fail_on_template_vars: bool,
 }
 
+/// Built-in `pytest-recording` / `pytest-vcr` for the worker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VcrOptions {
+    /// `recording` (pytest-recording) or `vcr` (pytest-vcr); `None` when neither is active.
+    #[serde(default)]
+    pub plugin: Option<String>,
+    #[serde(default)]
+    pub record_mode: Option<String>,
+    #[serde(default)]
+    pub block_network: bool,
+    #[serde(default)]
+    pub allowed_hosts: Option<String>,
+    #[serde(default)]
+    pub allow_private_ips: bool,
+    #[serde(default)]
+    pub disable_recording: bool,
+    #[serde(default)]
+    pub vcr_record: Option<String>,
+    #[serde(default)]
+    pub vcr_record_mode: Option<String>,
+    #[serde(default)]
+    pub disable_vcr: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleKind {
@@ -244,6 +268,8 @@ pub enum HostCommand {
         doctest_disabled: bool,
         #[serde(default)]
         django: DjangoOptions,
+        #[serde(default)]
+        vcr: VcrOptions,
     },
     CollectModule {
         rel_path: String,

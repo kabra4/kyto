@@ -78,10 +78,16 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         "--anyio-mode" | "--anyio-backends" => Some((&["anyio"], "anyio")),
         "--snapshot-update" => Some((&["syrupy", "snapshot"], "syrupy / snapshot plugin")),
         "--inline-snapshot" => Some((&["inline-snapshot"], "inline-snapshot")),
-        "--vcr-record" | "--record-mode" | "--block-network" | "--disable-recording" => Some((
-            &["vcr", "recording", "pytest-recording"],
-            "pytest-recording / pytest-vcr",
-        )),
+        // Native pytest-recording / pytest-vcr flags (parsed by clap/addopts; only arrive here
+        // from PYTEST_ADDOPTS)
+        "--record-mode"
+        | "--block-network"
+        | "--allowed-hosts"
+        | "--allow-private-ips"
+        | "--disable-recording" => Some((&["recording", "pytest-recording"], "pytest-recording")),
+        "--vcr-record" | "--vcr-record-mode" | "--disable-vcr" => {
+            Some((&["vcr", "pytest-vcr"], "pytest-vcr"))
+        }
         "--html" | "--self-contained-html" => Some((&["html", "pytest-html"], "pytest-html")),
         "--json-report" | "--json-report-file" => {
             Some((&["json-report", "pytest-json-report"], "pytest-json-report"))

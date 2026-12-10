@@ -201,6 +201,8 @@ class _WorkerRunner(
 
         # Built-in `pytest-django` plugin (set in `handle_init` when active)
         self._django_plugin: Optional[DjangoPlugin] = None
+        # Built-in `pytest-recording` / `pytest-vcr` plugin (set in `handle_init` when active)
+        self._vcr_plugin: Optional[Any] = None
 
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()

@@ -10,7 +10,7 @@ use crate::cache::hash_bytes;
 use crate::cli::{DistMode, DoctestReport, ShardPlan, XdistPlan};
 use crate::config::{EnvRule, KytoConfig};
 use crate::ipc::IpcTransportKind;
-use crate::protocol::DjangoOptions;
+use crate::protocol::{DjangoOptions, VcrOptions};
 
 static TESTRUN_UID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -110,6 +110,7 @@ pub struct WorkerRuntimeConfig {
     pub doctest_encoding: String,
     pub doctest_disabled: bool,
     pub django: DjangoOptions,
+    pub vcr: VcrOptions,
     pub has_collection_modifyitems_hook: bool,
     pub has_ignore_collect_hook: bool,
     pub has_scoped_parametrized_fixture: bool,
@@ -261,6 +262,7 @@ pub fn build_worker_runtime_config(
         doctest_encoding: config.doctest_encoding.clone(),
         doctest_disabled,
         django,
+        vcr: cli.vcr_options(),
         has_collection_modifyitems_hook: false,
         has_ignore_collect_hook: false,
         has_scoped_parametrized_fixture: false,

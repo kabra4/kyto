@@ -24,11 +24,17 @@ linux() {
 
 macos() {
   local venv=$ROOT/target/local-ci/venv dj=$ROOT/target/local-ci/pytest-django
+  local vp=$ROOT/target/local-ci/vcr-plugins
   [ -x "$venv/bin/pytest" ] || { uv venv -q -p 3.13 "$venv" && uv pip install -q -p "$venv" pytest; }
   "$venv/bin/python" -c "import django" 2>/dev/null || uv pip install -q -p "$venv" django
+  "$venv/bin/python" -c "import vcr" 2>/dev/null || uv pip install -q -p "$venv" vcrpy
   [ -d "$dj/pytest_django" ] || uv pip install -q --no-deps --target "$dj" pytest-django
+  [ -d "$vp/pytest-recording/pytest_recording" ] \
+    || uv pip install -q --no-deps --target "$vp/pytest-recording" pytest-recording
+  [ -f "$vp/pytest-vcr/pytest_vcr.py" ] || uv pip install -q --no-deps --target "$vp/pytest-vcr" pytest-vcr
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=$ROOT/target/local-ci/macos-target \
-    KYTO_TEST_PYTEST_DJANGO_DIR="$dj" PATH="$venv/bin:$PATH" bash -c "$steps"
+    KYTO_TEST_PYTEST_DJANGO_DIR="$dj" KYTO_TEST_VCR_PLUGINS_DIR="$vp" PATH="$venv/bin:$PATH" \
+    bash -c "$steps"
 }
 
 run() { # name -> log file, prints PASS/FAIL

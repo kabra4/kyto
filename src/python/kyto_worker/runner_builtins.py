@@ -276,6 +276,10 @@ class _RunnerBuiltinFixturesMixin:
         if django_plugin is not None:
             builtins.update(django_plugin.make_fixtures())
 
+        vcr_plugin = getattr(self, "_vcr_plugin", None)
+        if vcr_plugin is not None:
+            builtins.update(vcr_plugin.make_fixtures())
+
         return builtins
 
     def _register_builtin_filter_plugin(self) -> None:

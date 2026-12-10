@@ -106,6 +106,11 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "fail-slow"
             | "pytest-dotenv"
             | "dotenv"
+            // `pytest-recording` (entry point `recording`) and `pytest-vcr` (entry point `vcr`)
+            | "pytest-recording"
+            | "recording"
+            | "pytest-vcr"
+            | "vcr"
             // Core pytest plugins natively supported by kyto
             | "cacheprovider"
             | "capture"

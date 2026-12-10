@@ -337,3 +337,31 @@ fn parses_fail_slow_durations_like_the_plugin() {
     );
     assert!(parse(&["--fail-slow", "soon"]).is_err());
 }
+
+#[test]
+fn parses_vcr_flags_and_rejects_unknown_record_modes() {
+    let parse = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once("kyto")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        Cli::parse_from_with_extra_args(&argv)
+    };
+    let cli = parse(&[
+        "--record-mode",
+        "new_episodes",
+        "--block-network",
+        "--vcr-record=all",
+    ])
+    .unwrap();
+    assert_eq!(cli.record_mode.as_deref(), Some("new_episodes"));
+    assert_eq!(
+        cli.recording_flags(),
+        vec!["--record-mode", "--block-network"]
+    );
+    assert_eq!(cli.pytest_vcr_flags(), vec!["--vcr-record"]);
+    assert!(cli.extra_args.is_empty());
+    assert!(parse(&["--record-mode", "sometimes"]).is_err());
+    // "rewrite" is pytest-recording only.
+    assert!(parse(&["--vcr-record", "rewrite"]).is_err());
+}

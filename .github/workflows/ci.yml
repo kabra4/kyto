@@ -38,13 +38,17 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: .github/workflows/ci.yml
-      - name: Install pytest and Django for parity checks
-        # pytest-django goes to a side dir: only the Django parity test puts it on PYTHONPATH.
+      - name: Install pytest, Django and vcrpy for parity checks
+        # pytest-django, pytest-recording and pytest-vcr go to side dirs: only their own tests put
+        # them on PYTHONPATH.
         shell: bash
         run: |
-          python -m pip install pytest django
+          python -m pip install pytest django vcrpy
           python -m pip install --no-deps --target "$RUNNER_TEMP/pytest-django" pytest-django
+          python -m pip install --no-deps --target "$RUNNER_TEMP/vcr-plugins/pytest-recording" pytest-recording
+          python -m pip install --no-deps --target "$RUNNER_TEMP/vcr-plugins/pytest-vcr" pytest-vcr
           echo "KYTO_TEST_PYTEST_DJANGO_DIR=$RUNNER_TEMP/pytest-django" >> "$GITHUB_ENV"
+          echo "KYTO_TEST_VCR_PLUGINS_DIR=$RUNNER_TEMP/vcr-plugins" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
