@@ -149,7 +149,7 @@ pub struct Cli {
     #[arg(long = "fail-on-template-vars")]
     pub fail_on_template_vars: bool,
 
-    /// Django turbo DB pool: content-addressed schema-hash templates, cross-worker cloning, and zero-wait teardown
+    /// Django turbo DB mode: schema-hash template DB pool, zero-wait teardown, and dirty-table transactional flush
     #[arg(long = "fast-db", overrides_with = "no_fast_db")]
     pub fast_db: bool,
 

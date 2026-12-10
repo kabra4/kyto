@@ -813,16 +813,18 @@ def teardown_fast_dbs(state: Any) -> None:
     """Zero-wait teardown: keep current schema-hash DBs warm, mark clean, and drop stale hashes
     asynchronously in the background."""
     entries: Sequence[_FastDbEntry] = getattr(state, "fast_entries", ())
+    ddl_dirty: Set[str] = set(getattr(state, "ddl_dirty_aliases", ()))
     for entry in entries:
         _switch_connection_to_db(entry.conn, entry.alias, entry.old_name)
-        try:
-            os.makedirs(entry.cache_dir, exist_ok=True)
-            tmp_marker = f"{entry.clean_marker_path}.{os.getpid()}.tmp"
-            with open(tmp_marker, "w", encoding="utf-8") as fh:
-                fh.write(entry.schema_hash)
-            os.replace(tmp_marker, entry.clean_marker_path)
-        except OSError:
-            pass
+        if entry.alias not in ddl_dirty:
+            try:
+                os.makedirs(entry.cache_dir, exist_ok=True)
+                tmp_marker = f"{entry.clean_marker_path}.{os.getpid()}.tmp"
+                with open(tmp_marker, "w", encoding="utf-8") as fh:
+                    fh.write(entry.schema_hash)
+                os.replace(tmp_marker, entry.clean_marker_path)
+            except OSError:
+                pass
 
         if entry.prune_stale:
             _prune_local_cache_files(entry.cache_dir, entry.scope_id, entry.schema_hash)

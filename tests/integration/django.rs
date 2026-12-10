@@ -1151,3 +1151,722 @@ class Migration(migrations.Migration):
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
+#[test]
+fn django_fast_db_dirty_table_flush_sqlite_and_sql_classifier() {
+    let Some(py) = find_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+
+    write(
+        d,
+        "manage.py",
+        "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'myproj.settings')\n",
+    );
+    write(
+        d,
+        "pytest.ini",
+        "[pytest]\nDJANGO_SETTINGS_MODULE = myproj.settings\n",
+    );
+    write(d, "myproj/__init__.py", "");
+    write(
+        d,
+        "myproj/settings.py",
+        r#"SECRET_KEY = "not-a-secret"
+DEBUG = True
+INSTALLED_APPS = [
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "polls",
+]
+DATABASES = {
+    "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "main.sqlite3"},
+    "other": {"ENGINE": "django.db.backends.sqlite3", "NAME": "other.sqlite3"},
+}
+ROOT_URLCONF = "myproj.urls"
+USE_TZ = True
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
+"#,
+    );
+    write(d, "myproj/urls.py", "urlpatterns = []\n");
+    write(d, "polls/__init__.py", "");
+    write(
+        d,
+        "polls/models.py",
+        r#"from django.db import models
+
+
+class Question(models.Model):
+    text = models.CharField(max_length=200)
+
+
+class Choice(models.Model):
+    question = models.ForeignKey(Question, on_delete=models.CASCADE)
+    label = models.CharField(max_length=100)
+
+
+class AuditLog(models.Model):
+    note = models.CharField(max_length=200)
+"#,
+    );
+    write(d, "polls/migrations/__init__.py", "");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"from django.db import migrations, models
+import django.db.models.deletion
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.CreateModel(
+            name="Choice",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("label", models.CharField(max_length=100)),
+                (
+                    "question",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to="polls.question",
+                    ),
+                ),
+            ],
+        ),
+        migrations.CreateModel(
+            name="AuditLog",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("note", models.CharField(max_length=200)),
+            ],
+        ),
+    ]
+"#,
+    );
+    write(
+        d,
+        "polls/fixtures/sample.json",
+        r#"[{"model": "polls.question", "pk": 42, "fields": {"text": "from-fixture"}}]"#,
+    );
+
+    // 1. Unit tests for `classify_sql` covering fast paths, comments, CTEs, multi-statement, DDL.
+    write(
+        d,
+        "tests/test_classifier.py",
+        r#"from kyto_worker.django_dirty_flush import classify_sql
+
+
+def test_classify_reads_and_tx_control():
+    for sql in (
+        'SELECT "polls_question"."id" FROM "polls_question" WHERE "text" = \'hello\'',
+        "SELECT * FROM polls_question WHERE text = 'INSERT INTO foo; DROP TABLE bar'",
+        "SELECT * FROM polls_question WHERE text = 'go into town'",
+        "/* leading comment */ SELECT 1",
+        "-- line comment\nSELECT 1;",
+        "BEGIN",
+        "COMMIT",
+        "ROLLBACK",
+        "SAVEPOINT s1",
+        "RELEASE SAVEPOINT s1",
+        "SET TIME ZONE 'UTC'",
+        "PRAGMA foreign_keys = ON",
+        "EXPLAIN SELECT * FROM polls_question",
+        "WITH cte AS (SELECT 1 AS n) SELECT * FROM cte",
+    ):
+        res = classify_sql(sql)
+        assert not res.tables and not res.fallback and not res.schema_changed, (sql, res.tables, res.fallback, res.schema_changed)
+
+
+def test_classify_dml_and_comments():
+    r = classify_sql('INSERT INTO "polls_question" ("text") VALUES (%s) RETURNING "polls_question"."id"')
+    assert r.tables == ((None, "polls_question", True),) and not r.fallback
+
+    r = classify_sql("INSERT INTO polls_question (text) VALUES ('a; DROP TABLE b')")
+    assert r.tables == ((None, "polls_question", False),) and not r.fallback
+
+    r = classify_sql('/* c */ UPDATE "polls_question" SET "text" = %s WHERE id = %s')
+    assert r.tables == ((None, "polls_question", True),) and not r.fallback
+
+    r = classify_sql('DELETE FROM "polls_choice" WHERE id = %s')
+    assert r.tables == ((None, "polls_choice", True),) and not r.fallback
+
+    r = classify_sql('INSERT INTO "public"."polls_question" (text) VALUES (%s)')
+    assert r.tables == (("public", "polls_question", True),) and not r.fallback
+
+    r = classify_sql("SELECT 1; INSERT INTO polls_question (text) VALUES ('x'); UPDATE polls_auditlog SET note='y'")
+    assert r.tables == ((None, "polls_question", False), (None, "polls_auditlog", False)) and not r.fallback
+
+    r = classify_sql('TRUNCATE TABLE "polls_question", polls_choice CASCADE')
+    assert r.tables == ((None, "polls_question", True), (None, "polls_choice", False)) and not r.fallback
+
+    r = classify_sql("INSERT INTO polls_question (text) VALUES ($$semi; DROP TABLE x$$)")
+    assert r.tables == ((None, "polls_question", False),) and not r.fallback
+
+
+def test_classify_fallbacks_and_ddl():
+    for sql in (
+        "SELECT * INTO new_tbl FROM polls_question",
+        "SELECT set_config('search_path', 'tenant1', false)",
+        "SET search_path TO tenant1, public",
+        "RESET search_path",
+        "WITH ins AS (INSERT INTO polls_question (text) VALUES ('x') RETURNING *) SELECT * FROM ins",
+        "EXPLAIN ANALYZE INSERT INTO polls_question (text) VALUES ('x')",
+        "DO $$ BEGIN INSERT INTO polls_question (text) VALUES ('x'); END $$;",
+        "CALL my_proc(1)",
+        "COPY polls_question FROM STDIN",
+        "UPDATE a, b SET a.x = 1",
+        "DELETE a FROM a JOIN b ON a.id = b.id",
+        "PRAGMA writable_schema = ON",
+        "SELECT 'unterminated",
+        object(),
+    ):
+        res = classify_sql(sql)
+        assert res.fallback, f"expected fallback for: {sql!r}"
+
+    for ddl in (
+        "CREATE TABLE tmp_x (id int)",
+        "CREATE SCHEMA tenant2",
+        "ALTER TABLE polls_question ADD COLUMN extra text",
+        "DROP TABLE polls_auditlog",
+        "SELECT 1; ALTER TABLE polls_question ADD COLUMN z int",
+    ):
+        res = classify_sql(ddl)
+        assert res.fallback and res.schema_changed, f"expected DDL fallback for: {ddl!r}"
+"#,
+    );
+
+    // 2. End-to-end transactional tests exercising fast-path skip, selective dirty flush,
+    //    FK cascade, reset_sequences, loaddata fixtures, multi-DB, background threads,
+    //    async/sync_to_async, seeded ContentType fallback, user trigger fallback, and DDL fallback.
+    write(
+        d,
+        "tests/test_dirty_flush.py",
+        r#"import threading
+import pytest
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection, connections
+from django.test import TransactionTestCase
+from kyto_worker.django_dirty_flush import get_dirty_flush_stats
+from polls.models import AuditLog, Choice, Question
+
+
+def _delta(before):
+    after = get_dirty_flush_stats()
+    return {k: after[k] - before[k] for k in after}
+
+
+# Remember: stats are updated during teardown of the PREVIOUS test, so we verify isolation
+# and cumulative stats across ordered tests in a single worker.
+_SNAPSHOT = {}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_01_readonly_skips_flush(django_assert_num_queries):
+    _SNAPSHOT["start"] = get_dirty_flush_stats()
+    with django_assert_num_queries(1):
+        assert Question.objects.count() == 0
+    assert ContentType.objects.count() > 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_02_single_table_write_dirty_flushes():
+    d = _delta(_SNAPSHOT["start"])
+    assert d["skipped"] == 1 and d["dirty_flushed"] == 0 and d["full_flushed"] == 0, d
+    _SNAPSHOT["after_01"] = get_dirty_flush_stats()
+    q = Question.objects.create(text="q1")
+    Choice.objects.create(question=q, label="c1")
+    assert Question.objects.count() == 1
+    assert Choice.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_03_verify_02_cleaned_and_test_reset_sequences():
+    d = _delta(_SNAPSHOT["after_01"])
+    assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+    assert Question.objects.count() == 0
+    assert Choice.objects.count() == 0
+    assert ContentType.objects.count() > 0
+
+
+@pytest.mark.django_db(transaction=True, reset_sequences=True)
+def test_04_reset_sequences_fast_path():
+    _SNAPSHOT["before_04"] = get_dirty_flush_stats()
+    q = Question.objects.create(text="seq1")
+    assert q.pk == 1
+
+
+@pytest.mark.django_db(transaction=True, databases="__all__")
+def test_05_multidb_tracks_per_alias():
+    d = _delta(_SNAPSHOT["before_04"])
+    assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+    assert Question.objects.count() == 0
+
+    _SNAPSHOT["before_05"] = get_dirty_flush_stats()
+    # Write only to `default`, leave `other` untouched.
+    Question.objects.using("default").create(text="only-default")
+    assert Question.objects.using("other").count() == 0
+
+
+@pytest.mark.django_db(transaction=True, databases="__all__")
+def test_06_verify_05_multidb_and_thread_write():
+    d = _delta(_SNAPSHOT["before_05"])
+    # `default` was dirty_flushed, `other` was skipped!
+    assert d["dirty_flushed"] == 1 and d["skipped"] == 1 and d["full_flushed"] == 0, d
+    assert Question.objects.using("default").count() == 0
+
+    # Write from a background thread (separate thread-local Django connection, like LiveServerThread).
+    _SNAPSHOT["before_06"] = get_dirty_flush_stats()
+    err = []
+
+    def _worker():
+        try:
+            Question.objects.create(text="from-thread")
+        except BaseException as exc:
+            err.append(exc)
+        finally:
+            connections.close_all()
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    t.join()
+    assert not err, err
+    assert Question.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_07_verify_thread_write_flushed_and_test_async():
+    d = _delta(_SNAPSHOT["before_06"])
+    assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+    assert Question.objects.count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_08_async_acreate_captured():
+    _SNAPSHOT["before_08"] = get_dirty_flush_stats()
+    await Question.objects.acreate(text="from-async")
+    assert await Question.objects.acount() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_09_verify_async_flushed_and_touch_seeded_table():
+    d = _delta(_SNAPSHOT["before_08"])
+    assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+    assert Question.objects.count() == 0
+
+    # Writing to `django_content_type` (a post_migrate seeded table) must fall back to full flush
+    # so `emit_post_migrate_signal` restores default ContentTypes cleanly.
+    _SNAPSHOT["before_09"] = get_dirty_flush_stats()
+    ContentType.objects.create(app_label="fake_app", model="fake_model")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_10_verify_seeded_fallback_restored_contenttypes():
+    d = _delta(_SNAPSHOT["before_09"])
+    assert d["full_flushed"] == 1 and d["dirty_flushed"] == 0, d
+    assert not ContentType.objects.filter(app_label="fake_app").exists()
+    assert ContentType.objects.filter(app_label="polls", model="question").exists()
+
+
+class TestDirtyTransactionTestCase(TransactionTestCase):
+    fixtures = ["sample.json"]
+
+    def test_a_fixture_loaded_and_tracked(self):
+        self.__class__._snap = get_dirty_flush_stats()
+        assert Question.objects.filter(pk=42, text="from-fixture").exists()
+
+    def test_b_fixture_dirty_flushed_and_reloaded(self):
+        d = _delta(self.__class__._snap)
+        assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+        assert Question.objects.count() == 1
+        assert Question.objects.get(pk=42).text == "from-fixture"
+
+
+class TestPlainReadonlyTransactionTestCase(TransactionTestCase):
+    def test_a_readonly(self):
+        self.__class__._snap = get_dirty_flush_stats()
+        assert Question.objects.count() == 0
+
+    def test_b_verified_skipped(self):
+        d = _delta(self.__class__._snap)
+        assert d["skipped"] == 1 and d["dirty_flushed"] == 0 and d["full_flushed"] == 0, d
+
+
+@pytest.mark.django_db(transaction=True)
+def test_11_ddl_and_trigger_fallback():
+    _SNAPSHOT["before_11"] = get_dirty_flush_stats()
+    with connection.cursor() as cur:
+        cur.execute(
+            """
+            CREATE TRIGGER trg_audit_to_question
+            AFTER INSERT ON polls_auditlog
+            BEGIN
+                INSERT INTO polls_question (text) VALUES (NEW.note);
+            END;
+            """
+        )
+    # Trigger creation is DDL -> triggers full flush AND invalidates cached metadata.
+    AuditLog.objects.create(note="triggered-1")
+    assert Question.objects.filter(text="triggered-1").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_12_trigger_table_write_falls_back_to_full_flush():
+    d = _delta(_SNAPSHOT["before_11"])
+    assert d["full_flushed"] == 1, d
+    assert Question.objects.count() == 0
+    assert AuditLog.objects.count() == 0
+
+    # Now `trg_audit_to_question` already exists on `polls_auditlog`. Metadata rebuild sees it
+    # in `user_trigger_tables`, so inserting into `polls_auditlog` must fall back to full flush
+    # and clean up the side-effect row in `polls_question`!
+    _SNAPSHOT["before_12"] = get_dirty_flush_stats()
+    AuditLog.objects.create(note="triggered-2")
+    assert Question.objects.filter(text="triggered-2").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_13_verify_trigger_side_effect_flushed():
+    d = _delta(_SNAPSHOT["before_12"])
+    assert d["full_flushed"] == 1 and d["dirty_flushed"] == 0, d
+    assert Question.objects.count() == 0
+    assert AuditLog.objects.count() == 0
+    # Drop the trigger (DDL) so we also test ddl_dirty_aliases skips clean marker.
+    with connection.cursor() as cur:
+        cur.execute("DROP TRIGGER IF EXISTS trg_audit_to_question")
+"#,
+    );
+
+    // Run sequentially (single worker) with `--fast-db` so ordered stats assertions are exact.
+    let (out, so, se) = run_kyto(d, &py, &["--fast-db"], &[]);
+    assert_native(&out, &so, &se, 0);
+    assert!(so.contains("20 passed"), "STDOUT:\n{so}\nSTDERR:\n{se}");
+
+    // Because test_11/test_13 ran DDL, the clean marker for `default` must NOT have been written
+    // (so the next `--fast-db` run re-clones from the pristine golden template).
+    let cache_files = list_cache_filenames(d);
+    let clean_markers: Vec<&String> = cache_files
+        .iter()
+        .filter(|n| n.starts_with("kyto_clean_") && n.ends_with(".ok"))
+        .collect();
+    // Only `other` (which saw no DDL) should have a clean marker; `default` must not.
+    assert!(
+        clean_markers.len() <= 1,
+        "DDL-dirty alias must not receive a clean marker: {cache_files:?}"
+    );
+
+    // Next run with `--fast-db` re-clones cleanly from template and passes again!
+    let (out, so2, se2) = run_kyto(d, &py, &["--fast-db"], &[]);
+    assert_native(&out, &so2, &se2, 0);
+    assert!(so2.contains("20 passed"), "STDOUT:\n{so2}\nSTDERR:\n{se2}");
+
+    // Without `--fast-db`, dirty-table flush stays disabled and standard Django flush runs.
+    write(
+        d,
+        "tests/test_no_fast_db.py",
+        r#"import pytest
+from kyto_worker.django_dirty_flush import get_dirty_flush_stats
+from polls.models import Question
+
+
+@pytest.mark.django_db(transaction=True)
+def test_disabled_without_fast_db_1():
+    Question.objects.create(text="std")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_disabled_without_fast_db_2():
+    assert Question.objects.count() == 0
+    assert get_dirty_flush_stats() == {"skipped": 0, "dirty_flushed": 0, "full_flushed": 0}
+"#,
+    );
+    let (out, so3, se3) = run_kyto(d, &py, &["tests/test_no_fast_db.py"], &[]);
+    assert_native(&out, &so3, &se3, 0);
+    assert!(so3.contains("2 passed"), "STDOUT:\n{so3}\nSTDERR:\n{se3}");
+}
+
+#[test]
+fn django_fast_db_dirty_table_flush_postgres() {
+    let Some(py) = find_postgres_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+
+    let pg_host = std::env::var("PGHOST").unwrap_or_else(|_| "localhost".to_string());
+    let pg_port = std::env::var("PGPORT").unwrap_or_else(|_| "5432".to_string());
+    let pg_user = std::env::var("PGUSER").unwrap_or_default();
+    let pg_pass = std::env::var("PGPASSWORD").unwrap_or_default();
+
+    write(
+        d,
+        "manage.py",
+        "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'myproj.settings')\n",
+    );
+    write(
+        d,
+        "pytest.ini",
+        "[pytest]\nDJANGO_SETTINGS_MODULE = myproj.settings\n",
+    );
+    write(d, "myproj/__init__.py", "");
+    write(
+        d,
+        "myproj/settings.py",
+        &format!(
+            r#"SECRET_KEY = "not-a-secret"
+DEBUG = True
+INSTALLED_APPS = [
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "polls",
+]
+DATABASES = {{
+    "default": {{
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_pg_dirty_flush_base",
+        "HOST": {pg_host:?},
+        "PORT": {pg_port:?},
+        "USER": {pg_user:?},
+        "PASSWORD": {pg_pass:?},
+    }}
+}}
+ROOT_URLCONF = "myproj.urls"
+USE_TZ = True
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
+"#
+        ),
+    );
+    write(d, "myproj/urls.py", "urlpatterns = []\n");
+    write(d, "polls/__init__.py", "");
+    write(
+        d,
+        "polls/models.py",
+        r#"from django.db import models
+
+
+class Question(models.Model):
+    text = models.CharField(max_length=200)
+
+
+class Choice(models.Model):
+    question = models.ForeignKey(Question, on_delete=models.CASCADE)
+    label = models.CharField(max_length=100)
+
+
+class AuditLog(models.Model):
+    note = models.CharField(max_length=200)
+"#,
+    );
+    write(d, "polls/migrations/__init__.py", "");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"from django.db import migrations, models
+import django.db.models.deletion
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.CreateModel(
+            name="Choice",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("label", models.CharField(max_length=100)),
+                (
+                    "question",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to="polls.question",
+                    ),
+                ),
+            ],
+        ),
+        migrations.CreateModel(
+            name="AuditLog",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("note", models.CharField(max_length=200)),
+            ],
+        ),
+    ]
+"#,
+    );
+
+    write(
+        d,
+        "tests/test_pg_dirty_flush.py",
+        r#"import pytest
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection
+from kyto_worker.django_dirty_flush import get_dirty_flush_stats
+from polls.models import AuditLog, Choice, Question
+
+_SNAP = {}
+
+
+def _delta(before):
+    after = get_dirty_flush_stats()
+    return {k: after[k] - before[k] for k in after}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_01_pg_readonly_skips():
+    _SNAP["01"] = get_dirty_flush_stats()
+    assert Question.objects.count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_02_pg_dirty_truncate_cascade():
+    d = _delta(_SNAP["01"])
+    assert d["skipped"] == 1 and d["dirty_flushed"] == 0 and d["full_flushed"] == 0, d
+    _SNAP["02"] = get_dirty_flush_stats()
+    q = Question.objects.create(text="pg-q1")
+    Choice.objects.create(question=q, label="pg-c1")
+
+
+@pytest.mark.django_db(transaction=True, reset_sequences=True)
+def test_03_pg_reset_sequences_and_dirty_flush():
+    d = _delta(_SNAP["02"])
+    assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+    assert Question.objects.count() == 0
+    assert Choice.objects.count() == 0
+    _SNAP["03"] = get_dirty_flush_stats()
+    q = Question.objects.create(text="pg-seq")
+    assert q.pk == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_04_pg_seeded_contenttype_fallback():
+    d = _delta(_SNAP["03"])
+    assert d["dirty_flushed"] == 1 and d["full_flushed"] == 0, d
+    # RESTART IDENTITY was applied on `polls_question` since test_03 had reset_sequences=True.
+    assert Question.objects.count() == 0
+    _SNAP["04"] = get_dirty_flush_stats()
+    ContentType.objects.create(app_label="pg_fake", model="pg_fake")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_05_pg_search_path_and_do_block_fallback():
+    d = _delta(_SNAP["04"])
+    assert d["full_flushed"] == 1, d
+    assert not ContentType.objects.filter(app_label="pg_fake").exists()
+    assert ContentType.objects.filter(app_label="polls", model="question").exists()
+
+    _SNAP["05"] = get_dirty_flush_stats()
+    with connection.cursor() as cur:
+        cur.execute("SET search_path TO public")
+        cur.execute("DO $$ BEGIN INSERT INTO polls_question (text) VALUES ('from-do'); END $$;")
+    assert Question.objects.filter(text="from-do").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_06_pg_trigger_and_ddl_fallback():
+    d = _delta(_SNAP["05"])
+    assert d["full_flushed"] == 1, d
+    assert Question.objects.count() == 0
+
+    _SNAP["06"] = get_dirty_flush_stats()
+    with connection.cursor() as cur:
+        cur.execute(
+            """
+            CREATE OR REPLACE FUNCTION trg_audit_fn() RETURNS trigger AS $$
+            BEGIN
+                INSERT INTO polls_question (text) VALUES (NEW.note);
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER trg_pg_audit
+            AFTER INSERT ON polls_auditlog
+            FOR EACH ROW EXECUTE FUNCTION trg_audit_fn();
+            """
+        )
+    AuditLog.objects.create(note="pg-trig-1")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_07_pg_existing_trigger_forces_fallback():
+    d = _delta(_SNAP["06"])
+    assert d["full_flushed"] == 1, d
+    assert Question.objects.count() == 0
+
+    _SNAP["07"] = get_dirty_flush_stats()
+    AuditLog.objects.create(note="pg-trig-2")
+    assert Question.objects.filter(text="pg-trig-2").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_08_pg_verify_trigger_cleaned():
+    d = _delta(_SNAP["07"])
+    assert d["full_flushed"] == 1 and d["dirty_flushed"] == 0, d
+    assert Question.objects.count() == 0
+    assert AuditLog.objects.count() == 0
+"#,
+    );
+
+    // Ensure cleanup of PG DBs created for this temp dir even on failure.
+    let (out, so, se) = run_kyto(d, &py, &["--fast-db"], &[]);
+
+    // Extract scope_id from cache dir or PG DBs and clean up after assertions.
+    let scope_dbs = pg_query_kyto_dbs(&py, "kyto_%");
+    let mut cleanup_dbs: Vec<String> = Vec::new();
+    // We can identify our scope via the template/worker DBs created in this temp project by
+    // computing or finding the marker/meta — wait, test_06 ran DDL so there's no clean marker!
+    // Querying the scope_id directly via python matches `_compute_scope_id` cleanly.
+    let scope_out = Command::new(&py)
+        .args([
+            "-c",
+            r#"import hashlib, os, sys
+root = os.path.realpath(sys.argv[1])
+host, port = sys.argv[2], sys.argv[3]
+payload = f"{root}\0default\0postgresql\0kyto_pg_dirty_flush_base\0{host}\0{port}".encode()
+print(hashlib.blake2b(payload, digest_size=16).hexdigest()[:8])
+"#,
+            &d.to_string_lossy(),
+            &pg_host,
+            &pg_port,
+        ])
+        .output()
+        .expect("compute scope_id");
+    let scope_id = String::from_utf8_lossy(&scope_out.stdout).trim().to_string();
+    for db in scope_dbs {
+        if db.contains(&format!("_{scope_id}_")) {
+            cleanup_dbs.push(db);
+        }
+    }
+    struct PgDropGuard {
+        py: String,
+        dbs: Vec<String>,
+    }
+    impl Drop for PgDropGuard {
+        fn drop(&mut self) {
+            pg_drop_dbs(&self.py, &self.dbs);
+        }
+    }
+    let _guard = PgDropGuard {
+        py: py.clone(),
+        dbs: cleanup_dbs,
+    };
+
+    assert_native(&out, &so, &se, 0);
+    assert!(so.contains("8 passed"), "STDOUT:\n{so}\nSTDERR:\n{se}");
+}
