@@ -47,6 +47,7 @@ pub fn parse_file_discovery(
                 unsupported_hooks: Vec::new(),
                 module_usefixtures: Vec::new(),
                 has_module_level_skip: false,
+                has_dynamic_tests: false,
                 parse_error: Some(format!("SyntaxError: {e}")),
             };
         }
@@ -79,11 +80,18 @@ pub fn parse_file_discovery(
     let mut has_dynamic_pytest_plugins = false;
     let mut unsupported_hooks: Vec<String> = Vec::new();
     let mut has_module_level_skip = false;
+    let mut has_dynamic_tests = false;
 
     // First pass: gather module-level pytestmark, pytest_plugins, imports, fixtures, hooks.
     for stmt in &module.body {
         if !has_module_level_skip && stmt_has_module_level_skip(stmt) {
             has_module_level_skip = true;
+        }
+        if !is_conftest
+            && !has_dynamic_tests
+            && stmt_has_dynamic_tests(stmt, class_globs, func_globs, false)
+        {
+            has_dynamic_tests = true;
         }
         match stmt {
             Stmt::Import(imp) => {
@@ -235,6 +243,9 @@ pub fn parse_file_discovery(
     dedup_preserve_order(&mut pytest_plugins);
     dedup_preserve_order(&mut module_usefixtures);
 
+    // Transitive same-file unittest.TestCase detection (e.g. `class Sub(Base)` where `Base(APITestCase)`).
+    let unittest_classes = collect_unittest_classes(&module.body);
+
     // Second pass: collect test functions and test classes.
     for stmt in &module.body {
         match stmt {
@@ -290,13 +301,30 @@ pub fn parse_file_discovery(
             }
             Stmt::ClassDef(cls) => {
                 let cname = cls.name.as_str();
-                let is_unittest_cls = inherits_from_testcase(cls);
+                let is_unittest_cls = unittest_classes.contains(cname);
                 let name_matches = class_globs.is_match(cname);
 
-                if !name_matches && !is_unittest_cls {
+                if class_has_test_false(cls) {
                     continue;
                 }
-                if class_has_test_false(cls) {
+                let has_local_test_method = cls.body.iter().any(|member| {
+                    matches!(
+                        member,
+                        Stmt::FunctionDef(m)
+                            if !is_fixture_decorator_list(&m.decorator_list)
+                                && func_globs.is_match(m.name.as_str())
+                    )
+                });
+                if !is_conftest
+                    && !has_dynamic_tests
+                    && (is_unittest_cls || name_matches || has_local_test_method)
+                    && (is_unittest_cls || !class_defines_init(cls))
+                    && class_has_non_framework_base(cls)
+                {
+                    has_dynamic_tests = true;
+                }
+
+                if !name_matches && !is_unittest_cls {
                     continue;
                 }
                 if !is_unittest_cls && class_defines_init(cls) {
@@ -399,6 +427,7 @@ pub fn parse_file_discovery(
         unsupported_hooks,
         module_usefixtures,
         has_module_level_skip,
+        has_dynamic_tests,
         parse_error: None,
     }
 }
@@ -424,6 +453,210 @@ pub(super) fn extract_func_param_names(
         out.push(name.to_string());
     }
     out
+}
+
+fn collect_unittest_classes(body: &[Stmt]) -> BTreeSet<&str> {
+    let mut classes: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut unittest_set: BTreeSet<&str> = BTreeSet::new();
+    for stmt in body {
+        if let Stmt::ClassDef(cls) = stmt {
+            let cname = cls.name.as_str();
+            if inherits_from_testcase(cls) {
+                unittest_set.insert(cname);
+            }
+            let bases: Vec<&str> = cls
+                .arguments
+                .as_ref()
+                .map(|args| args.args.iter().filter_map(expr_base_tail_name).collect())
+                .unwrap_or_default();
+            classes.push((cname, bases));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (cname, bases) in &classes {
+            if !unittest_set.contains(cname) && bases.iter().any(|b| unittest_set.contains(b)) {
+                unittest_set.insert(cname);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    unittest_set
+}
+
+fn expr_base_tail_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(n) => Some(n.id.as_str()),
+        Expr::Attribute(a) => Some(a.attr.as_str()),
+        _ => None,
+    }
+}
+
+/// Framework base classes known not to define `test_*` methods of their own.
+const KNOWN_FRAMEWORK_TEST_BASES: &[&str] = &[
+    "object",
+    "TestCase",
+    "IsolatedAsyncioTestCase",
+    "SimpleTestCase",
+    "TransactionTestCase",
+    "LiveServerTestCase",
+    "StaticLiveServerTestCase",
+    "APITestCase",
+    "APISimpleTestCase",
+    "APITransactionTestCase",
+    "APILiveServerTestCase",
+];
+
+fn class_has_non_framework_base(cls: &ruff_python_ast::StmtClassDef) -> bool {
+    let Some(ref args) = cls.arguments else {
+        return false;
+    };
+    args.args.iter().any(|base| {
+        match expr_base_tail_name(base) {
+            Some(name) => !KNOWN_FRAMEWORK_TEST_BASES.contains(&name),
+            None => true,
+        }
+    })
+}
+
+fn stmt_has_dynamic_tests(
+    stmt: &Stmt,
+    class_globs: &GlobSet,
+    func_globs: &GlobSet,
+    nested: bool,
+) -> bool {
+    match stmt {
+        Stmt::FunctionDef(f) => {
+            nested
+                && !is_fixture_decorator_list(&f.decorator_list)
+                && func_globs.is_match(f.name.as_str())
+        }
+        Stmt::ClassDef(c) => {
+            if nested
+                && !class_has_test_false(c)
+                && (class_globs.is_match(c.name.as_str()) || inherits_from_testcase(c))
+            {
+                return true;
+            }
+            c.body.iter().any(|member| match member {
+                Stmt::FunctionDef(_) => false,
+                other => stmt_has_dynamic_tests(other, class_globs, func_globs, true),
+            })
+        }
+        Stmt::Expr(e) => expr_has_dynamic_mutation(&e.value),
+        Stmt::Assign(a) => {
+            a.targets.iter().any(|t| match t {
+                Expr::Subscript(sub) => expr_is_namespace_dict_call(&sub.value),
+                Expr::Attribute(attr) => func_globs.is_match(attr.attr.as_str()),
+                _ => false,
+            }) || expr_has_dynamic_mutation(&a.value)
+        }
+        Stmt::AnnAssign(a) => a
+            .value
+            .as_deref()
+            .is_some_and(expr_has_dynamic_mutation),
+        Stmt::If(s) => {
+            expr_has_dynamic_mutation(&s.test)
+                || s.body
+                    .iter()
+                    .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+                || s.elif_else_clauses.iter().any(|c| {
+                    c.test.as_ref().is_some_and(expr_has_dynamic_mutation)
+                        || c.body
+                            .iter()
+                            .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+                })
+        }
+        Stmt::For(s) => {
+            s.body
+                .iter()
+                .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+                || s.orelse
+                    .iter()
+                    .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+        }
+        Stmt::While(s) => {
+            s.body
+                .iter()
+                .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+                || s.orelse
+                    .iter()
+                    .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+        }
+        Stmt::With(s) => s
+            .body
+            .iter()
+            .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true)),
+        Stmt::Try(s) => {
+            s.body
+                .iter()
+                .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+                || s.handlers.iter().any(|h| match h {
+                    ruff_python_ast::ExceptHandler::ExceptHandler(eh) => eh
+                        .body
+                        .iter()
+                        .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true)),
+                })
+                || s.orelse
+                    .iter()
+                    .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+                || s.finalbody
+                    .iter()
+                    .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+        }
+        Stmt::Match(s) => s.cases.iter().any(|c| {
+            c.body
+                .iter()
+                .any(|st| stmt_has_dynamic_tests(st, class_globs, func_globs, true))
+        }),
+        _ => false,
+    }
+}
+
+fn expr_is_namespace_dict_call(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Call(c)
+            if matches!(c.func.as_ref(), Expr::Name(n) if matches!(n.id.as_str(), "globals" | "locals" | "vars"))
+    )
+}
+
+fn expr_has_dynamic_mutation(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(call) => {
+            let is_mut_call = match call.func.as_ref() {
+                Expr::Name(n) => matches!(n.id.as_str(), "setattr" | "exec"),
+                Expr::Attribute(attr) => {
+                    attr.attr.as_str() == "update" && expr_is_namespace_dict_call(&attr.value)
+                }
+                _ => false,
+            };
+            is_mut_call
+                || expr_has_dynamic_mutation(&call.func)
+                || call.arguments.args.iter().any(expr_has_dynamic_mutation)
+                || call
+                    .arguments
+                    .keywords
+                    .iter()
+                    .any(|kw| expr_has_dynamic_mutation(&kw.value))
+        }
+        Expr::ListComp(c) => expr_has_dynamic_mutation(&c.elt),
+        Expr::SetComp(c) => expr_has_dynamic_mutation(&c.elt),
+        Expr::Generator(c) => expr_has_dynamic_mutation(&c.elt),
+        Expr::DictComp(c) => {
+            expr_has_dynamic_mutation(&c.key) || expr_has_dynamic_mutation(&c.value)
+        }
+        Expr::If(i) => {
+            expr_has_dynamic_mutation(&i.test)
+                || expr_has_dynamic_mutation(&i.body)
+                || expr_has_dynamic_mutation(&i.orelse)
+        }
+        Expr::BoolOp(b) => b.values.iter().any(expr_has_dynamic_mutation),
+        _ => false,
+    }
 }
 
 fn inherits_from_testcase(cls: &ruff_python_ast::StmtClassDef) -> bool {
@@ -732,5 +965,67 @@ class TestGrouped:
             "tests/test_grp.py::TestGrouped"
         );
         assert_eq!(disc.tests[0].loadscope_key(), "tests/test_grp.py");
+    }
+
+    #[test]
+    fn detects_dynamic_tests_from_setattr_mixins_and_transitive_testcase() {
+        let cfg = KytoConfig::default();
+        let cg = cfg.build_class_globset().unwrap();
+        let fg = cfg.build_function_globset().unwrap();
+
+        // Plain framework TestCase + setattr inside test body must remain static.
+        let static_src = r#"
+import unittest
+
+class PlainTests(unittest.TestCase):
+    def test_one(self):
+        setattr(self, "x", 1)
+
+class Helper(CustomNonTestBase):
+    def helper(self):
+        pass
+"#;
+        let static_disc = parse_file_discovery("tests/test_static.py", "h1", static_src, &cg, &fg);
+        assert!(!static_disc.has_dynamic_tests);
+        assert_eq!(static_disc.tests.len(), 1);
+
+        // Module-level setattr loop attaching tests to a class triggers dynamic collection.
+        let setattr_src = r#"
+class TestTable(APITestCase):
+    pass
+
+for name in ("a", "b"):
+    setattr(TestTable, f"test_{name}", lambda self: None)
+"#;
+        let setattr_disc =
+            parse_file_discovery("tests/test_setattr.py", "h2", setattr_src, &cg, &fg);
+        assert!(setattr_disc.has_dynamic_tests);
+
+        // Test class inheriting from an imported mixin with no local test_* defs triggers dynamic collection.
+        let mixin_src = r#"
+from tests.mixins import SharedCases
+
+class TestBooking(SharedCases, APITestCase):
+    def setUp(self):
+        pass
+"#;
+        let mixin_disc = parse_file_discovery("tests/test_mixin.py", "h3", mixin_src, &cg, &fg);
+        assert!(mixin_disc.has_dynamic_tests);
+
+        // Transitive same-file unittest subclass not matching `Test*` is recognized and triggers dynamic collection.
+        let transitive_src = r#"
+class BaseWebhookTests(APITestCase):
+    def test_base(self):
+        pass
+
+class QuoteWebhookTests(BaseWebhookTests):
+    def test_child(self):
+        pass
+"#;
+        let transitive_disc =
+            parse_file_discovery("tests/test_transitive.py", "h4", transitive_src, &cg, &fg);
+        assert!(transitive_disc.has_dynamic_tests);
+        assert_eq!(transitive_disc.tests.len(), 2);
+        assert!(transitive_disc.tests.iter().all(|t| t.is_unittest));
     }
 }

@@ -30,17 +30,27 @@ class _RunnerWarningsMixin:
             rel_fn = os.path.relpath(filename, self.rootdir)
         except ValueError:
             rel_fn = filename
-        self.send(
-            {
-                "event": "warning",
-                "nodeid": self._current_warning_nodeid,
-                "filename": rel_fn,
-                "lineno": int(lineno or 0),
-                "category": getattr(category, "__name__", str(category)),
-                "message": str(message),
-                "source_line": src_line.strip() if src_line else "",
-            }
-        )
+        payload = {
+            "event": "warning",
+            "nodeid": self._current_warning_nodeid,
+            "filename": rel_fn,
+            "lineno": int(lineno or 0),
+            "category": getattr(category, "__name__", str(category)),
+            "message": str(message),
+            "source_line": src_line.strip() if src_line else "",
+        }
+        if self._buffer_warnings:
+            self._buffered_warnings.append(payload)
+        else:
+            self.send(payload)
+
+    def _flush_buffered_warnings(self) -> None:
+        if not self._buffered_warnings:
+            return
+        pending = self._buffered_warnings
+        self._buffered_warnings = []
+        for payload in pending:
+            self.send(payload)
 
     def _configure_warning_filters(self) -> None:
         """Install pytest-compatible warning filter precedence: defaults -> config filterwarnings -> CLI -W."""

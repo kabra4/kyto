@@ -147,6 +147,12 @@ pub struct FileDiscovery {
     pub module_usefixtures: Vec<String>,
     #[serde(default)]
     pub has_module_level_skip: bool,
+    /// True if the module may define tests invisible to single-file static AST discovery
+    /// (e.g. `setattr(TestCls, ...)`, inherited test methods from non-framework base classes,
+    /// or conditional/loop test definitions). Forces runtime collection with an unrestricted
+    /// `allowed_base_nodeids` list.
+    #[serde(default)]
+    pub has_dynamic_tests: bool,
     pub parse_error: Option<String>,
 }
 
@@ -191,6 +197,7 @@ pub struct SelectedModule {
     pub node_selectors: Vec<String>,
     pub parse_error: Option<String>,
     pub needs_runtime_collection: bool,
+    pub has_dynamic_tests: bool,
     pub has_dynamic_xdist_group: bool,
     pub kind: ModuleKind,
 }

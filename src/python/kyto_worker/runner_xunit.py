@@ -170,8 +170,8 @@ class _RunnerXunitMixin:
     ) -> None:
         cls = node.cls
         assert cls is not None
-        method_name = node.function.__name__
-        inst = cls(methodName=method_name)
+        method_name = node.originalname
+        inst = node.get_class_instance()
         if subtests_obj is not None:
             inst.subTest = subtests_obj.test  # type: ignore[method-assign]
 

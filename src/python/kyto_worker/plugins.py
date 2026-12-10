@@ -55,6 +55,7 @@ _KYTO_DORMANT_PLUGINS = frozenset({
     "benchmark", "pytest-benchmark",
     "playwright", "pytest-playwright",
     "platformdirs",
+    "testmon", "pytest-testmon",
 })
 
 

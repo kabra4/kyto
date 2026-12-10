@@ -131,9 +131,15 @@ class _TestNode:
         is_doctest: bool = False,
         doctest_obj: Any = None,
         doctest_runner: Any = None,
+        originalname: Optional[str] = None,
     ) -> None:
         self.nodeid = nodeid
         self.name = name
+        self.originalname = (
+            originalname
+            if originalname is not None
+            else (name.split("[", 1)[0] if "[" in name else name)
+        )
         self.rel_path = rel_path
         self.abs_path = abs_path
         self.path = pathlib.Path(abs_path)
@@ -204,7 +210,10 @@ class _TestNode:
         if self.cls is None:
             return None
         if self._instance is None:
-            self._instance = self.cls()
+            if self.is_unittest:
+                self._instance = self.cls(methodName=self.originalname)
+            else:
+                self._instance = self.cls()
         return self._instance
 
     def iter_markers(self, name: Optional[str] = None):

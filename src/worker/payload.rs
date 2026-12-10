@@ -69,7 +69,11 @@ pub(super) fn prepare_module_payloads(
                         rewritten_source: None,
                     })
                     .collect(),
-                allowed_base_nodeids: m.items.iter().map(|i| i.base_nodeid.clone()).collect(),
+                allowed_base_nodeids: if m.has_dynamic_tests {
+                    Vec::new()
+                } else {
+                    m.items.iter().map(|i| i.base_nodeid.clone()).collect()
+                },
                 node_selectors: m.node_selectors.clone(),
                 kind: m.kind,
             })
@@ -121,7 +125,11 @@ pub(super) fn prepare_module_payloads(
                     rewritten_source: rewritten_map.get(p).cloned().flatten(),
                 })
                 .collect(),
-            allowed_base_nodeids: m.items.iter().map(|i| i.base_nodeid.clone()).collect(),
+            allowed_base_nodeids: if m.has_dynamic_tests {
+                Vec::new()
+            } else {
+                m.items.iter().map(|i| i.base_nodeid.clone()).collect()
+            },
             node_selectors: m.node_selectors.clone(),
             kind: m.kind,
         })

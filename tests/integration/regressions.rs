@@ -362,3 +362,202 @@ def test_imports_top_level_package(service_answer):
         "expected native kyto run with unused platformdirs plugin:\nSTDOUT:\n{stdout_pd}\nSTDERR:\n{stderr_pd}"
     );
 }
+
+#[test]
+fn mock_objects_caplog_message_unittest_autouse_warnings_and_dynamic_collection_parity() {
+    let tmp = temp_dir();
+
+    // Shared mixin module imported by a test class with no local test_* methods.
+    fs::write(
+        tmp.path().join("mixin_cases.py"),
+        r#"
+class SharedCases:
+    def test_from_mixin_one(self):
+        assert self.value == 42
+
+    def test_from_mixin_two(self):
+        assert self.value * 2 == 84
+"#,
+    )
+    .unwrap();
+
+    // 1. `from unittest.mock import call` in module globals + `MagicMock` in parametrize
+    // 2. `caplog.records[i].message` populated during emit
+    // 3. `unittest.TestCase` with `@pytest.fixture(autouse=True)` method sharing `self` with `setUp()`
+    // 4. `warnings.warn` inside test body must not send over the IPC socket while test runs
+    // 5. `setattr` dynamic methods, imported mixins, and transitive `unittest.TestCase` subclasses
+    fs::write(
+        tmp.path().join("test_parity_regressions.py"),
+        r#"
+import logging
+import sys
+import unittest
+import warnings
+from unittest.mock import MagicMock, call
+
+import pytest
+
+from mixin_cases import SharedCases
+
+
+def _make_mock_response(code: int) -> MagicMock:
+    m = MagicMock()
+    m.status_code = code
+    return m
+
+
+def test_call_import_does_not_break_fixture_collection():
+    assert call(1, 2) == call(1, 2)
+
+
+@pytest.mark.parametrize("resp", [_make_mock_response(200), _make_mock_response(500)])
+def test_parametrize_magicmock_is_not_treated_as_parameter_set(resp):
+    assert resp.status_code in (200, 500)
+
+
+def test_caplog_record_has_message_attribute(caplog):
+    logger = logging.getLogger("kyto.parity.caplog")
+    with caplog.at_level(logging.INFO, logger="kyto.parity.caplog"):
+        logger.info("hello %s", "world")
+    assert any("hello world" in r.message for r in caplog.records)
+
+
+class TestUnittestAutouseSharesInstance(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def _attach_service(self):
+        self.service = "attached"
+
+    def setUp(self):
+        super().setUp()
+        self.seen_in_setup = self.service
+
+    def test_setup_saw_autouse_attribute(self):
+        assert self.seen_in_setup == "attached"
+        assert self.service == "attached"
+
+
+def test_warnings_do_not_write_to_worker_socket_during_call():
+    worker_socket_sends = []
+
+    def profile(frame, event, arg):
+        if event == "c_call" and getattr(arg, "__qualname__", "") in ("socket.send", "socket.sendall"):
+            f = frame
+            while f is not None:
+                mod = f.f_globals.get("__name__", "")
+                if mod.startswith("kyto_worker."):
+                    worker_socket_sends.append((mod, f.f_code.co_name))
+                    break
+                f = f.f_back
+
+    sys.setprofile(profile)
+    try:
+        warnings.warn("buffered warning during test", UserWarning)
+        warnings.warn("second buffered warning", DeprecationWarning)
+    finally:
+        sys.setprofile(None)
+
+    assert worker_socket_sends == [], f"unexpected worker socket writes during test: {worker_socket_sends}"
+
+
+class TestMixinInheritance(SharedCases, unittest.TestCase):
+    def setUp(self):
+        self.value = 42
+
+
+class TestSetattrDynamic(unittest.TestCase):
+    pass
+
+
+for _name in ("alpha", "beta"):
+    def _mk(label):
+        def _test(self):
+            assert label in ("alpha", "beta")
+        return _test
+
+    setattr(TestSetattrDynamic, f"test_dyn_{_name}", _mk(_name))
+
+
+class BaseWebhookTests(unittest.TestCase):
+    def test_base_behavior(self):
+        assert True
+
+
+class ChildWebhookTests(BaseWebhookTests):
+    def test_child_behavior(self):
+        assert True
+"#,
+    )
+    .unwrap();
+
+    // --collect-only must discover all 13 tests (including mixin, setattr, and transitive subclass).
+    let collect_out = Command::new(kyto_bin())
+        .args(["--no-fallback", "--color=no", "--collect-only", "test_parity_regressions.py"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let c_stdout = String::from_utf8_lossy(&collect_out.stdout);
+    let c_stderr = String::from_utf8_lossy(&collect_out.stderr);
+    assert!(
+        collect_out.status.success() && c_stdout.contains("13 tests collected"),
+        "expected 13 tests collected:\nSTDOUT:\n{c_stdout}\nSTDERR:\n{c_stderr}"
+    );
+    for expected in [
+        "TestMixinInheritance::test_from_mixin_one",
+        "TestMixinInheritance::test_from_mixin_two",
+        "TestSetattrDynamic::test_dyn_alpha",
+        "TestSetattrDynamic::test_dyn_beta",
+        "BaseWebhookTests::test_base_behavior",
+        "ChildWebhookTests::test_base_behavior",
+        "ChildWebhookTests::test_child_behavior",
+    ] {
+        assert!(
+            c_stdout.contains(expected),
+            "missing {expected} in collect output:\n{c_stdout}"
+        );
+    }
+
+    // Full sequential and parallel runs must pass all 13 tests and still report the buffered warnings.
+    for extra in [&[][..], &["-n", "2"][..]] {
+        let mut args = vec!["--no-fallback", "--color=no"];
+        args.extend_from_slice(extra);
+        args.push("test_parity_regressions.py");
+        let out = Command::new(kyto_bin())
+            .args(&args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success()
+                && stdout.contains("13 passed")
+                && stdout.contains("2 warnings"),
+            "args={args:?} failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        );
+    }
+
+    // Installed unused `pytest-testmon` entry point must stay dormant under `--fallback=auto`.
+    let fake_site = temp_dir();
+    let dist_info = fake_site.path().join("pytest_testmon-2.2.0.dist-info");
+    fs::create_dir_all(&dist_info).unwrap();
+    fs::write(
+        dist_info.join("entry_points.txt"),
+        "[pytest11]\npytest-testmon = testmon.pytest_testmon\n",
+    )
+    .unwrap();
+    let out_tm = Command::new(kyto_bin())
+        .args(["--fallback=auto", "--color=no", "test_parity_regressions.py"])
+        .env("PYTHONPATH", fake_site.path())
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stdout_tm = String::from_utf8_lossy(&out_tm.stdout);
+    let stderr_tm = String::from_utf8_lossy(&out_tm.stderr);
+    assert!(
+        out_tm.status.success()
+            && stdout_tm.contains("kyto test session")
+            && stdout_tm.contains("13 passed")
+            && !stderr_tm.contains("falling back to pytest"),
+        "expected native kyto run with unused pytest-testmon:\nSTDOUT:\n{stdout_tm}\nSTDERR:\n{stderr_tm}"
+    );
+}

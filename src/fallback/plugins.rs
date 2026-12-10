@@ -284,6 +284,16 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         cli_prefixes: &[],
         ini_keys: &[],
     },
+    DormantPluginSpec {
+        canonical: "pytest-testmon",
+        names: &["pytest-testmon", "testmon"],
+        markers: &[],
+        external_fixtures: &[],
+        any_fixtures: &[],
+        imports: &[],
+        cli_prefixes: &["--testmon", "--no-testmon", "--tmnet"],
+        ini_keys: &["testmon_ignore_dependencies", "tmnet_url", "tmnet_api_key"],
+    },
 ];
 
 pub fn find_dormant_spec(ep_name: &str, dist_name: &str) -> Option<&'static DormantPluginSpec> {
@@ -348,6 +358,10 @@ mod tests {
         );
         assert_eq!(
             classify_plugin("pytest_httpx", "pytest-httpx"),
+            PluginTier::Dormant
+        );
+        assert_eq!(
+            classify_plugin("pytest-testmon", "pytest-testmon"),
             PluginTier::Dormant
         );
         assert_eq!(

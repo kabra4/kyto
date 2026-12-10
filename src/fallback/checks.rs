@@ -640,6 +640,40 @@ mod tests {
     }
 
     #[test]
+    fn pytest_testmon_dormant_plugin_triggers_only_when_activated() {
+        assert_eq!(
+            classify_plugin("pytest-testmon", "pytest-testmon"),
+            PluginTier::Dormant
+        );
+
+        let cli = Cli::parse_from_with_extra_args(&["kyto".to_string()]).unwrap();
+        let cfg = KytoConfig::default();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult {
+            installed: vec![InstalledPlugin {
+                entry_point: "pytest-testmon".into(),
+                value: "testmon.pytest_testmon".into(),
+                dist_name: "pytest-testmon".into(),
+            }],
+            site_packages: Vec::new(),
+            pytest_detected: true,
+        };
+
+        // Unused pytest-testmon installed in the venv must NOT trigger fallback.
+        assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
+        let signals = DiscoveryFallbackSignals::default();
+        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
+
+        // Passing `--testmon` activates the dormant plugin and triggers fallback.
+        let cli_tm =
+            Cli::parse_from_with_extra_args(&["kyto".to_string(), "--testmon".to_string()])
+                .unwrap();
+        let reason = check_pre_discovery_fallback(&cli_tm, &cfg, &[], &pctx, &scan)
+            .expect("should trigger fallback when --testmon is passed");
+        assert!(reason.detail.contains("testmon"), "reason: {reason}");
+    }
+
+    #[test]
     fn xdist_dist_and_maxprocesses_are_native_while_tx_falls_back() {
         let cfg = KytoConfig::default();
         let pctx = PluginContext::default();

@@ -440,6 +440,7 @@ pub fn discover_tests(
                 node_selectors: explicit_sels,
                 parse_error: None,
                 needs_runtime_collection: true,
+                has_dynamic_tests: false,
                 has_dynamic_xdist_group: false,
                 kind,
             });
@@ -458,6 +459,7 @@ pub fn discover_tests(
                 node_selectors: Vec::new(),
                 parse_error: Some(err.clone()),
                 needs_runtime_collection: false,
+                has_dynamic_tests: false,
                 has_dynamic_xdist_group: false,
                 kind,
             });
@@ -508,6 +510,7 @@ pub fn discover_tests(
         let mut needs_runtime = kind.has_doctests()
             || disc.has_generate_tests_hook
             || disc.has_module_level_skip
+            || disc.has_dynamic_tests
             || has_conftest_generate_hook
             || has_autouse_param_fx
             || has_conftest_modifyitems_hook;
@@ -639,8 +642,19 @@ pub fn discover_tests(
                     .iter()
                     .any(|id| id == &disc.file_rel || id.starts_with(&prefix))
             });
+        let keep_for_dynamic_tests = disc.has_dynamic_tests
+            && lastfailed_set.as_ref().map_or(true, |lf_set| {
+                let prefix = format!("{}::", disc.file_rel);
+                lf_set
+                    .iter()
+                    .any(|id| id == &disc.file_rel || id.starts_with(&prefix))
+            });
 
-        if !selected_items.is_empty() || disc.has_generate_tests_hook || keep_for_doctests {
+        if !selected_items.is_empty()
+            || disc.has_generate_tests_hook
+            || keep_for_dynamic_tests
+            || keep_for_doctests
+        {
             if !disc.pytest_plugins.is_empty() || disc.has_dynamic_pytest_plugins {
                 fallback_signals.module_pytest_plugins.push((
                     disc.file_rel.clone(),
@@ -700,6 +714,7 @@ pub fn discover_tests(
             let effective_kind = if kind == ModuleKind::PythonTestAndDoctest
                 && selected_items.is_empty()
                 && !disc.has_generate_tests_hook
+                && !disc.has_dynamic_tests
             {
                 ModuleKind::DoctestModule
             } else {
@@ -714,6 +729,7 @@ pub fn discover_tests(
                 node_selectors: explicit_sels,
                 parse_error: None,
                 needs_runtime_collection: needs_runtime,
+                has_dynamic_tests: disc.has_dynamic_tests,
                 has_dynamic_xdist_group,
                 kind: effective_kind,
             });
