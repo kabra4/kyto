@@ -4,7 +4,7 @@
 use std::fs;
 use std::process::Command;
 
-use crate::common::{find_pytest_python, kyto_bin, temp_dir};
+use crate::common::{find_pytest_python, kyto_bin, kyto_in, temp_dir};
 
 #[test]
 fn doctest_modules_packages_coexistence_exclusions_and_selectors() {
@@ -675,7 +675,7 @@ def test_regular_pass():
     )
     .unwrap();
 
-    let out = Command::new(kyto_bin())
+    let out = kyto_in(root)
         .args([
             "--verify",
             "--python",

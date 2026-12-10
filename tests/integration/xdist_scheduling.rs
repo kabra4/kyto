@@ -29,8 +29,20 @@ struct TraceEntry {
     extra: serde_json::Value,
 }
 
+/// Deletes the per-worker trace files read by `read_trace`.
+fn clear_trace(path: &Path) {
+    for f in trace_files(path) {
+        let _ = fs::remove_file(f);
+    }
+}
+
+/// Reads `<path>.<worker_id>` files. Each worker writes its own file: on Windows, `O_APPEND`
+/// from several processes to one file is not atomic and can drop lines.
 fn read_trace(path: &Path) -> Vec<TraceEntry> {
-    let raw = fs::read_to_string(path).unwrap_or_default();
+    let mut raw = String::new();
+    for f in trace_files(path) {
+        raw.push_str(&fs::read_to_string(f).unwrap_or_default());
+    }
     raw.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad trace line {l:?}: {e}")))
@@ -63,7 +75,7 @@ def _log(nodeid, worker_id, extra):
     _end = time.time() + 5
     while len(os.listdir(_peers)) < 2 and time.time() < _end:
         time.sleep(0.01)
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -210,7 +222,7 @@ def _log(nodeid, worker_id, mod_val):
     _end = time.time() + 5
     while len(os.listdir(_peers)) < 2 and time.time() < _end:
         time.sleep(0.01)
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -329,7 +341,7 @@ def log_trace(request, worker_id, testrun_uid):
         _end = time.time() + 5
         while len(os.listdir(_peers)) < 2 and time.time() < _end:
             time.sleep(0.01)
-        fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         try:
             os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
         finally:
@@ -641,7 +653,7 @@ def _rec(request, worker_id):
     _end = time.time() + 5
     while len(os.listdir(_peers)) < 2 and time.time() < _end:
         time.sleep(0.01)
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -713,7 +725,7 @@ def _rec(request, worker_id):
     _end = time.time() + 5
     while len(os.listdir(_peers)) < 2 and time.time() < _end:
         time.sleep(0.01)
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -755,9 +767,16 @@ def _rec(request, worker_id):
 TRACE = {:?}
 
 def _rec(request, worker_id, delay):
+    # Wait (max 5s) for both workers, so a late gw0 can't leave gw1 to steal everything.
+    _peers = TRACE + ".peers"
+    os.makedirs(_peers, exist_ok=True)
+    open(os.path.join(_peers, worker_id), "w").close()
+    _end = time.time() + 5
+    while len(os.listdir(_peers)) < 2 and time.time() < _end:
+        time.sleep(0.01)
     time.sleep(delay)
     rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -829,7 +848,7 @@ def test_xdist_env_1(request, worker_id, testrun_uid):
             "opt_maxprocesses": request.config.getoption("maxprocesses"),
         }},
     }}
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -871,7 +890,7 @@ def test_xdist_env_2(worker_id, testrun_uid):
     }
 
     // 2. `-n 1`: distributed with single worker gw0
-    let _ = fs::remove_file(&trace_each);
+    clear_trace(&trace_each);
     let out_n1 = Command::new(kyto_bin())
         .args(["-n", "1", "--no-cache", "--color=no"])
         .arg(d)
@@ -888,7 +907,7 @@ def test_xdist_env_2(worker_id, testrun_uid):
     assert_eq!(e_n1[0].extra["opt_numprocesses"], 1);
 
     // 3. `-n 8 --maxprocesses=2`: capped to 2
-    let _ = fs::remove_file(&trace_each);
+    clear_trace(&trace_each);
     let out_cap = Command::new(kyto_bin())
         .args(["-n", "8", "--maxprocesses=2", "--no-cache", "--color=no"])
         .arg(d)
@@ -907,7 +926,7 @@ def test_xdist_env_2(worker_id, testrun_uid):
         vec!["-n", "4", "--dist=no", "--no-cache", "--color=no"],
         vec!["--dist=loadscope", "--no-cache", "--color=no"],
     ] {
-        let _ = fs::remove_file(&trace_each);
+        clear_trace(&trace_each);
         let out_seq = Command::new(kyto_bin())
             .args(&args)
             .arg(d)
@@ -932,7 +951,7 @@ def test_xdist_env_2(worker_id, testrun_uid):
         "pyproject.toml",
         "[tool.pytest.ini_options]\naddopts = \"-n 2 --dist=loadscope\"\n",
     );
-    let _ = fs::remove_file(&trace_each);
+    clear_trace(&trace_each);
     let out_add = Command::new(kyto_bin())
         .args(["--no-cache", "--color=no"])
         .arg(d)
@@ -944,7 +963,7 @@ def test_xdist_env_2(worker_id, testrun_uid):
     assert_eq!(e_add[0].extra["opt_numprocesses"], 2);
     assert_eq!(e_add[0].extra["has_workerinput"], true);
 
-    let _ = fs::remove_file(&trace_each);
+    clear_trace(&trace_each);
     let out_ovr = Command::new(kyto_bin())
         .args(["-n", "0", "--no-cache", "--color=no"])
         .arg(d)
@@ -1033,7 +1052,7 @@ TRACE = {:?}
 
 def _rec(request, worker_id):
     rec = {{"nodeid": request.node.nodeid, "worker_id": worker_id, "pid": os.getpid()}}
-    fd = os.open(TRACE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(TRACE + "." + worker_id, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
     finally:
@@ -1278,4 +1297,20 @@ class TestScope:
             "STDOUT:\n{stdout}"
         );
     }
+}
+
+fn trace_files(path: &Path) -> Vec<std::path::PathBuf> {
+    let prefix = format!("{}.", path.file_name().unwrap().to_string_lossy());
+    fs::read_dir(path.parent().unwrap())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

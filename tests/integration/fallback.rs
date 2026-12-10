@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use crate::common::{find_pytest_python, kyto_bin, temp_dir};
+use crate::common::{find_pytest_python, kyto_in, temp_dir};
 
 #[test]
 fn automatic_fallback_for_third_party_pytest11_plugin_and_suppression() {
@@ -57,7 +57,7 @@ def pytest_terminal_summary(terminalreporter):
 
     // 1. Automatic fallback triggers on installed `pytest11` plugin, strips kyto-only flags,
     //    forwards plugin CLI options, runs real pytest, and executes plugin hooks & fixtures!
-    let out = Command::new(kyto_bin())
+    let out = kyto_in(&suite_dir)
         .args([
             "--python",
             &py_exe,
@@ -89,7 +89,7 @@ def pytest_terminal_summary(terminalreporter):
     assert!(stdout.contains("1 passed"), "STDOUT:\n{stdout}");
 
     // 2. `--collect-only -q` fallback keeps stdout strictly clean (notice goes only to stderr)
-    let out_co = Command::new(kyto_bin())
+    let out_co = kyto_in(&suite_dir)
         .args(["--python", &py_exe, "--collect-only", "-q", "--no-cache"])
         .arg(&suite_dir)
         .env("PYTHONPATH", &plugin_site)
@@ -124,7 +124,7 @@ def pytest_terminal_summary(terminalreporter):
     .unwrap();
 
     // 3a. `-p no:acme` disables the plugin -> kyto runs NATIVELY!
-    let out_no_p = Command::new(kyto_bin())
+    let out_no_p = kyto_in(&plain_dir)
         .args([
             "--python",
             &py_exe,
@@ -153,7 +153,7 @@ def pytest_terminal_summary(terminalreporter):
     );
 
     // 3b. `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` -> kyto runs NATIVELY!
-    let out_no_auto = Command::new(kyto_bin())
+    let out_no_auto = kyto_in(&plain_dir)
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(&plain_dir)
         .env("PYTHONPATH", &plugin_site)
@@ -172,7 +172,7 @@ def pytest_terminal_summary(terminalreporter):
     );
 
     // 3c. `--no-fallback` (and `KYTO_FALLBACK=never`) -> kyto runs NATIVELY!
-    let out_nofb = Command::new(kyto_bin())
+    let out_nofb = kyto_in(&plain_dir)
         .args([
             "--python",
             &py_exe,
@@ -193,7 +193,7 @@ def pytest_terminal_summary(terminalreporter):
         "[tool.kyto]\nfallback_ignore_plugins = [\"acme\"]\n",
     )
     .unwrap();
-    let out_ign = Command::new(kyto_bin())
+    let out_ign = kyto_in(&plain_dir)
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(&plain_dir)
         .env("PYTHONPATH", &plugin_site)
@@ -231,7 +231,7 @@ fn automatic_fallback_for_conftest_hooks_pytest_plugins_custom_collector_and_run
     )
     .unwrap();
 
-    let out1 = Command::new(kyto_bin())
+    let out1 = kyto_in(tmp1.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp1.path())
         .env("PYTHONPATH", tmp1.path())
@@ -264,7 +264,7 @@ def pytest_terminal_summary(terminalreporter):
     )
     .unwrap();
 
-    let out2 = Command::new(kyto_bin())
+    let out2 = kyto_in(tmp2.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp2.path())
         .output()
@@ -300,7 +300,7 @@ def pytest_collect_file(parent, file_path):
     .unwrap();
     fs::write(tmp3.path().join("check.spec"), "OK\n").unwrap();
 
-    let out3 = Command::new(kyto_bin())
+    let out3 = kyto_in(tmp3.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp3.path())
         .output()
@@ -337,7 +337,7 @@ def pytest_configure(config):
     )
     .unwrap();
 
-    let out4 = Command::new(kyto_bin())
+    let out4 = kyto_in(tmp4.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp4.path())
         .output()
@@ -378,7 +378,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     )
     .unwrap();
 
-    let out_b = Command::new(kyto_bin())
+    let out_b = kyto_in(tmp_builtin.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp_builtin.path())
         .output()
@@ -399,7 +399,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         "import pytest\n\n@pytest.mark.xfail(reason='ignored under --runxfail')\ndef test_passes():\n    assert 2 + 3 == 5\n",
     )
     .unwrap();
-    let out_rxf = Command::new(kyto_bin())
+    let out_rxf = kyto_in(tmp_rxf.path())
         .args([
             "--python",
             &py_exe,
@@ -431,7 +431,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         "def test_p(p_val):\n    assert p_val == 'FROM_EXPLICIT_P'\n",
     )
     .unwrap();
-    let out_p = Command::new(kyto_bin())
+    let out_p = kyto_in(tmp_p.path())
         .args([
             "--python",
             &py_exe,
@@ -453,7 +453,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     );
     assert!(sp.contains("1 passed"), "STDOUT:\n{sp}");
 
-    let out_env_p = Command::new(kyto_bin())
+    let out_env_p = kyto_in(tmp_p.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp_p.path())
         .env("PYTHONPATH", tmp_p.path())
@@ -481,7 +481,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         "def test_unit():\n    assert True\n",
     )
     .unwrap();
-    let out_dj = Command::new(kyto_bin())
+    let out_dj = kyto_in(tmp_dj.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp_dj.path())
         .output()
@@ -491,7 +491,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         edj.contains("falling back to pytest") && edj.contains("qt_api"),
         "expected pytest-qt config option to trigger fallback:\nSTDERR:\n{edj}"
     );
-    let out_no_dj = Command::new(kyto_bin())
+    let out_no_dj = kyto_in(tmp_dj.path())
         .args([
             "--python",
             &py_exe,
@@ -526,7 +526,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         "def test_ok():\n    assert True\n",
     )
     .unwrap();
-    let out_req = Command::new(kyto_bin())
+    let out_req = kyto_in(tmp_req.path())
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(tmp_req.path())
         .output()
@@ -572,7 +572,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     )
     .unwrap();
 
-    let out_unused = Command::new(kyto_bin())
+    let out_unused = kyto_in(&unused_suite)
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(&unused_suite)
         .env("PYTHONPATH", &fake_site)
@@ -586,7 +586,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         "unused dormant plugin must NOT trigger false fallback:\nSTDOUT:\n{su}\nSTDERR:\n{eu}"
     );
 
-    let out_used = Command::new(kyto_bin())
+    let out_used = kyto_in(&used_suite)
         .args(["--python", &py_exe, "--no-cache", "--color=no"])
         .arg(&used_suite)
         .env("PYTHONPATH", &fake_site)
@@ -611,7 +611,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         "def test_boom():\n    assert 1 == 2\n",
     )
     .unwrap();
-    let out_always = Command::new(kyto_bin())
+    let out_always = kyto_in(tmp_always.path())
         .args([
             "--python",
             &py_exe,
@@ -623,7 +623,13 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
         .arg(tmp_always.path())
         .output()
         .unwrap();
-    assert_eq!(out_always.status.code(), Some(1));
+    assert_eq!(
+        out_always.status.code(),
+        Some(1),
+        "STDOUT:\n{}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out_always.stdout),
+        String::from_utf8_lossy(&out_always.stderr)
+    );
     assert!(
         String::from_utf8_lossy(&out_always.stderr).contains("falling back to pytest"),
         "STDERR:\n{}",
@@ -631,7 +637,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
     );
 
     // 5. Recursion guard (`KYTO_IN_FALLBACK=1`) refuses infinite loop with exit code 2
-    let out_rec = Command::new(kyto_bin())
+    let out_rec = kyto_in(tmp_always.path())
         .args(["--python", &py_exe, "--fallback=always", "--color=no"])
         .arg(tmp_always.path())
         .env("KYTO_IN_FALLBACK", "1")
@@ -660,7 +666,7 @@ fn automatic_fallback_for_config_cli_flags_dormant_plugins_and_controls() {
                 fake_venv.join("bin").join("python")
             };
             if venv_py.is_file() {
-                let out_missing = Command::new(kyto_bin())
+                let out_missing = kyto_in(tmp_always.path())
                     .args([
                         "--python",
                         venv_py.to_str().unwrap(),
