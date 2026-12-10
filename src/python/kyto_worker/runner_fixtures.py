@@ -445,7 +445,12 @@ class _RunnerFixturesMixin:
 
             call_fn = fd.func
             if fd.is_method and node.cls is not None:
-                instance = node.get_class_instance() if fd_scope == "function" else node.cls()
+                if fd_scope == "function":
+                    instance = node.get_class_instance()
+                elif node.is_unittest:
+                    instance = node.cls(methodName=node.originalname)
+                else:
+                    instance = node.cls()
                 call_fn = functools.partial(fd.func, instance)
 
             # Execute fixture: async gen, async func, sync gen (yield), or plain sync func

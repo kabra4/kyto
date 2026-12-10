@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Iterable, List, Optional
 
-from kyto_worker.shim_types import _ShimMark
+from kyto_worker.shim_types import _ShimMark, _ShimParameterSet
+
+_MISSING = object()
 
 # Markers known without config: pytest's own and those of plugins kyto implements.
 # Keep in sync with `BUILTIN_MARKERS` in `src/run/mod.rs`.
@@ -102,7 +105,19 @@ def _extract_marks(obj: Any) -> List[Any]:
 
 
 def _is_param_set(x: Any) -> bool:
-    return hasattr(x, "values") and hasattr(x, "marks") and hasattr(x, "id")
+    tx = type(x)
+    if tx is _ShimParameterSet:
+        return True
+    if not issubclass(tx, tuple) or tx.__name__ != "ParameterSet":
+        return False
+    try:
+        return (
+            inspect.getattr_static(x, "values", _MISSING) is not _MISSING
+            and inspect.getattr_static(x, "marks", _MISSING) is not _MISSING
+            and inspect.getattr_static(x, "id", _MISSING) is not _MISSING
+        )
+    except Exception:
+        return False
 
 
 def _format_param_id(val: Any, argname: str, idx: int) -> str:

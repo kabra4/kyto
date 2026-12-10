@@ -324,18 +324,25 @@ class _RunnerCollectMixin:
                 is_ut = issubclass(obj, unittest.TestCase) and obj is not unittest.TestCase
                 if not is_ut and "__init__" in vars(obj):
                     continue
-                for mname, mobj in vars(obj).items():
-                    if _extract_fixture_def(mname, mobj, 0) is not None:
+                seen_methods: set = set()
+                for base_cls in obj.__mro__:
+                    if base_cls is object or base_cls is unittest.TestCase:
                         continue
-                    is_st = isinstance(mobj, staticmethod)
-                    actual_mobj = mobj.__func__ if is_st else mobj
-                    if inspect.isfunction(actual_mobj):
-                        base = f"{rel_path}::{aname}::{mname}"
-                        if allowed_set is None:
-                            if mname.startswith("test_") and (is_ut or aname.startswith("Test")):
+                    for mname, mobj in vars(base_cls).items():
+                        if mname in seen_methods:
+                            continue
+                        seen_methods.add(mname)
+                        if _extract_fixture_def(mname, mobj, 0) is not None:
+                            continue
+                        is_st = isinstance(mobj, staticmethod)
+                        actual_mobj = mobj.__func__ if is_st else mobj
+                        if inspect.isfunction(actual_mobj):
+                            base = f"{rel_path}::{aname}::{mname}"
+                            if allowed_set is None:
+                                if mname.startswith("test_") and (is_ut or aname.startswith("Test")):
+                                    raw_targets.append((base, obj, mname, actual_mobj, is_ut, is_st))
+                            elif base in allowed_set:
                                 raw_targets.append((base, obj, mname, actual_mobj, is_ut, is_st))
-                        elif base in allowed_set:
-                            raw_targets.append((base, obj, mname, actual_mobj, is_ut, is_st))
 
         # Preserve order matching allowed_base_nodeids when provided (handles inherited methods too!)
         if allowed_set is not None:
@@ -602,6 +609,7 @@ class _RunnerCollectMixin:
                             scoped_param_keys=scoped_keys,
                             active_param_keys=active_pkeys,
                             is_asyncio_item=item_is_asyncio,
+                            originalname=func_name,
                         )
                     )
 

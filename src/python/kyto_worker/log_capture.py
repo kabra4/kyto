@@ -48,6 +48,10 @@ class _CapLogHandler(logging.Handler):
         )
 
     def emit(self, record: logging.LogRecord) -> None:
+        try:
+            record.message = record.getMessage()
+        except Exception:
+            pass
         self.records.append(record)
 
 

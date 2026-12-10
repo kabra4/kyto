@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Callable, List, Optional
 
 
@@ -116,60 +117,93 @@ def _extract_fixture_def(
     owner_order: int,
     is_method: bool = False,
 ) -> Optional[_FixtureDef]:
-    # Guard proxy objects (e.g., werkzeug LocalProxy like flask.current_app / flask.g)
-    # whose `__getattr__` raises RuntimeError outside an active context!
+    # Reject classes (`type(obj)` avoids invoking lazy `__class__` descriptors like Django's
+    # `LazySettings`) and use `inspect.getattr_static` so proxy/mock objects
+    # (e.g., `unittest.mock.call` (`_Call`), `MagicMock`, `werkzeug.LocalProxy`)
+    # never invoke `__getattr__` and fabricate fake fixture markers.
+    if issubclass(type(obj), type):
+        return None
     try:
-        marker = getattr(obj, "_fixture_function_marker", None)
+        has_marker = inspect.getattr_static(obj, "_fixture_function_marker", None) is not None
+        has_legacy = (
+            not has_marker
+            and inspect.getattr_static(obj, "_pytestfixturefunction", None) is not None
+        )
+        has_shim = (
+            not has_marker
+            and not has_legacy
+            and inspect.getattr_static(obj, "_kyto_fixture", None) is not None
+        )
     except Exception:
         return None
-    # pytest 8.4+ / 9.x: FixtureFunctionDefinition
-    if marker is not None:
-        fn = getattr(obj, "_fixture_function", None)
-        if fn is None and hasattr(obj, "_get_wrapped_function"):
-            fn = obj._get_wrapped_function()
-        if fn is None:
+
+    if has_marker:
+        try:
+            marker = getattr(obj, "_fixture_function_marker", None)
+        except Exception:
             return None
-        scope = getattr(marker, "scope", "function")
-        params = getattr(marker, "params", None)
-        return _FixtureDef(
-            name=getattr(marker, "name", None) or getattr(obj, "name", None) or attr_name,
-            func=fn,
-            scope=scope,
-            autouse=bool(getattr(marker, "autouse", False)),
-            params=list(params) if params is not None else None,
-            ids=getattr(marker, "ids", None),
-            owner_order=owner_order,
-            is_method=is_method,
-        )
+        # pytest 8.4+ / 9.x: FixtureFunctionDefinition
+        if marker is not None:
+            fn = getattr(obj, "_fixture_function", None)
+            if fn is None and hasattr(obj, "_get_wrapped_function"):
+                fn = obj._get_wrapped_function()
+            if fn is None:
+                return None
+            scope = getattr(marker, "scope", "function")
+            params = getattr(marker, "params", None)
+            raw_name = getattr(marker, "name", None) or getattr(obj, "name", None) or attr_name
+            name = raw_name if isinstance(raw_name, str) else attr_name
+            return _FixtureDef(
+                name=name,
+                func=fn,
+                scope=scope,
+                autouse=bool(getattr(marker, "autouse", False)),
+                params=list(params) if params is not None else None,
+                ids=getattr(marker, "ids", None),
+                owner_order=owner_order,
+                is_method=is_method,
+            )
 
     # pytest 7.x / early 8.x: _pytestfixturefunction attribute on function
-    legacy = getattr(obj, "_pytestfixturefunction", None)
-    if legacy is not None:
-        scope = getattr(legacy, "scope", "function")
-        params = getattr(legacy, "params", None)
-        return _FixtureDef(
-            name=getattr(legacy, "name", None) or attr_name,
-            func=obj,
-            scope=scope,
-            autouse=bool(getattr(legacy, "autouse", False)),
-            params=list(params) if params is not None else None,
-            ids=getattr(legacy, "ids", None),
-            owner_order=owner_order,
-            is_method=is_method,
-        )
+    if has_legacy:
+        try:
+            legacy = getattr(obj, "_pytestfixturefunction", None)
+        except Exception:
+            return None
+        if legacy is not None:
+            scope = getattr(legacy, "scope", "function")
+            params = getattr(legacy, "params", None)
+            raw_name = getattr(legacy, "name", None) or attr_name
+            name = raw_name if isinstance(raw_name, str) else attr_name
+            return _FixtureDef(
+                name=name,
+                func=obj,
+                scope=scope,
+                autouse=bool(getattr(legacy, "autouse", False)),
+                params=list(params) if params is not None else None,
+                ids=getattr(legacy, "ids", None),
+                owner_order=owner_order,
+                is_method=is_method,
+            )
 
     # Kyto built-in shim
-    shim = getattr(obj, "_kyto_fixture", None)
-    if shim is not None:
-        return _FixtureDef(
-            name=shim.get("name") or attr_name,
-            func=obj,
-            scope=shim.get("scope", "function"),
-            autouse=bool(shim.get("autouse", False)),
-            params=shim.get("params"),
-            ids=shim.get("ids"),
-            owner_order=owner_order,
-            is_method=is_method,
-        )
+    if has_shim:
+        try:
+            shim = getattr(obj, "_kyto_fixture", None)
+        except Exception:
+            return None
+        if isinstance(shim, dict):
+            raw_name = shim.get("name") or attr_name
+            name = raw_name if isinstance(raw_name, str) else attr_name
+            return _FixtureDef(
+                name=name,
+                func=obj,
+                scope=shim.get("scope", "function"),
+                autouse=bool(shim.get("autouse", False)),
+                params=shim.get("params"),
+                ids=shim.get("ids"),
+                owner_order=owner_order,
+                is_method=is_method,
+            )
 
     return None

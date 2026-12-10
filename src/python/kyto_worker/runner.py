@@ -145,6 +145,8 @@ class _WorkerRunner(
         self._config_filterwarnings: List[str] = []
         self._cli_pythonwarnings: List[str] = []
         self._current_warning_nodeid: str = "session"
+        self._buffer_warnings: bool = False
+        self._buffered_warnings: List[Dict[str, Any]] = []
         self._orig_showwarning: Any = None
         self._base_warning_filters: List[Any] = list(warnings.filters)
 

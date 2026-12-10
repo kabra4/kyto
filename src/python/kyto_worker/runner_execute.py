@@ -406,6 +406,8 @@ class _RunnerExecuteMixin:
 
         prev_warn_nodeid = self._current_warning_nodeid
         self._current_warning_nodeid = node.nodeid
+        prev_buffer_warnings = self._buffer_warnings
+        self._buffer_warnings = True
         prev_log_nodeid = self._current_log_nodeid
         self._current_log_nodeid = node.nodeid
         warn_ctx = warnings.catch_warnings()
@@ -563,6 +565,9 @@ class _RunnerExecuteMixin:
 
             warn_ctx.__exit__(None, None, None)
             self._current_warning_nodeid = prev_warn_nodeid
+            self._buffer_warnings = prev_buffer_warnings
+            if not self._buffer_warnings:
+                self._flush_buffered_warnings()
             self._current_log_nodeid = prev_log_nodeid
             self._active_conftest_ids = prev_active_cfs
 
@@ -733,8 +738,8 @@ class _RunnerExecuteMixin:
         is_static_method = False
         if node.cls is not None:
             for bcls in node.cls.__mro__:
-                if node.function.__name__ in bcls.__dict__:
-                    is_static_method = isinstance(bcls.__dict__[node.function.__name__], staticmethod)
+                if node.originalname in bcls.__dict__:
+                    is_static_method = isinstance(bcls.__dict__[node.originalname], staticmethod)
                     break
         fn_argnames = self._get_func_argnames(
             node.function, is_method=(node.cls is not None and not is_static_method)
@@ -771,7 +776,7 @@ class _RunnerExecuteMixin:
             return None
         if node.cls is not None:
             inst = node.get_class_instance()
-            target_fn = getattr(inst, node.function.__name__)
+            target_fn = getattr(inst, node.originalname)
         else:
             target_fn = node.function
 
