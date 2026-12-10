@@ -10,6 +10,17 @@ pub struct ConftestPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledItemInfo {
+    pub nodeid: String,
+    pub rel_path: String,
+    /// Scope key for `--dist=loadscope`: `rel_path::ClassName` for methods, `rel_path` for functions.
+    pub scope: String,
+    /// Resolved `xdist_group` name (sorted and joined with `_`) if marked, else `None`.
+    #[serde(default)]
+    pub xdist_group: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModulePayload {
     pub rel_path: String,
     pub abs_path: String,
@@ -131,6 +142,20 @@ pub enum HostCommand {
         asyncio_explicitly_enabled: bool,
         #[serde(default)]
         anyio_explicitly_enabled: bool,
+        #[serde(default)]
+        dist_mode: String,
+        #[serde(default)]
+        is_xdist_worker: bool,
+        #[serde(default)]
+        worker_count: usize,
+        #[serde(default)]
+        testrun_uid: String,
+        #[serde(default)]
+        numprocesses_opt: Option<usize>,
+        #[serde(default)]
+        maxprocesses_opt: Option<usize>,
+        #[serde(default)]
+        xdist_disabled: bool,
     },
     CollectModule {
         rel_path: String,
@@ -165,6 +190,22 @@ pub enum HostCommand {
     RunSession {
         modules: Vec<ModulePayload>,
         skip_nodeids: Vec<String>,
+        reruns: usize,
+        maxfail_remaining: Option<usize>,
+    },
+    /// Collect modules and return scheduling metadata (`nodeid`, `rel_path`, `scope`, `xdist_group`),
+    /// caching collected nodes in this worker for subsequent `RunItems` commands.
+    CollectForSchedule {
+        modules: Vec<ModulePayload>,
+        session_mode: bool,
+    },
+    /// Execute a specific ordered list of test nodeids (potentially spanning multiple modules),
+    /// lazily collecting any uncached modules in `modules` first.
+    RunItems {
+        modules: Vec<ModulePayload>,
+        nodeids: Vec<String>,
+        skip_nodeids: Vec<String>,
+        session_mode: bool,
         reruns: usize,
         maxfail_remaining: Option<usize>,
     },
@@ -314,6 +355,12 @@ pub enum WorkerEvent {
         #[serde(default)]
         errors: Vec<(String, String)>,
     },
+    ScheduleCollected {
+        items: Vec<ScheduledItemInfo>,
+        deselected: usize,
+        #[serde(default)]
+        errors: Vec<TestResultRecord>,
+    },
     FixturesListed {
         fixtures: Vec<FixtureInfo>,
         #[serde(default)]
@@ -335,6 +382,12 @@ pub enum WorkerEvent {
         rel_path: String,
         deselected: usize,
         error: Option<String>,
+    },
+    ItemsDone {
+        #[serde(default)]
+        deselected: usize,
+        #[serde(default)]
+        module_deselected: Vec<(String, usize)>,
     },
     SessionRunDone {
         deselected: usize,

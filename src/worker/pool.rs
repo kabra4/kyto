@@ -1,7 +1,8 @@
-//! Parallel test execution across a pool of warm workers, with crash/timeout recovery.
+//! Parallel test execution across a pool of warm workers, with pytest-xdist scheduling
+//! (`load`, `loadscope`, `loadfile`, `loadgroup`, `worksteal`, `each`) and crash/timeout recovery.
 
 use anyhow::Result;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,33 +10,33 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::CacheStore;
+use crate::cli::DistMode;
 use crate::discover::SelectedModule;
-use crate::protocol::{HostCommand, TestOutcome, TestResultRecord, WarningRecord, WorkerEvent};
+use crate::expr::FilterExpr;
+use crate::protocol::{
+    ConftestPayload, HostCommand, ModulePayload, ScheduledItemInfo, TestOutcome, TestResultRecord,
+    WarningRecord, WorkerEvent,
+};
 
 use super::config::WorkerRuntimeConfig;
 use super::payload::{prepare_conftest_payloads, prepare_module_payloads};
 use super::process::{ReadEventResult, WorkerProcess};
 use super::results::{RunOutcome, make_crash_record, make_timeout_record, summary_results};
+use super::schedule::{
+    WorkStealQueues, WorkUnit, build_static_scheduled_items_for_module, build_work_units,
+    deterministic_shuffle,
+};
 use super::script::ensure_worker_script;
 use super::session::run_single_session;
 
-/// Deterministic Fisher-Yates shuffle (SplitMix64) for shuffling module queues under `-n` + `--randomly`.
-fn deterministic_shuffle<T>(items: &mut [T], seed: u64) {
-    if items.len() <= 1 {
-        return;
-    }
-    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
-    let mut next_u64 = || -> u64 {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
-    for i in (1..items.len()).rev() {
-        let j = (next_u64() as usize) % (i + 1);
-        items.swap(i, j);
-    }
+type RuntimeInfoSlot = Arc<Mutex<Option<(String, Option<String>)>>>;
+
+fn needs_session_collect(cfg: &WorkerRuntimeConfig) -> bool {
+    cfg.has_collection_modifyitems_hook
+        || cfg.has_ignore_collect_hook
+        || cfg.has_scoped_parametrized_fixture
+        || cfg.stepwise_start.is_some()
+        || (cfg.randomly_seed.is_some() && cfg.randomly_reorganize)
 }
 
 /// Execute all selected modules across a pool of warm Python worker processes,
@@ -53,7 +54,7 @@ pub fn run_test_modules<R, F, L, P>(
     on_pdb_enter: P,
 ) -> Result<RunOutcome>
 where
-    R: Fn(&[String]) + Send + Sync,
+    R: Fn(&[String], usize) + Send + Sync,
     F: Fn(&TestResultRecord) + Send + Sync,
     L: Fn(&str, &str, &str) + Send + Sync,
     P: Fn() + Send + Sync,
@@ -91,7 +92,7 @@ where
     }
 
     if runnable.is_empty() {
-        on_ready(&[]);
+        on_ready(&[], 1);
         for rec in parse_error_records {
             on_result(&rec);
             initial_results.push(rec);
@@ -109,12 +110,10 @@ where
     }
 
     let initial_conftests = prepare_conftest_payloads(&cfg.conftests, cfg.rewrite, cache);
-    let mut jobs = prepare_module_payloads(&runnable, cfg.rewrite, cache);
-    let num_workers = cfg.workers.min(jobs.len()).max(1);
-    let inherit_tty = num_workers == 1;
+    let jobs = prepare_module_payloads(&runnable, cfg.rewrite, cache);
 
-    // Whole-session sequential execution when single worker + session/collection hooks or --randomly
-    if num_workers == 1 && cfg.use_session_mode {
+    // 1. Whole-session sequential execution (no xdist, single worker + hooks/--randomly/--pdb).
+    if !cfg.is_xdist_worker && cfg.use_session_mode {
         return run_single_session(
             cfg,
             &worker_script,
@@ -130,7 +129,83 @@ where
         );
     }
 
-    // In parallel mode with `--randomly`, deterministically shuffle module dispatch order too.
+    // 2. `--dist=each`: every worker executes the full test suite independently.
+    if cfg.is_xdist_worker && cfg.dist_mode == DistMode::Each {
+        return run_each_pool(
+            cfg,
+            &worker_script,
+            &initial_conftests,
+            jobs,
+            parse_error_records,
+            interrupted,
+            in_pdb,
+            on_ready,
+            on_result,
+            on_live_log,
+            on_pdb_enter,
+        );
+    }
+
+    // 3. Sequential single worker OR `--dist=loadfile` fast path (no cross-module collection hooks).
+    if !cfg.is_xdist_worker
+        || (cfg.dist_mode == DistMode::LoadFile && !needs_session_collect(cfg))
+    {
+        return run_module_queue_pool(
+            cfg,
+            &worker_script,
+            &initial_conftests,
+            jobs,
+            parse_error_records,
+            interrupted,
+            in_pdb,
+            on_ready,
+            on_result,
+            on_live_log,
+            on_pdb_enter,
+        );
+    }
+
+    // 4. Item-level & scope/group-level distributed schedulers:
+    //    `load`, `loadscope`, `loadgroup`, `worksteal`, and `loadfile` with session hooks.
+    run_scheduled_items_pool(
+        cfg,
+        &worker_script,
+        &initial_conftests,
+        &runnable,
+        jobs,
+        parse_error_records,
+        interrupted,
+        in_pdb,
+        on_ready,
+        on_result,
+        on_live_log,
+        on_pdb_enter,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_module_queue_pool<R, F, L, P>(
+    cfg: &WorkerRuntimeConfig,
+    worker_script: &Path,
+    initial_conftests: &[ConftestPayload],
+    mut jobs: Vec<ModulePayload>,
+    parse_error_records: Vec<TestResultRecord>,
+    interrupted: Arc<AtomicBool>,
+    in_pdb: Arc<AtomicBool>,
+    on_ready: R,
+    on_result: F,
+    on_live_log: L,
+    on_pdb_enter: P,
+) -> Result<RunOutcome>
+where
+    R: Fn(&[String], usize) + Send + Sync,
+    F: Fn(&TestResultRecord) + Send + Sync,
+    L: Fn(&str, &str, &str) + Send + Sync,
+    P: Fn() + Send + Sync,
+{
+    let num_workers = cfg.workers.min(jobs.len()).max(1);
+    let inherit_tty = !cfg.is_xdist_worker && num_workers == 1;
+
     if let Some(seed) = cfg.randomly_seed {
         if cfg.randomly_reorganize {
             deterministic_shuffle(&mut jobs, seed);
@@ -138,23 +213,20 @@ where
     }
 
     let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
-    let results_acc = Arc::new(Mutex::new(initial_results));
+    let results_acc = Arc::new(Mutex::new(Vec::new()));
     let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
     let ready_emitted = Arc::new(AtomicBool::new(false));
     let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(Vec::new()));
     let deselected_acc = Arc::new(AtomicUsize::new(0));
     let failures_count = Arc::new(AtomicUsize::new(0));
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let runtime_info: Arc<Mutex<Option<(String, Option<String>)>>> = Arc::new(Mutex::new(None));
+    let runtime_info: RuntimeInfoSlot = Arc::new(Mutex::new(None));
     let on_ready_ref = &on_ready;
     let on_result_ref = &on_result;
     let on_live_log_ref = &on_live_log;
     let on_pdb_enter_ref = &on_pdb_enter;
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
-    let initial_conftests_ref = &initial_conftests;
 
-    // The first worker runs `pytest_terminal_summary` once every worker is done: it returns
-    // its process from the thread instead of shutting down, so it can get the final results.
     let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(num_workers);
         for widx in 0..num_workers {
@@ -170,18 +242,17 @@ where
             let in_pdb = Arc::clone(&in_pdb);
             let runtime_info = Arc::clone(&runtime_info);
             let first_err = Arc::clone(&first_err);
-            let worker_script = worker_script.clone();
-            let worker_id = if num_workers == 1 {
-                "master".to_string()
-            } else {
+            let worker_id = if cfg.is_xdist_worker {
                 format!("gw{widx}")
+            } else {
+                "master".to_string()
             };
 
             handles.push(scope.spawn(move || -> Option<WorkerProcess> {
                 let mut worker = match WorkerProcess::spawn(
                     cfg,
-                    &worker_script,
-                    initial_conftests_ref,
+                    worker_script,
+                    initial_conftests,
                     &worker_id,
                     inherit_tty,
                     &interrupted,
@@ -217,7 +288,7 @@ where
                 }
 
                 if !ready_emitted.swap(true, Ordering::SeqCst) {
-                    on_ready_ref(&worker.report_header);
+                    on_ready_ref(&worker.report_header, num_workers);
                     let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
                     for rec in errs {
                         on_result_ref(&rec);
@@ -270,8 +341,8 @@ where
                             retries_for_crash += 1;
                             match WorkerProcess::spawn(
                                 cfg,
-                                &worker_script,
-                                initial_conftests_ref,
+                                worker_script,
+                                initial_conftests,
                                 &worker_id,
                                 inherit_tty,
                                 &interrupted,
@@ -286,22 +357,11 @@ where
                         let mut worker_in_pdb = false;
 
                         loop {
-                            let read_timeout = if worker_in_pdb {
-                                None
-                            } else {
-                                match (&active_test, timeout_dur) {
-                                    (Some((_, started)), Some(limit)) => {
-                                        let elapsed = started.elapsed();
-                                        Some(
-                                            limit
-                                                .saturating_sub(elapsed)
-                                                .max(Duration::from_millis(1)),
-                                        )
-                                    }
-                                    (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
-                                    (_, None) => None,
-                                }
-                            };
+                            let read_timeout = compute_read_timeout(
+                                worker_in_pdb,
+                                active_test.as_ref(),
+                                timeout_dur,
+                            );
 
                             match worker.read_event(read_timeout, &interrupted) {
                                 Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
@@ -382,8 +442,8 @@ where
                                     }
                                     match WorkerProcess::spawn(
                                         cfg,
-                                        &worker_script,
-                                        initial_conftests_ref,
+                                        worker_script,
+                                        initial_conftests,
                                         &worker_id,
                                         inherit_tty,
                                         &interrupted,
@@ -423,8 +483,8 @@ where
                                     retries_for_crash += 1;
                                     match WorkerProcess::spawn(
                                         cfg,
-                                        &worker_script,
-                                        initial_conftests_ref,
+                                        worker_script,
+                                        initial_conftests,
                                         &worker_id,
                                         inherit_tty,
                                         &interrupted,
@@ -440,25 +500,15 @@ where
                     }
                 }
 
-                let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
-                    1
-                } else {
-                    0
-                };
-                if widx == 0 && worker.has_terminal_summary && !interrupted.load(Ordering::SeqCst)
-                {
-                    return Some(worker);
-                }
-                let td_errors = worker.shutdown_gracefully_with_logs(
-                    exitstatus,
+                finish_worker_thread(
+                    widx,
+                    worker,
+                    &failures_count,
                     &interrupted,
                     on_live_log_ref,
-                );
-                for rec in td_errors {
-                    on_result_ref(&rec);
-                    results_acc.lock().unwrap().push(rec);
-                }
-                None
+                    on_result_ref,
+                    &results_acc,
+                )
             }));
         }
         handles
@@ -467,6 +517,1119 @@ where
             .next()
     });
 
+    finalize_pool_outcome(
+        cfg,
+        summary_worker,
+        results_acc,
+        warnings_acc,
+        deselected_acc,
+        failures_count,
+        stop_flag,
+        interrupted,
+        runtime_info,
+        first_err,
+        &on_result,
+        &on_live_log,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_each_pool<R, F, L, P>(
+    cfg: &WorkerRuntimeConfig,
+    worker_script: &Path,
+    initial_conftests: &[ConftestPayload],
+    jobs: Vec<ModulePayload>,
+    parse_error_records: Vec<TestResultRecord>,
+    interrupted: Arc<AtomicBool>,
+    in_pdb: Arc<AtomicBool>,
+    on_ready: R,
+    on_result: F,
+    on_live_log: L,
+    on_pdb_enter: P,
+) -> Result<RunOutcome>
+where
+    R: Fn(&[String], usize) + Send + Sync,
+    F: Fn(&TestResultRecord) + Send + Sync,
+    L: Fn(&str, &str, &str) + Send + Sync,
+    P: Fn() + Send + Sync,
+{
+    let num_workers = cfg.workers.max(1);
+    let jobs_ref = &jobs;
+    let results_acc = Arc::new(Mutex::new(Vec::new()));
+    let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
+    let ready_emitted = Arc::new(AtomicBool::new(false));
+    let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let deselected_acc = Arc::new(AtomicUsize::new(0));
+    let failures_count = Arc::new(AtomicUsize::new(0));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let runtime_info: RuntimeInfoSlot = Arc::new(Mutex::new(None));
+    let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let on_ready_ref = &on_ready;
+    let on_result_ref = &on_result;
+    let on_live_log_ref = &on_live_log;
+    let on_pdb_enter_ref = &on_pdb_enter;
+
+    let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(num_workers);
+        for widx in 0..num_workers {
+            let results_acc = Arc::clone(&results_acc);
+            let pending_parse_errors = Arc::clone(&pending_parse_errors);
+            let ready_emitted = Arc::clone(&ready_emitted);
+            let warnings_acc = Arc::clone(&warnings_acc);
+            let deselected_acc = Arc::clone(&deselected_acc);
+            let failures_count = Arc::clone(&failures_count);
+            let stop_flag = Arc::clone(&stop_flag);
+            let interrupted = Arc::clone(&interrupted);
+            let in_pdb = Arc::clone(&in_pdb);
+            let runtime_info = Arc::clone(&runtime_info);
+            let first_err = Arc::clone(&first_err);
+            let worker_id = format!("gw{widx}");
+
+            handles.push(scope.spawn(move || -> Option<WorkerProcess> {
+                let mut worker = match WorkerProcess::spawn(
+                    cfg,
+                    worker_script,
+                    initial_conftests,
+                    &worker_id,
+                    false,
+                    &interrupted,
+                ) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        if !interrupted.load(Ordering::SeqCst) {
+                            let mut guard = first_err.lock().unwrap();
+                            if guard.is_none() {
+                                *guard = Some(e);
+                            }
+                        }
+                        stop_flag.store(true, Ordering::SeqCst);
+                        return None;
+                    }
+                };
+
+                if !worker.init_warnings.is_empty() {
+                    warnings_acc
+                        .lock()
+                        .unwrap()
+                        .extend(worker.init_warnings.drain(..));
+                }
+
+                {
+                    let mut info = runtime_info.lock().unwrap();
+                    if info.is_none() {
+                        *info = Some((
+                            worker.python_version.clone(),
+                            worker.pytest_version.clone(),
+                        ));
+                    }
+                }
+
+                if !ready_emitted.swap(true, Ordering::SeqCst) {
+                    on_ready_ref(&worker.report_header, num_workers);
+                    let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+                    for rec in errs {
+                        on_result_ref(&rec);
+                        results_acc.lock().unwrap().push(rec);
+                    }
+                }
+
+                let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
+                let mut completed_nodeids: Vec<String> = Vec::new();
+                let mut retries_for_crash = 0usize;
+
+                'session_loop: loop {
+                    if stop_flag.load(Ordering::SeqCst) || interrupted.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let maxfail_remaining = cfg.maxfail.map(|mf| {
+                        mf.saturating_sub(failures_count.load(Ordering::SeqCst))
+                    });
+                    if maxfail_remaining == Some(0) {
+                        stop_flag.store(true, Ordering::SeqCst);
+                        break;
+                    }
+
+                    if worker
+                        .send_cmd(&HostCommand::RunSession {
+                            modules: jobs_ref.clone(),
+                            skip_nodeids: completed_nodeids.clone(),
+                            reruns: cfg.reruns,
+                            maxfail_remaining,
+                        })
+                        .is_err()
+                    {
+                        worker.kill_and_wait();
+                        if interrupted.load(Ordering::SeqCst) || retries_for_crash >= 3 {
+                            break;
+                        }
+                        retries_for_crash += 1;
+                        match WorkerProcess::spawn(
+                            cfg,
+                            worker_script,
+                            initial_conftests,
+                            &worker_id,
+                            false,
+                            &interrupted,
+                        ) {
+                            Ok(w) => worker = w,
+                            Err(_) => break,
+                        }
+                        continue;
+                    }
+
+                    let mut active_test: Option<(String, Instant)> = None;
+                    let mut worker_in_pdb = false;
+
+                    loop {
+                        let read_timeout = compute_read_timeout(
+                            worker_in_pdb,
+                            active_test.as_ref(),
+                            timeout_dur,
+                        );
+                        match worker.read_event(read_timeout, &interrupted) {
+                            Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
+                                active_test = Some((nodeid, Instant::now()));
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
+                                warnings_acc.lock().unwrap().push(w);
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::LiveLog {
+                                nodeid,
+                                phase,
+                                line,
+                            })) => {
+                                on_live_log_ref(&nodeid, &phase, &line);
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::PdbEnter)) => {
+                                worker_in_pdb = true;
+                                in_pdb.store(true, Ordering::SeqCst);
+                                on_pdb_enter_ref();
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::PdbExit)) => {
+                                worker_in_pdb = false;
+                                in_pdb.store(false, Ordering::SeqCst);
+                                if let Some((nid, _)) = active_test.take() {
+                                    active_test = Some((nid, Instant::now()));
+                                }
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
+                                if !rec.is_subtest {
+                                    active_test = None;
+                                    completed_nodeids.push(rec.nodeid.clone());
+                                    if rec.outcome.is_failure() {
+                                        let new_f =
+                                            failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                        if let Some(mf) = cfg.maxfail {
+                                            if new_f >= mf {
+                                                stop_flag.store(true, Ordering::SeqCst);
+                                            }
+                                        }
+                                    }
+                                }
+                                on_result_ref(&rec);
+                                results_acc.lock().unwrap().push(rec);
+                            }
+                            Ok(ReadEventResult::Event(WorkerEvent::SessionRunDone {
+                                deselected,
+                            })) => {
+                                if widx == 0 {
+                                    deselected_acc.fetch_add(deselected, Ordering::Relaxed);
+                                }
+                                break 'session_loop;
+                            }
+                            Ok(ReadEventResult::Interrupted) => {
+                                worker.kill_and_wait();
+                                break 'session_loop;
+                            }
+                            Ok(ReadEventResult::Timeout) => {
+                                let timed_out_id = active_test
+                                    .take()
+                                    .map(|(id, _)| id)
+                                    .unwrap_or_else(|| "session".to_string());
+                                let limit_secs = cfg.timeout.unwrap_or(0.0);
+                                let rec = make_timeout_record(&timed_out_id, limit_secs);
+                                completed_nodeids.push(timed_out_id);
+                                let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                if let Some(mf) = cfg.maxfail {
+                                    if new_f >= mf {
+                                        stop_flag.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                                on_result_ref(&rec);
+                                results_acc.lock().unwrap().push(rec);
+
+                                worker.kill_and_wait();
+                                if stop_flag.load(Ordering::SeqCst)
+                                    || interrupted.load(Ordering::SeqCst)
+                                {
+                                    break 'session_loop;
+                                }
+                                match WorkerProcess::spawn(
+                                    cfg,
+                                    worker_script,
+                                    initial_conftests,
+                                    &worker_id,
+                                    false,
+                                    &interrupted,
+                                ) {
+                                    Ok(w) => worker = w,
+                                    Err(_) => break 'session_loop,
+                                }
+                                continue 'session_loop;
+                            }
+                            Ok(ReadEventResult::Eof) | Err(_) => {
+                                if interrupted.load(Ordering::SeqCst) {
+                                    worker.kill_and_wait();
+                                    break 'session_loop;
+                                }
+                                let crashed_id = active_test
+                                    .take()
+                                    .map(|(id, _)| id)
+                                    .unwrap_or_else(|| "session".to_string());
+                                let rec = make_crash_record(&crashed_id);
+                                completed_nodeids.push(crashed_id);
+                                let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                if let Some(mf) = cfg.maxfail {
+                                    if new_f >= mf {
+                                        stop_flag.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                                on_result_ref(&rec);
+                                results_acc.lock().unwrap().push(rec);
+
+                                worker.kill_and_wait();
+                                if retries_for_crash >= 3
+                                    || stop_flag.load(Ordering::SeqCst)
+                                    || interrupted.load(Ordering::SeqCst)
+                                {
+                                    break 'session_loop;
+                                }
+                                retries_for_crash += 1;
+                                match WorkerProcess::spawn(
+                                    cfg,
+                                    worker_script,
+                                    initial_conftests,
+                                    &worker_id,
+                                    false,
+                                    &interrupted,
+                                ) {
+                                    Ok(w) => worker = w,
+                                    Err(_) => break 'session_loop,
+                                }
+                                continue 'session_loop;
+                            }
+                            Ok(ReadEventResult::Event(_)) => {}
+                        }
+                    }
+                }
+
+                finish_worker_thread(
+                    widx,
+                    worker,
+                    &failures_count,
+                    &interrupted,
+                    on_live_log_ref,
+                    on_result_ref,
+                    &results_acc,
+                )
+            }));
+        }
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .next()
+    });
+
+    finalize_pool_outcome(
+        cfg,
+        summary_worker,
+        results_acc,
+        warnings_acc,
+        deselected_acc,
+        failures_count,
+        stop_flag,
+        interrupted,
+        runtime_info,
+        first_err,
+        &on_result,
+        &on_live_log,
+    )
+}
+
+enum ScheduledDispatch {
+    Units(Mutex<VecDeque<WorkUnit>>),
+    WorkSteal(Mutex<WorkStealQueues>),
+}
+
+impl ScheduledDispatch {
+    fn next_unit(&self, worker_idx: usize) -> Option<WorkUnit> {
+        match self {
+            ScheduledDispatch::Units(q) => q.lock().unwrap().pop_front(),
+            ScheduledDispatch::WorkSteal(ws) => {
+                ws.lock().unwrap().pop_or_steal(worker_idx).map(|it| WorkUnit {
+                    label: it.nodeid.clone(),
+                    nodeids: vec![it.nodeid],
+                    rel_paths: vec![it.rel_path],
+                })
+            }
+        }
+    }
+}
+
+struct PreSpawnedWorker {
+    process: WorkerProcess,
+    sent_modules: HashSet<String>,
+    session_loaded: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_scheduled_items_pool<R, F, L, P>(
+    cfg: &WorkerRuntimeConfig,
+    worker_script: &Path,
+    initial_conftests: &[ConftestPayload],
+    runnable: &[SelectedModule],
+    jobs: Vec<ModulePayload>,
+    parse_error_records: Vec<TestResultRecord>,
+    interrupted: Arc<AtomicBool>,
+    in_pdb: Arc<AtomicBool>,
+    on_ready: R,
+    on_result: F,
+    on_live_log: L,
+    on_pdb_enter: P,
+) -> Result<RunOutcome>
+where
+    R: Fn(&[String], usize) + Send + Sync,
+    F: Fn(&TestResultRecord) + Send + Sync,
+    L: Fn(&str, &str, &str) + Send + Sync,
+    P: Fn() + Send + Sync,
+{
+    let session_collect = needs_session_collect(cfg);
+    let payload_by_rel: HashMap<String, ModulePayload> = jobs
+        .iter()
+        .map(|p| (p.rel_path.clone(), p.clone()))
+        .collect();
+
+    let dynamic_rel_paths: HashSet<&str> = if session_collect {
+        HashSet::new()
+    } else {
+        runnable
+            .iter()
+            .filter(|m| {
+                m.needs_runtime_collection
+                    || (cfg.dist_mode == DistMode::LoadGroup && m.has_dynamic_xdist_group)
+            })
+            .map(|m| m.rel_path.as_str())
+            .collect()
+    };
+
+    let k_expr_parsed = cfg
+        .k_expr
+        .as_deref()
+        .and_then(|s| FilterExpr::parse(s).ok());
+    let lf_set: Option<HashSet<&str>> = cfg
+        .lastfailed_only
+        .as_deref()
+        .map(|v| v.iter().map(String::as_str).collect());
+
+    let mut pre_warnings: Vec<WarningRecord> = Vec::new();
+    let mut pre_collect_errors: Vec<TestResultRecord> = Vec::new();
+    let mut pre_deselected = 0usize;
+    let mut counted_deselected_init: HashSet<String> = HashSet::new();
+    let mut pre_gw0: Option<PreSpawnedWorker> = None;
+    let all_items: Vec<ScheduledItemInfo>;
+
+    if session_collect {
+        let mut gw0 = WorkerProcess::spawn(
+            cfg,
+            worker_script,
+            initial_conftests,
+            "gw0",
+            false,
+            &interrupted,
+        )?;
+        pre_warnings.append(&mut gw0.init_warnings);
+        let col = gw0.collect_for_schedule(
+            jobs.clone(),
+            true,
+            &interrupted,
+            &mut |w| pre_warnings.push(w),
+            &on_live_log,
+        )?;
+        all_items = col.items;
+        pre_deselected = col.deselected;
+        pre_collect_errors = col.errors;
+        for m in runnable {
+            counted_deselected_init.insert(m.rel_path.clone());
+        }
+        let sent_all: HashSet<String> = jobs.iter().map(|p| p.rel_path.clone()).collect();
+        pre_gw0 = Some(PreSpawnedWorker {
+            process: gw0,
+            sent_modules: sent_all,
+            session_loaded: true,
+        });
+    } else if !dynamic_rel_paths.is_empty() {
+        let dynamic_payloads: Vec<ModulePayload> = jobs
+            .iter()
+            .filter(|p| dynamic_rel_paths.contains(p.rel_path.as_str()))
+            .cloned()
+            .collect();
+        let mut gw0 = WorkerProcess::spawn(
+            cfg,
+            worker_script,
+            initial_conftests,
+            "gw0",
+            false,
+            &interrupted,
+        )?;
+        pre_warnings.append(&mut gw0.init_warnings);
+        let col = gw0.collect_for_schedule(
+            dynamic_payloads,
+            false,
+            &interrupted,
+            &mut |w| pre_warnings.push(w),
+            &on_live_log,
+        )?;
+        pre_deselected += col.deselected;
+        pre_collect_errors = col.errors;
+
+        let mut dyn_by_rel: HashMap<String, Vec<ScheduledItemInfo>> = HashMap::new();
+        for it in col.items {
+            dyn_by_rel.entry(it.rel_path.clone()).or_default().push(it);
+        }
+
+        let mut merged = Vec::new();
+        for m in runnable {
+            counted_deselected_init.insert(m.rel_path.clone());
+            if dynamic_rel_paths.contains(m.rel_path.as_str()) {
+                if let Some(items) = dyn_by_rel.remove(&m.rel_path) {
+                    merged.extend(items);
+                }
+            } else {
+                let (static_items, static_desel) = build_static_scheduled_items_for_module(
+                    m,
+                    k_expr_parsed.as_ref(),
+                    &cfg.deselect,
+                    lf_set.as_ref(),
+                );
+                pre_deselected += static_desel;
+                merged.extend(static_items);
+            }
+        }
+        all_items = merged;
+        let sent_dyn: HashSet<String> = dynamic_rel_paths.iter().map(|s| (*s).to_string()).collect();
+        pre_gw0 = Some(PreSpawnedWorker {
+            process: gw0,
+            sent_modules: sent_dyn,
+            session_loaded: false,
+        });
+    } else {
+        // Pure static AST planning: zero Python pre-collection!
+        let mut merged = Vec::new();
+        for m in runnable {
+            counted_deselected_init.insert(m.rel_path.clone());
+            let (static_items, static_desel) = build_static_scheduled_items_for_module(
+                m,
+                k_expr_parsed.as_ref(),
+                &cfg.deselect,
+                lf_set.as_ref(),
+            );
+            pre_deselected += static_desel;
+            merged.extend(static_items);
+        }
+        all_items = merged;
+    }
+
+    // Handle 0 runnable items (e.g., all skipped/errored during collection or all deselected).
+    if all_items.is_empty() || interrupted.load(Ordering::SeqCst) {
+        let mut results = Vec::new();
+        let mut python_version = detect_python_version_fallback(&cfg.python_exe);
+        let mut pytest_version = None;
+        let mut terminal_summary = String::new();
+
+        if let Some(pre) = pre_gw0.as_ref() {
+            python_version = pre.process.python_version.clone();
+            pytest_version = pre.process.pytest_version.clone();
+            on_ready(&pre.process.report_header, 1);
+        } else {
+            on_ready(&[], 1);
+        }
+        for rec in parse_error_records {
+            on_result(&rec);
+            results.push(rec);
+        }
+        for rec in pre_collect_errors {
+            on_result(&rec);
+            results.push(rec);
+        }
+
+        if let Some(mut pre) = pre_gw0 {
+            let has_fail = results.iter().any(|r| r.outcome.is_failure());
+            let exitstatus = if interrupted.load(Ordering::SeqCst) {
+                2
+            } else if has_fail {
+                1
+            } else if results.is_empty() {
+                5
+            } else {
+                0
+            };
+            let summary_input = pre
+                .process
+                .has_terminal_summary
+                .then(|| summary_results(&results));
+            let out = pre.process.shutdown_with_summary(
+                exitstatus,
+                summary_input,
+                &interrupted,
+                &on_live_log,
+            );
+            for rec in out.errors {
+                on_result(&rec);
+                results.push(rec);
+            }
+            terminal_summary = out.terminal_summary;
+        }
+
+        return Ok(RunOutcome {
+            python_version,
+            pytest_version,
+            results,
+            warnings: pre_warnings,
+            runtime_deselected: pre_deselected,
+            hit_maxfail: false,
+            interrupted: interrupted.load(Ordering::SeqCst),
+            terminal_summary,
+        });
+    }
+
+    let (dispatch, num_workers) = if cfg.dist_mode == DistMode::WorkSteal {
+        let w = cfg.workers.min(all_items.len()).max(1);
+        let queues = WorkStealQueues::new(
+            all_items,
+            w,
+            cfg.failed_first.as_deref(),
+            cfg.randomly_seed,
+            cfg.randomly_reorganize,
+        );
+        (ScheduledDispatch::WorkSteal(Mutex::new(queues)), w)
+    } else {
+        let units = build_work_units(
+            cfg.dist_mode,
+            &all_items,
+            cfg.workers,
+            cfg.failed_first.as_deref(),
+            cfg.randomly_seed,
+            cfg.randomly_reorganize,
+        );
+        let w = cfg.workers.min(units.len()).max(1);
+        (ScheduledDispatch::Units(Mutex::new(VecDeque::from(units))), w)
+    };
+
+    let results_acc = Arc::new(Mutex::new(Vec::new()));
+    let pending_parse_errors = Arc::new(Mutex::new(parse_error_records));
+    let ready_emitted = Arc::new(AtomicBool::new(false));
+    let warnings_acc: Arc<Mutex<Vec<WarningRecord>>> = Arc::new(Mutex::new(pre_warnings));
+    let deselected_acc = Arc::new(AtomicUsize::new(pre_deselected));
+    let counted_deselected_mods = Arc::new(Mutex::new(counted_deselected_init));
+    let reported_collect_mods: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let failures_count = Arc::new(AtomicUsize::new(0));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let runtime_info: RuntimeInfoSlot = Arc::new(Mutex::new(None));
+    let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+
+    if let Some(pre) = pre_gw0.as_ref() {
+        *runtime_info.lock().unwrap() = Some((
+            pre.process.python_version.clone(),
+            pre.process.pytest_version.clone(),
+        ));
+        ready_emitted.store(true, Ordering::SeqCst);
+        on_ready(&pre.process.report_header, num_workers);
+
+        let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+        for rec in errs {
+            if rec.outcome.is_failure() {
+                failures_count.fetch_add(1, Ordering::SeqCst);
+            }
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+        for rec in pre_collect_errors {
+            reported_collect_mods
+                .lock()
+                .unwrap()
+                .insert(rec.nodeid.clone());
+            if rec.outcome.is_failure() {
+                let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(mf) = cfg.maxfail {
+                    if new_f >= mf {
+                        stop_flag.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            on_result(&rec);
+            results_acc.lock().unwrap().push(rec);
+        }
+    }
+
+    let dispatch_ref = &dispatch;
+    let payload_by_rel_ref = &payload_by_rel;
+    let jobs_ref = &jobs;
+    let on_ready_ref = &on_ready;
+    let on_result_ref = &on_result;
+    let on_live_log_ref = &on_live_log;
+    let on_pdb_enter_ref = &on_pdb_enter;
+
+    let mut pre_gw0_slot = pre_gw0;
+
+    let summary_worker: Option<WorkerProcess> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(num_workers);
+        for widx in 0..num_workers {
+            let taken_pre = if widx == 0 { pre_gw0_slot.take() } else { None };
+            let results_acc = Arc::clone(&results_acc);
+            let pending_parse_errors = Arc::clone(&pending_parse_errors);
+            let ready_emitted = Arc::clone(&ready_emitted);
+            let warnings_acc = Arc::clone(&warnings_acc);
+            let deselected_acc = Arc::clone(&deselected_acc);
+            let counted_deselected_mods = Arc::clone(&counted_deselected_mods);
+            let reported_collect_mods = Arc::clone(&reported_collect_mods);
+            let failures_count = Arc::clone(&failures_count);
+            let stop_flag = Arc::clone(&stop_flag);
+            let interrupted = Arc::clone(&interrupted);
+            let in_pdb = Arc::clone(&in_pdb);
+            let runtime_info = Arc::clone(&runtime_info);
+            let first_err = Arc::clone(&first_err);
+            let worker_id = format!("gw{widx}");
+
+            handles.push(scope.spawn(move || -> Option<WorkerProcess> {
+                let (mut worker, mut sent_modules, mut session_loaded) = match taken_pre {
+                    Some(pre) => (pre.process, pre.sent_modules, pre.session_loaded),
+                    None => match WorkerProcess::spawn(
+                        cfg,
+                        worker_script,
+                        initial_conftests,
+                        &worker_id,
+                        false,
+                        &interrupted,
+                    ) {
+                        Ok(w) => (w, HashSet::new(), false),
+                        Err(e) => {
+                            if !interrupted.load(Ordering::SeqCst) {
+                                let mut guard = first_err.lock().unwrap();
+                                if guard.is_none() {
+                                    *guard = Some(e);
+                                }
+                            }
+                            stop_flag.store(true, Ordering::SeqCst);
+                            return None;
+                        }
+                    },
+                };
+
+                if !worker.init_warnings.is_empty() {
+                    warnings_acc
+                        .lock()
+                        .unwrap()
+                        .extend(worker.init_warnings.drain(..));
+                }
+
+                {
+                    let mut info = runtime_info.lock().unwrap();
+                    if info.is_none() {
+                        *info = Some((
+                            worker.python_version.clone(),
+                            worker.pytest_version.clone(),
+                        ));
+                    }
+                }
+
+                if !ready_emitted.swap(true, Ordering::SeqCst) {
+                    on_ready_ref(&worker.report_header, num_workers);
+                    let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
+                    for rec in errs {
+                        on_result_ref(&rec);
+                        results_acc.lock().unwrap().push(rec);
+                    }
+                }
+
+                let timeout_dur = cfg.timeout.map(Duration::from_secs_f64);
+
+                while !stop_flag.load(Ordering::SeqCst) && !interrupted.load(Ordering::SeqCst) {
+                    let Some(unit) = dispatch_ref.next_unit(widx) else {
+                        break;
+                    };
+
+                    // Filter out nodeids belonging to modules already known to have failed/skipped collection.
+                    let active_nodeids: Vec<String> = {
+                        let failed_mods = reported_collect_mods.lock().unwrap();
+                        if failed_mods.is_empty() {
+                            unit.nodeids.clone()
+                        } else {
+                            unit.nodeids
+                                .iter()
+                                .filter(|nid| {
+                                    let rel = nid.split("::").next().unwrap_or(nid.as_str());
+                                    !failed_mods.contains(rel)
+                                })
+                                .cloned()
+                                .collect()
+                        }
+                    };
+                    if active_nodeids.is_empty() {
+                        continue;
+                    }
+
+                    let mut completed_nodeids: Vec<String> = Vec::new();
+                    let mut retries_for_crash = 0usize;
+
+                    'unit_loop: loop {
+                        if stop_flag.load(Ordering::SeqCst) || interrupted.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if !active_nodeids
+                            .iter()
+                            .any(|n| !completed_nodeids.contains(n))
+                        {
+                            break;
+                        }
+                        let maxfail_remaining = cfg.maxfail.map(|mf| {
+                            mf.saturating_sub(failures_count.load(Ordering::SeqCst))
+                        });
+                        if maxfail_remaining == Some(0) {
+                            stop_flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+
+                        // Send only modules this worker process has not yet collected/cached.
+                        let modules_to_send: Vec<ModulePayload> = if session_collect {
+                            if session_loaded {
+                                Vec::new()
+                            } else {
+                                jobs_ref.clone()
+                            }
+                        } else {
+                            let needed_rels: HashSet<&str> = active_nodeids
+                                .iter()
+                                .filter(|n| !completed_nodeids.contains(n))
+                                .filter_map(|n| n.split("::").next())
+                                .collect();
+                            unit.rel_paths
+                                .iter()
+                                .filter(|r| {
+                                    needed_rels.contains(r.as_str()) && !sent_modules.contains(*r)
+                                })
+                                .filter_map(|r| payload_by_rel_ref.get(r).cloned())
+                                .collect()
+                        };
+
+                        if worker
+                            .send_cmd(&HostCommand::RunItems {
+                                modules: modules_to_send.clone(),
+                                nodeids: active_nodeids.clone(),
+                                skip_nodeids: completed_nodeids.clone(),
+                                session_mode: session_collect,
+                                reruns: cfg.reruns,
+                                maxfail_remaining,
+                            })
+                            .is_err()
+                        {
+                            worker.kill_and_wait();
+                            sent_modules.clear();
+                            session_loaded = false;
+                            if interrupted.load(Ordering::SeqCst) || retries_for_crash >= 3 {
+                                break;
+                            }
+                            retries_for_crash += 1;
+                            match WorkerProcess::spawn(
+                                cfg,
+                                worker_script,
+                                initial_conftests,
+                                &worker_id,
+                                false,
+                                &interrupted,
+                            ) {
+                                Ok(w) => worker = w,
+                                Err(_) => break,
+                            }
+                            continue;
+                        }
+
+                        if session_collect {
+                            session_loaded = true;
+                        } else {
+                            for m in &modules_to_send {
+                                sent_modules.insert(m.rel_path.clone());
+                            }
+                        }
+
+                        let mut active_test: Option<(String, Instant)> = None;
+                        let mut worker_in_pdb = false;
+
+                        loop {
+                            let read_timeout = compute_read_timeout(
+                                worker_in_pdb,
+                                active_test.as_ref(),
+                                timeout_dur,
+                            );
+
+                            match worker.read_event(read_timeout, &interrupted) {
+                                Ok(ReadEventResult::Event(WorkerEvent::TestStart { nodeid })) => {
+                                    active_test = Some((nodeid, Instant::now()));
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::Warning(w))) => {
+                                    warnings_acc.lock().unwrap().push(w);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::LiveLog {
+                                    nodeid,
+                                    phase,
+                                    line,
+                                })) => {
+                                    on_live_log_ref(&nodeid, &phase, &line);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::PdbEnter)) => {
+                                    worker_in_pdb = true;
+                                    in_pdb.store(true, Ordering::SeqCst);
+                                    on_pdb_enter_ref();
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::PdbExit)) => {
+                                    worker_in_pdb = false;
+                                    in_pdb.store(false, Ordering::SeqCst);
+                                    if let Some((nid, _)) = active_test.take() {
+                                        active_test = Some((nid, Instant::now()));
+                                    }
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::TestResult(rec))) => {
+                                    if rec.phase == "collect" {
+                                        let is_new = reported_collect_mods
+                                            .lock()
+                                            .unwrap()
+                                            .insert(rec.nodeid.clone());
+                                        if !is_new {
+                                            continue;
+                                        }
+                                    }
+                                    if !rec.is_subtest {
+                                        active_test = None;
+                                        completed_nodeids.push(rec.nodeid.clone());
+                                        if rec.outcome.is_failure() {
+                                            let new_f =
+                                                failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                            if let Some(mf) = cfg.maxfail {
+                                                if new_f >= mf {
+                                                    stop_flag.store(true, Ordering::SeqCst);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    on_result_ref(&rec);
+                                    results_acc.lock().unwrap().push(rec);
+                                }
+                                Ok(ReadEventResult::Event(WorkerEvent::ItemsDone {
+                                    deselected,
+                                    module_deselected,
+                                })) => {
+                                    if deselected > 0 {
+                                        deselected_acc.fetch_add(deselected, Ordering::Relaxed);
+                                    }
+                                    if !module_deselected.is_empty() {
+                                        let mut seen = counted_deselected_mods.lock().unwrap();
+                                        for (rel, d) in module_deselected {
+                                            if d > 0 && seen.insert(rel) {
+                                                deselected_acc.fetch_add(d, Ordering::Relaxed);
+                                            }
+                                        }
+                                    }
+                                    break 'unit_loop;
+                                }
+                                Ok(ReadEventResult::Interrupted) => {
+                                    worker.kill_and_wait();
+                                    break 'unit_loop;
+                                }
+                                Ok(ReadEventResult::Timeout) => {
+                                    let had_active = active_test.is_some();
+                                    let timed_out_id = active_test
+                                        .take()
+                                        .map(|(id, _)| id)
+                                        .unwrap_or_else(|| unit.label.clone());
+                                    let limit_secs = cfg.timeout.unwrap_or(0.0);
+                                    let rec = make_timeout_record(&timed_out_id, limit_secs);
+                                    completed_nodeids.push(timed_out_id);
+                                    let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                    if let Some(mf) = cfg.maxfail {
+                                        if new_f >= mf {
+                                            stop_flag.store(true, Ordering::SeqCst);
+                                        }
+                                    }
+                                    on_result_ref(&rec);
+                                    results_acc.lock().unwrap().push(rec);
+
+                                    worker.kill_and_wait();
+                                    sent_modules.clear();
+                                    session_loaded = false;
+                                    if stop_flag.load(Ordering::SeqCst)
+                                        || interrupted.load(Ordering::SeqCst)
+                                    {
+                                        break 'unit_loop;
+                                    }
+                                    match WorkerProcess::spawn(
+                                        cfg,
+                                        worker_script,
+                                        initial_conftests,
+                                        &worker_id,
+                                        false,
+                                        &interrupted,
+                                    ) {
+                                        Ok(w) => worker = w,
+                                        Err(_) => break 'unit_loop,
+                                    }
+                                    if !had_active {
+                                        break 'unit_loop;
+                                    }
+                                    continue 'unit_loop;
+                                }
+                                Ok(ReadEventResult::Eof) | Err(_) => {
+                                    if interrupted.load(Ordering::SeqCst) {
+                                        worker.kill_and_wait();
+                                        break 'unit_loop;
+                                    }
+                                    let crashed_id = active_test
+                                        .take()
+                                        .map(|(id, _)| id)
+                                        .unwrap_or_else(|| unit.label.clone());
+                                    let rec = make_crash_record(&crashed_id);
+                                    completed_nodeids.push(crashed_id);
+                                    let new_f = failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                    if let Some(mf) = cfg.maxfail {
+                                        if new_f >= mf {
+                                            stop_flag.store(true, Ordering::SeqCst);
+                                        }
+                                    }
+                                    on_result_ref(&rec);
+                                    results_acc.lock().unwrap().push(rec);
+
+                                    worker.kill_and_wait();
+                                    sent_modules.clear();
+                                    session_loaded = false;
+                                    if retries_for_crash >= 3
+                                        || stop_flag.load(Ordering::SeqCst)
+                                        || interrupted.load(Ordering::SeqCst)
+                                    {
+                                        break 'unit_loop;
+                                    }
+                                    retries_for_crash += 1;
+                                    match WorkerProcess::spawn(
+                                        cfg,
+                                        worker_script,
+                                        initial_conftests,
+                                        &worker_id,
+                                        false,
+                                        &interrupted,
+                                    ) {
+                                        Ok(w) => worker = w,
+                                        Err(_) => break 'unit_loop,
+                                    }
+                                    continue 'unit_loop;
+                                }
+                                Ok(ReadEventResult::Event(_)) => {}
+                            }
+                        }
+                    }
+                }
+
+                finish_worker_thread(
+                    widx,
+                    worker,
+                    &failures_count,
+                    &interrupted,
+                    on_live_log_ref,
+                    on_result_ref,
+                    &results_acc,
+                )
+            }));
+        }
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .next()
+    });
+
+    finalize_pool_outcome(
+        cfg,
+        summary_worker,
+        results_acc,
+        warnings_acc,
+        deselected_acc,
+        failures_count,
+        stop_flag,
+        interrupted,
+        runtime_info,
+        first_err,
+        &on_result,
+        &on_live_log,
+    )
+}
+
+fn compute_read_timeout(
+    worker_in_pdb: bool,
+    active_test: Option<&(String, Instant)>,
+    timeout_dur: Option<Duration>,
+) -> Option<Duration> {
+    if worker_in_pdb {
+        return None;
+    }
+    match (active_test, timeout_dur) {
+        (Some((_, started)), Some(limit)) => {
+            let elapsed = started.elapsed();
+            Some(
+                limit
+                    .saturating_sub(elapsed)
+                    .max(Duration::from_millis(1)),
+            )
+        }
+        (None, Some(limit)) => Some(limit.max(Duration::from_secs(30))),
+        (_, None) => None,
+    }
+}
+
+fn finish_worker_thread(
+    widx: usize,
+    mut worker: WorkerProcess,
+    failures_count: &AtomicUsize,
+    interrupted: &AtomicBool,
+    on_live_log: &dyn Fn(&str, &str, &str),
+    on_result: &dyn Fn(&TestResultRecord),
+    results_acc: &Mutex<Vec<TestResultRecord>>,
+) -> Option<WorkerProcess> {
+    let exitstatus = if failures_count.load(Ordering::SeqCst) > 0 {
+        1
+    } else {
+        0
+    };
+    if widx == 0 && worker.has_terminal_summary && !interrupted.load(Ordering::SeqCst) {
+        return Some(worker);
+    }
+    let td_errors = worker.shutdown_gracefully_with_logs(exitstatus, interrupted, on_live_log);
+    for rec in td_errors {
+        on_result(&rec);
+        results_acc.lock().unwrap().push(rec);
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_pool_outcome(
+    cfg: &WorkerRuntimeConfig,
+    summary_worker: Option<WorkerProcess>,
+    results_acc: Arc<Mutex<Vec<TestResultRecord>>>,
+    warnings_acc: Arc<Mutex<Vec<WarningRecord>>>,
+    deselected_acc: Arc<AtomicUsize>,
+    failures_count: Arc<AtomicUsize>,
+    stop_flag: Arc<AtomicBool>,
+    interrupted: Arc<AtomicBool>,
+    runtime_info: RuntimeInfoSlot,
+    first_err: Arc<Mutex<Option<anyhow::Error>>>,
+    on_result: &dyn Fn(&TestResultRecord),
+    on_live_log: &dyn Fn(&str, &str, &str),
+) -> Result<RunOutcome> {
     let mut terminal_summary = String::new();
     if let Some(mut worker) = summary_worker {
         let input = summary_results(&results_acc.lock().unwrap());
@@ -475,7 +1638,7 @@ where
         } else {
             0
         };
-        let out = worker.shutdown_with_summary(exitstatus, Some(input), &interrupted, &on_live_log);
+        let out = worker.shutdown_with_summary(exitstatus, Some(input), &interrupted, on_live_log);
         for rec in out.errors {
             on_result(&rec);
             results_acc.lock().unwrap().push(rec);

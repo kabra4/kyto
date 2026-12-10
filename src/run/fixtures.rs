@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cache::CacheStore;
-use crate::cli::Cli;
+use crate::cli::{Cli, XdistPlan};
 use crate::config::KytoConfig;
 use crate::fallback::{FallbackReason, delegate_to_pytest};
 use crate::reporter::{ReportFlags, TerminalReporter};
@@ -28,6 +28,8 @@ pub(super) fn run_show_fixtures(
     anyio_disabled: bool,
     asyncio_explicitly_enabled: bool,
     anyio_explicitly_enabled: bool,
+    xdist_plan: XdistPlan,
+    xdist_disabled: bool,
     discovery: &discover::DiscoverySummary,
     cache: &CacheStore,
     interrupted: &Arc<AtomicBool>,
@@ -64,6 +66,8 @@ pub(super) fn run_show_fixtures(
         anyio_disabled,
         asyncio_explicitly_enabled,
         anyio_explicitly_enabled,
+        xdist_plan,
+        xdist_disabled,
     )?;
     let listing = match list_fixtures(&runtime_cfg, &modules, cache, interrupted) {
         Ok(l) => l,

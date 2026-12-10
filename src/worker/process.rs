@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ipc::{IpcListener, IpcStream, IpcTransportKind};
-use crate::protocol::{ConftestPayload, HostCommand, TestResultRecord, WarningRecord, WorkerEvent};
+use crate::protocol::{
+    ConftestPayload, HostCommand, ModulePayload, ScheduledItemInfo, TestResultRecord,
+    WarningRecord, WorkerEvent,
+};
 
 use super::config::WorkerRuntimeConfig;
 use super::errors::{WorkerFallbackRequired, WorkerInitError};
@@ -37,6 +40,13 @@ pub(super) struct WorkerProcess {
     pub(super) has_terminal_summary: bool,
     /// Warnings emitted during `handle_init` (e.g. `pytest_configure` / config warnings).
     pub(super) init_warnings: Vec<WarningRecord>,
+}
+
+/// Result of `HostCommand::CollectForSchedule`.
+pub(super) struct ScheduleCollectionOutput {
+    pub(super) items: Vec<ScheduledItemInfo>,
+    pub(super) deselected: usize,
+    pub(super) errors: Vec<TestResultRecord>,
 }
 
 /// What a worker sends back when its session is torn down.
@@ -242,6 +252,13 @@ impl WorkerProcess {
             anyio_disabled: cfg.anyio_disabled,
             asyncio_explicitly_enabled: cfg.asyncio_explicitly_enabled,
             anyio_explicitly_enabled: cfg.anyio_explicitly_enabled,
+            dist_mode: cfg.dist_mode.as_str().to_string(),
+            is_xdist_worker: cfg.is_xdist_worker,
+            worker_count: cfg.worker_count,
+            testrun_uid: cfg.testrun_uid.clone(),
+            numprocesses_opt: cfg.numprocesses_opt,
+            maxprocesses_opt: cfg.maxprocesses_opt,
+            xdist_disabled: cfg.xdist_disabled,
         })?;
 
         loop {
@@ -362,6 +379,67 @@ impl WorkerProcess {
                         return Ok(ReadEventResult::Interrupted);
                     }
                     return Err(e.into());
+                }
+            }
+        }
+    }
+
+    pub(super) fn collect_for_schedule(
+        &mut self,
+        modules: Vec<ModulePayload>,
+        session_mode: bool,
+        interrupted: &AtomicBool,
+        on_warning: &mut impl FnMut(WarningRecord),
+        on_live_log: &dyn Fn(&str, &str, &str),
+    ) -> Result<ScheduleCollectionOutput> {
+        self.send_cmd(&HostCommand::CollectForSchedule {
+            modules,
+            session_mode,
+        })?;
+        loop {
+            match self.read_event(Some(Duration::from_secs(60)), interrupted)? {
+                ReadEventResult::Event(WorkerEvent::Warning(w)) => on_warning(w),
+                ReadEventResult::Event(WorkerEvent::LiveLog {
+                    nodeid,
+                    phase,
+                    line,
+                }) => on_live_log(&nodeid, &phase, &line),
+                ReadEventResult::Event(WorkerEvent::ScheduleCollected {
+                    items,
+                    deselected,
+                    errors,
+                }) => {
+                    return Ok(ScheduleCollectionOutput {
+                        items,
+                        deselected,
+                        errors,
+                    });
+                }
+                ReadEventResult::Event(WorkerEvent::FallbackRequired { reason }) => {
+                    self.kill_and_wait();
+                    return Err(anyhow::Error::new(WorkerFallbackRequired { reason }));
+                }
+                ReadEventResult::Event(WorkerEvent::InitError {
+                    message,
+                    usage_error,
+                }) => {
+                    self.kill_and_wait();
+                    return Err(anyhow::Error::new(WorkerInitError {
+                        message,
+                        usage_error,
+                    }));
+                }
+                ReadEventResult::Interrupted => {
+                    self.kill_and_wait();
+                    return Ok(ScheduleCollectionOutput {
+                        items: Vec::new(),
+                        deselected: 0,
+                        errors: Vec::new(),
+                    });
+                }
+                _ => {
+                    self.kill_and_wait();
+                    bail!("Python worker exited unexpectedly during schedule collection");
                 }
             }
         }

@@ -53,7 +53,14 @@ pub struct DiscoveredTest {
     pub argnames: Vec<String>,
     #[serde(default)]
     pub usefixtures: Vec<String>,
+    #[serde(default)]
     pub markers: Vec<String>,
+    /// Static `xdist_group` names from `@pytest.mark.xdist_group(...)` / `pytestmark`.
+    #[serde(default)]
+    pub xdist_groups: Vec<String>,
+    /// True if any `xdist_group` mark had a non-literal argument (requires runtime collection under `--dist=loadgroup`).
+    #[serde(default)]
+    pub has_dynamic_xdist_group: bool,
     pub has_parametrize: bool,
     pub has_dynamic_parametrize: bool,
     pub has_dynamic_marks: bool,
@@ -74,6 +81,27 @@ impl DiscoveredTest {
             }
         }
         vec![self.base_nodeid.clone()]
+    }
+
+    /// Resolved static `xdist_group` key (deduplicated, lexically sorted, joined with `_`),
+    /// matching `pytest-xdist` 3.7+ semantics.
+    pub fn static_xdist_group(&self) -> Option<String> {
+        if self.xdist_groups.is_empty() {
+            return None;
+        }
+        let sorted: BTreeSet<&str> = self.xdist_groups.iter().map(String::as_str).collect();
+        let joined: Vec<&str> = sorted.into_iter().collect();
+        Some(joined.join("_"))
+    }
+
+    /// Scope key for `--dist=loadscope`: `rel_path::ClassName` for methods, `rel_path` for functions.
+    pub fn loadscope_key(&self) -> String {
+        if self.class_name.is_some() {
+            if let Some((scope, _)) = self.base_nodeid.rsplit_once("::") {
+                return scope.to_string();
+            }
+        }
+        self.file_rel.clone()
     }
 }
 
@@ -154,6 +182,7 @@ pub struct SelectedModule {
     pub node_selectors: Vec<String>,
     pub parse_error: Option<String>,
     pub needs_runtime_collection: bool,
+    pub has_dynamic_xdist_group: bool,
 }
 
 #[derive(Debug, Clone)]

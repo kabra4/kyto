@@ -335,6 +335,7 @@ pub fn discover_tests(
                 node_selectors: Vec::new(),
                 parse_error: Some(err.clone()),
                 needs_runtime_collection: false,
+                has_dynamic_xdist_group: false,
             });
             continue;
         }
@@ -541,6 +542,8 @@ pub fn discover_tests(
                     fallback_signals.requested_fixtures.insert(uf.clone());
                 }
             }
+            let has_dynamic_xdist_group = disc.has_dynamic_pytestmark
+                || selected_items.iter().any(|it| it.has_dynamic_xdist_group);
             modules.push(SelectedModule {
                 abs_path,
                 rel_path: disc.file_rel,
@@ -550,6 +553,7 @@ pub fn discover_tests(
                 node_selectors: explicit_sels,
                 parse_error: None,
                 needs_runtime_collection: needs_runtime,
+                has_dynamic_xdist_group,
             });
         }
     }

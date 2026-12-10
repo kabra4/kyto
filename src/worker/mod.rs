@@ -9,6 +9,7 @@ mod pool;
 mod process;
 mod python;
 mod results;
+mod schedule;
 mod script;
 mod session;
 

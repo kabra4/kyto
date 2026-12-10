@@ -699,3 +699,38 @@ class _RunnerCollectMixin:
             if res:
                 return True
         return False
+
+    @staticmethod
+    def _extract_xdist_group(node: _TestNode) -> Optional[str]:
+        """Resolve `@pytest.mark.xdist_group(...)` matching pytest-xdist 3.7+ semantics."""
+        gnames: set = set()
+        for mark in node.iter_markers("xdist_group"):
+            name = mark.args[0] if len(mark.args) > 0 else mark.kwargs.get("name", "default")
+            gnames.add(str(name))
+        if not gnames:
+            return None
+        return "_".join(sorted(gnames))
+
+    @staticmethod
+    def _loadscope_key(node: _TestNode) -> str:
+        """Scope key for `--dist=loadscope`: class path for methods, file path for standalone functions."""
+        if node.cls is not None:
+            # Strip parameter suffix `[...]` only from the portion after `rel_path` so brackets
+            # in directory names never break splitting, and `::` inside param IDs is ignored.
+            if node.nodeid.startswith(node.rel_path):
+                tail = node.nodeid[len(node.rel_path):].split("[", 1)[0]
+                base = node.rel_path + tail
+            else:
+                base = node.nodeid.split("[", 1)[0]
+            if "::" in base:
+                return base.rsplit("::", 1)[0]
+            return f"{node.rel_path}::{node.cls.__name__}"
+        return node.rel_path
+
+    def _scheduled_item_info(self, node: _TestNode) -> Dict[str, Any]:
+        return {
+            "nodeid": node.nodeid,
+            "rel_path": node.rel_path,
+            "scope": self._loadscope_key(node),
+            "xdist_group": self._extract_xdist_group(node),
+        }

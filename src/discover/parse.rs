@@ -58,6 +58,8 @@ pub fn parse_file_discovery(
     let mut imports = Vec::new();
     let mut module_marks: Vec<String> = Vec::new();
     let mut module_usefixtures: Vec<String> = Vec::new();
+    let mut module_xdist_groups: Vec<String> = Vec::new();
+    let mut has_dynamic_module_xdist_group = false;
     let mut has_dynamic_pytestmark = false;
     let mut has_generate_tests_hook = false;
     let mut has_addoption_hook = false;
@@ -92,10 +94,14 @@ pub fn parse_file_discovery(
                 for target in &assign.targets {
                     if let Expr::Name(n) = target {
                         if n.id.as_str() == "pytestmark" {
-                            let (ms, ufs, dynamic) = extract_pytestmark_expr(&assign.value);
-                            module_marks.extend(ms);
-                            module_usefixtures.extend(ufs);
-                            if dynamic {
+                            let pm = extract_pytestmark_expr(&assign.value);
+                            module_marks.extend(pm.markers);
+                            module_usefixtures.extend(pm.usefixtures);
+                            module_xdist_groups.extend(pm.xdist_groups);
+                            if pm.has_dynamic_xdist_group {
+                                has_dynamic_module_xdist_group = true;
+                            }
+                            if pm.is_dynamic {
                                 has_dynamic_pytestmark = true;
                             }
                         } else if n.id.as_str() == "pytest_plugins" {
@@ -112,10 +118,14 @@ pub fn parse_file_discovery(
                 if let Expr::Name(n) = ann.target.as_ref() {
                     if let Some(ref value) = ann.value {
                         if n.id.as_str() == "pytestmark" {
-                            let (ms, ufs, dynamic) = extract_pytestmark_expr(value);
-                            module_marks.extend(ms);
-                            module_usefixtures.extend(ufs);
-                            if dynamic {
+                            let pm = extract_pytestmark_expr(value);
+                            module_marks.extend(pm.markers);
+                            module_usefixtures.extend(pm.usefixtures);
+                            module_xdist_groups.extend(pm.xdist_groups);
+                            if pm.has_dynamic_xdist_group {
+                                has_dynamic_module_xdist_group = true;
+                            }
+                            if pm.is_dynamic {
                                 has_dynamic_pytestmark = true;
                             }
                         } else if n.id.as_str() == "pytest_plugins" {
@@ -209,6 +219,14 @@ pub fn parse_file_discovery(
                     usefixtures.extend(dec_info.usefixtures);
                     dedup_preserve_order(&mut usefixtures);
 
+                    let mut xdist_groups = module_xdist_groups.clone();
+                    xdist_groups.extend(dec_info.xdist_groups);
+                    dedup_preserve_order(&mut xdist_groups);
+                    let has_dynamic_xdist_group = has_dynamic_module_xdist_group
+                        || has_dynamic_pytestmark
+                        || dec_info.has_dynamic_xdist_group
+                        || dec_info.has_dynamic_marks;
+
                     let static_param_ids = if dec_info.has_parametrize && !dec_info.has_dynamic_parametrize {
                         Some(combine_param_id_layers(&dec_info.param_id_layers))
                     } else {
@@ -226,6 +244,8 @@ pub fn parse_file_discovery(
                         argnames: extract_func_param_names(&f.parameters, false),
                         usefixtures,
                         markers,
+                        xdist_groups,
+                        has_dynamic_xdist_group,
                         has_parametrize: dec_info.has_parametrize,
                         has_dynamic_parametrize: dec_info.has_dynamic_parametrize,
                         has_dynamic_marks: dec_info.has_dynamic_marks,
@@ -271,6 +291,17 @@ pub fn parse_file_discovery(
                         usefixtures.extend(m_dec.usefixtures);
                         dedup_preserve_order(&mut usefixtures);
 
+                        let mut xdist_groups = module_xdist_groups.clone();
+                        xdist_groups.extend(cls_dec.xdist_groups.iter().cloned());
+                        xdist_groups.extend(m_dec.xdist_groups);
+                        dedup_preserve_order(&mut xdist_groups);
+                        let has_dynamic_xdist_group = has_dynamic_module_xdist_group
+                            || has_dynamic_pytestmark
+                            || cls_dec.has_dynamic_xdist_group
+                            || m_dec.has_dynamic_xdist_group
+                            || cls_dec.has_dynamic_marks
+                            || m_dec.has_dynamic_marks;
+
                         let has_parametrize = cls_dec.has_parametrize || m_dec.has_parametrize;
                         let has_dynamic_parametrize =
                             cls_dec.has_dynamic_parametrize || m_dec.has_dynamic_parametrize;
@@ -296,6 +327,8 @@ pub fn parse_file_discovery(
                             argnames: extract_func_param_names(&m.parameters, true),
                             usefixtures,
                             markers,
+                            xdist_groups,
+                            has_dynamic_xdist_group,
                             has_parametrize,
                             has_dynamic_parametrize,
                             has_dynamic_marks,
@@ -555,5 +588,60 @@ def test_uses_fixtures():
         let empty_cf = parse_file_discovery("conftest.py", "h3", "pytest_plugins = []\n", &cg, &fg);
         assert!(empty_cf.pytest_plugins.is_empty());
         assert!(!empty_cf.has_dynamic_pytest_plugins);
+    }
+
+    #[test]
+    fn extracts_static_and_dynamic_xdist_group_marks() {
+        let cfg = KytoConfig::default();
+        let cg = cfg.build_class_globset().unwrap();
+        let fg = cfg.build_function_globset().unwrap();
+
+        let src = r#"
+import pytest
+
+pytestmark = pytest.mark.xdist_group("mod_g")
+
+@pytest.mark.xdist_group("alpha")
+def test_pos():
+    pass
+
+@pytest.mark.xdist_group(name="beta")
+def test_kw():
+    pass
+
+@pytest.mark.xdist_group
+def test_bare():
+    pass
+
+@pytest.mark.xdist_group()
+def test_empty_call():
+    pass
+
+DYN = "runtime_g"
+
+@pytest.mark.xdist_group(DYN)
+def test_dyn_arg():
+    pass
+
+@pytest.mark.xdist_group("cls_g")
+class TestGrouped:
+    @pytest.mark.xdist_group("a_first")
+    def test_combined(self):
+        pass
+"#;
+        let disc = parse_file_discovery("tests/test_grp.py", "h4", src, &cg, &fg);
+        assert_eq!(disc.tests.len(), 6);
+        assert_eq!(disc.tests[0].static_xdist_group().as_deref(), Some("alpha_mod_g"));
+        assert!(!disc.tests[0].has_dynamic_xdist_group);
+        assert_eq!(disc.tests[1].static_xdist_group().as_deref(), Some("beta_mod_g"));
+        assert_eq!(disc.tests[2].static_xdist_group().as_deref(), Some("default_mod_g"));
+        assert_eq!(disc.tests[3].static_xdist_group().as_deref(), Some("default_mod_g"));
+        assert!(disc.tests[4].has_dynamic_xdist_group);
+        assert_eq!(
+            disc.tests[5].static_xdist_group().as_deref(),
+            Some("a_first_cls_g_mod_g")
+        );
+        assert_eq!(disc.tests[5].loadscope_key(), "tests/test_grp.py::TestGrouped");
+        assert_eq!(disc.tests[0].loadscope_key(), "tests/test_grp.py");
     }
 }

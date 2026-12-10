@@ -3,9 +3,25 @@
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::cache::hash_bytes;
+use crate::cli::{DistMode, XdistPlan};
 use crate::config::{EnvRule, KytoConfig};
 use crate::ipc::IpcTransportKind;
+
+static TESTRUN_UID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn generate_testrun_uid() -> String {
+    let seq = TESTRUN_UID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seed = format!("kyto-run:{}:{seq}:{nanos}", std::process::id());
+    hash_bytes(seed.as_bytes())[..32].to_string()
+}
 
 #[derive(Debug, Clone)]
 pub struct WorkerRuntimeConfig {
@@ -69,6 +85,16 @@ pub struct WorkerRuntimeConfig {
     pub anyio_disabled: bool,
     pub asyncio_explicitly_enabled: bool,
     pub anyio_explicitly_enabled: bool,
+    pub dist_mode: DistMode,
+    pub is_xdist_worker: bool,
+    pub worker_count: usize,
+    pub testrun_uid: String,
+    pub numprocesses_opt: Option<usize>,
+    pub maxprocesses_opt: Option<usize>,
+    pub xdist_disabled: bool,
+    pub has_collection_modifyitems_hook: bool,
+    pub has_ignore_collect_hook: bool,
+    pub has_scoped_parametrized_fixture: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -90,6 +116,8 @@ pub fn build_worker_runtime_config(
     anyio_disabled: bool,
     asyncio_explicitly_enabled: bool,
     anyio_explicitly_enabled: bool,
+    xdist_plan: XdistPlan,
+    xdist_disabled: bool,
 ) -> Result<WorkerRuntimeConfig> {
     let import_mode = cli
         .import_mode
@@ -120,7 +148,7 @@ pub fn build_worker_runtime_config(
         m_expr: cli.mark.clone(),
         lastfailed_only,
         failed_first,
-        workers: cli.effective_workers(),
+        workers: xdist_plan.workers,
         timeout: cli.timeout.or(config.timeout),
         reruns: cli.reruns,
         maxfail: cli.effective_maxfail(),
@@ -183,5 +211,19 @@ pub fn build_worker_runtime_config(
         anyio_disabled,
         asyncio_explicitly_enabled,
         anyio_explicitly_enabled,
+        dist_mode: xdist_plan.dist_mode,
+        is_xdist_worker: xdist_plan.distributed,
+        worker_count: if xdist_plan.distributed {
+            xdist_plan.workers
+        } else {
+            0
+        },
+        testrun_uid: generate_testrun_uid(),
+        numprocesses_opt: xdist_plan.numprocesses_opt,
+        maxprocesses_opt: xdist_plan.maxprocesses_opt,
+        xdist_disabled,
+        has_collection_modifyitems_hook: false,
+        has_ignore_collect_hook: false,
+        has_scoped_parametrized_fixture: false,
     })
 }

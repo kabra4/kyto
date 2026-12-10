@@ -48,9 +48,13 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         "--assert" => Some((&[], "pytest --assert mode")),
         "--full-trace" => Some((&[], "pytest --full-trace")),
         "--durations-min" => Some((&[], "pytest --durations-min")),
+        // Native xdist flags (parsed by clap/addopts; only arrive here from PYTEST_ADDOPTS)
+        "--dist" | "--maxprocesses" => {
+            Some((&["xdist", "pytest-xdist"], "pytest-xdist scheduling"))
+        }
         // Unsupported xdist / forked flags
-        "--dist" | "--tx" | "--rsyncdir" | "--looponfail" => {
-            Some((&[], "unsupported pytest-xdist option"))
+        "--tx" | "--rsyncdir" | "--looponfail" => {
+            Some((&["xdist", "pytest-xdist"], "unsupported pytest-xdist option"))
         }
         "--forked" | "--boxed" => Some((&["forked", "pytest-forked"], "pytest-forked")),
         // Well-known third-party plugin flags
@@ -593,5 +597,34 @@ mod tests {
         // Locally defined `platformdirs_isolated` fixture overrides the plugin fixture -> no fallback.
         signals.defined_fixtures.insert("platformdirs_isolated".into());
         assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
+    }
+
+    #[test]
+    fn xdist_dist_and_maxprocesses_are_native_while_tx_falls_back() {
+        let cfg = KytoConfig::default();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult::default();
+
+        for mode in ["load", "loadscope", "loadfile", "loadgroup", "worksteal", "each", "no"] {
+            let cli = Cli::parse_from_with_extra_args(&[
+                "kyto".into(),
+                "-n".into(),
+                "2".into(),
+                format!("--dist={mode}"),
+                "--maxprocesses=4".into(),
+            ])
+            .unwrap();
+            assert!(
+                check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none(),
+                "--dist={mode} should run natively without fallback"
+            );
+        }
+
+        for unsupported in ["--tx=popen", "--rsyncdir=pkg", "--looponfail"] {
+            let cli = Cli::parse_from_with_extra_args(&["kyto".into(), unsupported.into()]).unwrap();
+            let reason = check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan)
+                .expect("unsupported xdist flag should trigger fallback");
+            assert!(reason.detail.contains(unsupported), "reason: {reason}");
+        }
     }
 }

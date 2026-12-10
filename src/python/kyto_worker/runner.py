@@ -103,6 +103,18 @@ class _WorkerRunner(
         self.randomly_reset_seed: bool = True
         self.cov_tracer: Optional[_KytoCoverageTracer] = None
         self.worker_id: str = "master"
+        self.is_xdist_worker: bool = False
+        self.worker_count: int = 0
+        self.testrun_uid: str = ""
+        self.dist_mode: str = "no"
+        self.numprocesses_opt: Optional[int] = None
+        self.maxprocesses_opt: Optional[int] = None
+        self.xdist_disabled: bool = False
+
+        # Per-worker collection caches for scheduled `RunItems` execution
+        self._collected_modules_cache: Dict[str, Dict[str, Any]] = {}
+        self._session_nodes_cache: Optional[Dict[str, Any]] = None
+        self._failed_modules_cache: set = set()
 
         # Warnings state
         self._config_filterwarnings: List[str] = []

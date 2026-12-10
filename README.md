@@ -95,7 +95,8 @@ kyto --sw tests/                               # Stop at the first failure, resu
 **Parallelism, timeouts & retries**
 
 ```bash
-kyto -n auto tests/                            # Parallel work-stealing across all CPU cores
+kyto -n auto tests/                            # Parallel execution across all CPU cores (--dist=load)
+kyto -n auto --dist=loadscope --maxprocesses=4 # Group by class/module; also loadfile|loadgroup|worksteal|each|no
 kyto --timeout 5 --reruns 2 tests/             # Kill/respawn hung tests & retry flakes
 kyto --junitxml report.xml --durations 10      # JUnit XML & slowest test timings
 ```
@@ -139,7 +140,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Fixtures, scopes, shadowing, dynamic scopes, parametrized grouping | `pytest` core | Built-in |
 | `conftest.py` hooks (`addoption`, `configure`, `collection_modifyitems`, `ignore_collect`, `generate_tests`, `runtest_setup`/`call`/`teardown`, `runtest_logreport`, `makereport`, `assertrepr_compare`, `report_header`, `terminal_summary`), incl. `hookwrapper`/`wrapper` | `pytest` / `pluggy` | Built-in |
 | Built-in fixtures (`tmp_path`, `tmpdir`, `capsys`, `capfd`, `monkeypatch`, `caplog`, `recwarn`, `cache`, `request`) | `pytest` core | Built-in |
-| Parallel execution (`-n auto` / `-n N`) | `pytest-xdist` | Built-in |
+| Parallel execution & scheduling (`-n auto`/`N`/`0`, `--maxprocesses`, `--dist load|loadscope|loadfile|loadgroup|worksteal|each|no`, `@pytest.mark.xdist_group`, `worker_id`, `testrun_uid`) | `pytest-xdist` | Built-in |
 | Coverage & shard merging (`--cov`, `term`/`xml`/`json`/`lcov`/`html`, `--cov-fail-under`) | `pytest-cov` | Built-in |
 | Mocking (`mocker` fixture) | `pytest-mock` | Built-in |
 | Per-test timeouts (`--timeout`) | `pytest-timeout` | Built-in |
@@ -239,7 +240,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [ ] **Ecosystem parity matrix in CI** — run the test suites of 15–20 real projects (`click`, `httpx`, `rich`, `attrs`, `flask`, `jinja2`, `pydantic`, `fastapi`, etc.) under both runners on every change
 - [x] **Missing pytest flags** — `--ignore`, `--ignore-glob`, `--deselect`, `--strict-markers`, `-l`/`--showlocals`, `--sw`, `--fixtures`, `--setup-show`
 - [x] **More `conftest.py` hooks** — `pytest_runtest_setup`/`call`/`teardown`, `pytest_runtest_logstart`/`logfinish`/`logreport`, hook wrappers, `pytest_ignore_collect`, `pytest_report_header`, `pytest_terminal_summary` (`pytest_collect_file` still falls back to pytest: kyto collects only Python test files)
-- [ ] **xdist scheduling parity** — `--dist loadscope|loadfile|loadgroup` and `@pytest.mark.xdist_group`
+- [x] **xdist scheduling parity** — `--dist load|loadscope|loadfile|loadgroup|worksteal|each|no`, `@pytest.mark.xdist_group`, `--maxprocesses`, `-n 0`/`-n 1`, `worker_id`/`testrun_uid`, `PYTEST_XDIST_*`, and `config.workerinput`
 - [x] **Full async parity** — `pytest-asyncio` / `anyio` loop scopes (`function`/`class`/`module`/`package`/`session`), `asyncio_mode` / `anyio_mode` (`auto` | `strict`), `asyncio_default_{fixture,test}_loop_scope`, `--asyncio-debug`, `contextvars`, `event_loop_policy`, `anyio_backend` (asyncio & Trio), and port fixtures
 - [ ] **Doctests** — `--doctest-modules` and `--doctest-glob`
 - [ ] **Plugin support policy** — a table of the top ~20 pytest plugins: native, fallback, or planned

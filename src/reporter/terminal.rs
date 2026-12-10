@@ -18,13 +18,13 @@ pub struct TerminalReporter {
     pub use_color: bool,
     pub verbose: u8,
     pub quiet: u8,
-    pub parallel: bool,
     pub show_capture: ShowCapture,
     pub report_flags: ReportFlags,
     state: Mutex<StreamState>,
 }
 
 struct StreamState {
+    parallel: bool,
     last_file: Option<String>,
     col: usize,
     any_emitted: bool,
@@ -52,10 +52,10 @@ impl TerminalReporter {
             use_color,
             verbose,
             quiet,
-            parallel,
             show_capture,
             report_flags,
             state: Mutex::new(StreamState {
+                parallel,
                 last_file: None,
                 col: 0,
                 any_emitted: false,
@@ -65,6 +65,10 @@ impl TerminalReporter {
         }
     }
 
+    pub fn set_parallel(&self, parallel: bool) {
+        self.state.lock().unwrap().parallel = parallel;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn print_header(
         &self,
@@ -72,6 +76,7 @@ impl TerminalReporter {
         config_source: Option<&Path>,
         python_exe: &Path,
         workers: usize,
+        dist_mode: Option<&str>,
         rewrite: bool,
         files_scanned: usize,
         cache_hits: usize,
@@ -100,10 +105,14 @@ impl TerminalReporter {
         if let Some(seed) = randomly_seed {
             println!("Using --randomly-seed={seed}");
         }
+        let workers_str = match dist_mode {
+            Some(mode) => format!("{workers} ({mode})"),
+            None => workers.to_string(),
+        };
         println!(
             "python: {} | workers: {} | assert-rewrite: {} | scanned {} file(s) in {:.1}ms (cache {}/{})",
             python_exe.display(),
-            workers,
+            workers_str,
             if rewrite { "rust" } else { "off" },
             files_scanned,
             discovery_dur.as_secs_f64() * 1000.0,
@@ -194,7 +203,7 @@ impl TerminalReporter {
         }
 
         let ch = self.format_outcome_char(rec.outcome);
-        if self.quiet > 0 || self.parallel {
+        if self.quiet > 0 || st.parallel {
             print!("{ch}");
             st.col += 1;
             st.mid_line = true;

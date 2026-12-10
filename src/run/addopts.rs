@@ -513,6 +513,28 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.numprocesses = Some(tok["--numprocesses=".len()..].to_string());
                 }
             }
+            "--dist" if i + 1 < addopts.len() => {
+                if cli.dist.is_none() {
+                    cli.dist = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--dist=") => {
+                if cli.dist.is_none() {
+                    cli.dist = Some(tok["--dist=".len()..].to_string());
+                }
+            }
+            "--maxprocesses" if i + 1 < addopts.len() => {
+                if cli.maxprocesses.is_none() {
+                    cli.maxprocesses = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--maxprocesses=") => {
+                if cli.maxprocesses.is_none() {
+                    cli.maxprocesses = Some(tok["--maxprocesses=".len()..].to_string());
+                }
+            }
             _ if tok.starts_with('-')
                 && !tok.starts_with("--")
                 && tok.len() > 2
@@ -714,5 +736,26 @@ mod tests {
         assert!(custom_async_ovr.is_empty());
         assert_eq!(cli_async_ovr.asyncio_mode.as_deref(), Some("strict"));
         assert_eq!(cli_async_ovr.anyio_mode.as_deref(), Some("strict"));
+
+        // xdist scheduling flags in addopts and CLI precedence
+        let mut cli_xdist = parse_cli(&[]);
+        let custom_xdist = apply_addopts(
+            &mut cli_xdist,
+            &to_strings(&["-n", "auto", "--dist=loadscope", "--maxprocesses", "3"]),
+        );
+        assert!(custom_xdist.is_empty());
+        assert_eq!(cli_xdist.numprocesses.as_deref(), Some("auto"));
+        assert_eq!(cli_xdist.dist.as_deref(), Some("loadscope"));
+        assert_eq!(cli_xdist.maxprocesses.as_deref(), Some("3"));
+
+        let mut cli_xdist_ovr = parse_cli(&["-n", "0", "--dist=loadgroup", "--maxprocesses=2"]);
+        let custom_xdist_ovr = apply_addopts(
+            &mut cli_xdist_ovr,
+            &to_strings(&["-n", "4", "--dist", "loadfile", "--maxprocesses=8"]),
+        );
+        assert!(custom_xdist_ovr.is_empty());
+        assert_eq!(cli_xdist_ovr.numprocesses.as_deref(), Some("0"));
+        assert_eq!(cli_xdist_ovr.dist.as_deref(), Some("loadgroup"));
+        assert_eq!(cli_xdist_ovr.maxprocesses.as_deref(), Some("2"));
     }
 }

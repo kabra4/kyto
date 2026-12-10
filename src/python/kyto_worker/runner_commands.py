@@ -433,6 +433,171 @@ class _RunnerCommandsMixin:
             self.cov_tracer.flush()
         self.send({"event": "session_run_done", "deselected": total_deselected})
 
+    def _collect_exception_record(self, rel_path: str, exc: BaseException) -> Dict[str, Any]:
+        if isinstance(exc, self.skipped_types):
+            if not self._is_module_level_skip_allowed(exc):
+                err_msg = _MODULE_LEVEL_SKIP_ERROR
+                return _collect_result_record(rel_path, "error", err_msg, err_msg, None)
+            reason = getattr(exc, "msg", None) or str(exc) or "module skipped"
+            return _collect_result_record(rel_path, "skipped", reason, "", reason)
+        msg, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+        return _collect_result_record(rel_path, "error", msg, longrepr, None)
+
+    def handle_collect_for_schedule(self, cmd: Dict[str, Any]) -> None:
+        """Collect modules for the Rust xdist scheduler and keep nodes cached for `run_items`."""
+        session_mode = bool(cmd.get("session_mode", False))
+        modules = cmd.get("modules", [])
+        errors: List[Dict[str, Any]] = []
+        total_deselected = 0
+
+        if session_mode:
+            all_nodes: List[_TestNode] = []
+            for m in modules:
+                rel_path = m["rel_path"]
+                try:
+                    nodes, desel = self._collect_module_nodes(
+                        rel_path=rel_path,
+                        abs_path=m["abs_path"],
+                        rewritten_source=m.get("rewritten_source"),
+                        conftests=m.get("conftests", []),
+                        allowed_base_nodeids=m.get("allowed_base_nodeids", []),
+                        node_selectors=m.get("node_selectors", []),
+                        apply_hooks=False,
+                    )
+                    all_nodes.extend(nodes)
+                    total_deselected += desel
+                except BaseException as exc:
+                    self._failed_modules_cache.add(rel_path)
+                    errors.append(self._collect_exception_record(rel_path, exc))
+
+            try:
+                all_nodes, hook_desel = self._apply_collection_hooks(all_nodes)
+                total_deselected += hook_desel
+            except BaseException as exc:
+                msg, longrepr = _format_traceback(type(exc), exc, exc.__traceback__, self.tb_style, self.rootdir)
+                errors.append(_collect_result_record("pytest_collection_modifyitems", "error", msg, longrepr, None))
+                all_nodes = []
+
+            self._session_nodes_cache = {n.nodeid: n for n in all_nodes}
+            items_info = [self._scheduled_item_info(n) for n in all_nodes]
+        else:
+            items_info = []
+            for m in modules:
+                rel_path = m["rel_path"]
+                try:
+                    nodes, desel = self._collect_module_nodes(
+                        rel_path=rel_path,
+                        abs_path=m["abs_path"],
+                        rewritten_source=m.get("rewritten_source"),
+                        conftests=m.get("conftests", []),
+                        allowed_base_nodeids=m.get("allowed_base_nodeids", []),
+                        node_selectors=m.get("node_selectors", []),
+                        apply_hooks=True,
+                    )
+                    self._collected_modules_cache[rel_path] = {n.nodeid: n for n in nodes}
+                    total_deselected += desel
+                    for n in nodes:
+                        items_info.append(self._scheduled_item_info(n))
+                except BaseException as exc:
+                    self._failed_modules_cache.add(rel_path)
+                    errors.append(self._collect_exception_record(rel_path, exc))
+
+        if self.cov_tracer is not None:
+            self.cov_tracer.flush()
+        self.send(
+            {
+                "event": "schedule_collected",
+                "items": items_info,
+                "deselected": total_deselected,
+                "errors": errors,
+            }
+        )
+
+    def handle_run_items(self, cmd: Dict[str, Any]) -> None:
+        """Execute an ordered batch of scheduled nodeids, lazily collecting uncached modules."""
+        session_mode = bool(cmd.get("session_mode", False))
+        reruns = int(cmd.get("reruns", 0))
+        skip_set = set(cmd.get("skip_nodeids", []))
+        maxfail_rem = cmd.get("maxfail_remaining")
+        requested_nodeids: List[str] = list(cmd.get("nodeids", []))
+        module_deselected: List[Tuple[str, int]] = []
+
+        if session_mode:
+            if self._session_nodes_cache is None:
+                all_nodes: List[_TestNode] = []
+                for m in cmd.get("modules", []):
+                    rel_path = m["rel_path"]
+                    try:
+                        nodes, _ = self._collect_module_nodes(
+                            rel_path=rel_path,
+                            abs_path=m["abs_path"],
+                            rewritten_source=m.get("rewritten_source"),
+                            conftests=m.get("conftests", []),
+                            allowed_base_nodeids=m.get("allowed_base_nodeids", []),
+                            node_selectors=m.get("node_selectors", []),
+                            apply_hooks=False,
+                        )
+                        all_nodes.extend(nodes)
+                    except BaseException:
+                        self._failed_modules_cache.add(rel_path)
+                try:
+                    all_nodes, _ = self._apply_collection_hooks(all_nodes)
+                except BaseException:
+                    all_nodes = []
+                self._session_nodes_cache = {n.nodeid: n for n in all_nodes}
+
+            nodes_to_run = [
+                self._session_nodes_cache[nid]
+                for nid in requested_nodeids
+                if nid in self._session_nodes_cache
+            ]
+        else:
+            for m in cmd.get("modules", []):
+                rel_path = m["rel_path"]
+                if rel_path in self._collected_modules_cache or rel_path in self._failed_modules_cache:
+                    continue
+                try:
+                    nodes, desel = self._collect_module_nodes(
+                        rel_path=rel_path,
+                        abs_path=m["abs_path"],
+                        rewritten_source=m.get("rewritten_source"),
+                        conftests=m.get("conftests", []),
+                        allowed_base_nodeids=m.get("allowed_base_nodeids", []),
+                        node_selectors=m.get("node_selectors", []),
+                        apply_hooks=True,
+                    )
+                    self._collected_modules_cache[rel_path] = {n.nodeid: n for n in nodes}
+                    if desel > 0:
+                        module_deselected.append((rel_path, desel))
+                except BaseException as exc:
+                    self._failed_modules_cache.add(rel_path)
+                    rec = self._collect_exception_record(rel_path, exc)
+                    rec["event"] = "test_result"
+                    self.send(rec)
+
+            nodes_to_run = []
+            for nid in requested_nodeids:
+                rel_path = nid.split("::", 1)[0]
+                mod_map = self._collected_modules_cache.get(rel_path)
+                if mod_map is not None and nid in mod_map:
+                    nodes_to_run.append(mod_map[nid])
+                else:
+                    for cmap in self._collected_modules_cache.values():
+                        if nid in cmap:
+                            nodes_to_run.append(cmap[nid])
+                            break
+
+        self._execute_node_list(nodes_to_run, skip_set, reruns, maxfail_rem, whole_session=False)
+        if self.cov_tracer is not None:
+            self.cov_tracer.flush()
+        self.send(
+            {
+                "event": "items_done",
+                "deselected": 0,
+                "module_deselected": module_deselected,
+            }
+        )
+
     def handle_teardown_session(self, cmd: Optional[Dict[str, Any]] = None) -> None:
         exitstatus = int((cmd or {}).get("exitstatus", 0))
         errors: List[Dict[str, Any]] = []
@@ -608,6 +773,34 @@ def _fixture_info(fd: Any, baseid: str, builtin: bool, config: Any, rootdir: str
         "baseid": baseid,
         "builtin": builtin,
         "doc": inspect.getdoc(func) or "",
+    }
+
+
+def _collect_result_record(
+    nodeid: str,
+    outcome: str,
+    msg: str,
+    longrepr: str,
+    reason: Optional[str],
+) -> Dict[str, Any]:
+    return {
+        "nodeid": nodeid,
+        "outcome": outcome,
+        "duration_ms": 0.0,
+        "setup_duration_ms": 0.0,
+        "teardown_duration_ms": 0.0,
+        "phase": "collect",
+        "message": msg,
+        "longrepr": longrepr,
+        "stdout": "",
+        "stderr": "",
+        "caplog": "",
+        "reruns": 0,
+        "reason": reason,
+        "location": None,
+        "is_subtest": False,
+        "subtest_context": None,
+        "subtest_passed_count": 0,
     }
 
 

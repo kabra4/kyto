@@ -18,3 +18,4 @@ mod reporting;
 mod runner;
 mod verify;
 mod warnings;
+mod xdist_scheduling;

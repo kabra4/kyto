@@ -107,3 +107,52 @@ impl FallbackMode {
         }
     }
 }
+
+/// pytest-xdist distribution strategy (`--dist`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DistMode {
+    Load,
+    LoadScope,
+    LoadFile,
+    LoadGroup,
+    WorkSteal,
+    Each,
+    No,
+}
+
+impl DistMode {
+    pub const VALID_NAMES: &'static [&'static str] = &[
+        "load",
+        "loadscope",
+        "loadfile",
+        "loadgroup",
+        "worksteal",
+        "each",
+        "no",
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DistMode::Load => "load",
+            DistMode::LoadScope => "loadscope",
+            DistMode::LoadFile => "loadfile",
+            DistMode::LoadGroup => "loadgroup",
+            DistMode::WorkSteal => "worksteal",
+            DistMode::Each => "each",
+            DistMode::No => "no",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "load" => Some(DistMode::Load),
+            "loadscope" => Some(DistMode::LoadScope),
+            "loadfile" => Some(DistMode::LoadFile),
+            "loadgroup" => Some(DistMode::LoadGroup),
+            "worksteal" => Some(DistMode::WorkSteal),
+            "each" => Some(DistMode::Each),
+            "no" => Some(DistMode::No),
+            _ => None,
+        }
+    }
+}
