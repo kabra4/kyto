@@ -62,13 +62,26 @@ class _RunnerFixturesMixin:
             }
         )
 
-    def _collect_fixture_map(
+    def _cached_realpath(self, path: str) -> str:
+        res = self._realpath_cache.get(path)
+        if res is None:
+            res = os.path.realpath(path)
+            self._realpath_cache[path] = res
+        return res
+
+    def _collect_fixture_map_with_autouse(
         self,
         conftests: List[Dict[str, Any]],
         module: Optional[types.ModuleType],
         cls: Optional[type],
-    ) -> Dict[str, List[_FixtureDef]]:
-        """Build per-fixture-name precedence stacks (lowest -> highest) supporting shadowing."""
+    ) -> Tuple[Dict[str, List[_FixtureDef]], Optional[Tuple[_FixtureDef, ...]]]:
+        """Build (and cache) per-fixture-name precedence stacks and pre-sorted autouse fixtures."""
+        cf_key = tuple(cf["abs_path"] for cf in conftests)
+        cache_key = (cf_key, module, cls, len(self.conftest_fixtures_cache))
+        cached = self._fixture_map_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         fmap: Dict[str, List[_FixtureDef]] = {
             name: [fd] for name, fd in self.builtin_fixtures.items()
         }
@@ -79,7 +92,7 @@ class _RunnerFixturesMixin:
                 stack.append(fd)
 
         for cf in conftests:
-            real = os.path.realpath(cf["abs_path"])
+            real = self._cached_realpath(cf["abs_path"])
             for fd in self.conftest_fixtures_cache.get(real, []):
                 _push(fd)
 
@@ -124,31 +137,72 @@ class _RunnerFixturesMixin:
                 for fd in cls_fxs:
                     _push(fd)
 
-        return fmap
+        autouse_tops: List[_FixtureDef] = []
+        has_dynamic_scope = False
+        for stack in fmap.values():
+            if any(fd.autouse for fd in stack):
+                top = stack[-1]
+                autouse_tops.append(top)
+                if callable(top.scope):
+                    has_dynamic_scope = True
+        if has_dynamic_scope:
+            cached_autouse: Optional[Tuple[_FixtureDef, ...]] = None
+        else:
+            autouse_tops.sort(key=lambda fd: (SCOPE_ORDER[fd.scope], fd.owner_order))
+            cached_autouse = tuple(autouse_tops)
+
+        entry = (fmap, cached_autouse)
+        self._fixture_map_cache[cache_key] = entry
+        return entry
+
+    def _collect_fixture_map(
+        self,
+        conftests: List[Dict[str, Any]],
+        module: Optional[types.ModuleType],
+        cls: Optional[type],
+    ) -> Dict[str, List[_FixtureDef]]:
+        """Build per-fixture-name precedence stacks (lowest -> highest) supporting shadowing."""
+        return self._collect_fixture_map_with_autouse(conftests, module, cls)[0]
 
     # ---- Test Item Expansion (parametrize, parametrized fixtures, generate_tests) ----
 
-    def _get_func_argnames(self, func: Callable[..., Any], is_method: bool) -> List[str]:
+    def _get_func_argnames(self, func: Callable[..., Any], is_method: bool) -> Tuple[str, ...]:
+        cache_key = (func, is_method)
+        try:
+            cached = self._argnames_cache.get(cache_key)
+            if cached is not None:
+                return cached
+        except TypeError:
+            cache_key = None  # type: ignore[assignment]
+
         try:
             sig = inspect.signature(func)
         except (ValueError, TypeError):
-            return []
-        names = []
-        for idx, (pname, p) in enumerate(sig.parameters.items()):
-            if is_method and idx == 0 and pname in ("self", "cls"):
-                continue
-            if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-                continue
-            names.append(pname)
-        # Account for `@unittest.mock.patch(...)` decorators which inject positional mock args!
-        patchings = getattr(func, "patchings", None)
-        if patchings:
-            num_injected = sum(
-                1 for p in patchings if getattr(p, "new", _umock.DEFAULT) is _umock.DEFAULT
-            )
-            if num_injected > 0:
-                names = names[num_injected:]
-        return names
+            res: Tuple[str, ...] = ()
+        else:
+            names = []
+            for idx, (pname, p) in enumerate(sig.parameters.items()):
+                if is_method and idx == 0 and pname in ("self", "cls"):
+                    continue
+                if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                    continue
+                names.append(pname)
+            # Account for `@unittest.mock.patch(...)` decorators which inject positional mock args!
+            patchings = getattr(func, "patchings", None)
+            if patchings:
+                num_injected = sum(
+                    1 for p in patchings if getattr(p, "new", _umock.DEFAULT) is _umock.DEFAULT
+                )
+                if num_injected > 0:
+                    names = names[num_injected:]
+            res = tuple(names)
+
+        if cache_key is not None:
+            try:
+                self._argnames_cache[cache_key] = res
+            except TypeError:
+                pass
+        return res
 
     def _collect_required_fixture_tree(
         self,

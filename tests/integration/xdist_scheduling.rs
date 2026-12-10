@@ -1299,6 +1299,164 @@ class TestScope:
     }
 }
 
+#[test]
+fn parallel_dynamic_precollect_and_batched_worksteal_resilience() {
+    // 1. Sharded parallel dynamic pre-collection across 4 workers: 6 dynamic files + 2 static files
+    //    + 1 dynamic file with a collection error. Every valid test runs once; error reported once.
+    let tmp = temp_dir();
+    let d = tmp.path();
+    for i in 0..6 {
+        write(
+            d,
+            &format!("test_dyn_{i}.py"),
+            &format!(
+                r#"import pytest
+CASES = list(range(8))
+
+@pytest.mark.parametrize("n", CASES)
+def test_dyn_{i}(n):
+    assert n >= 0
+"#
+            ),
+        );
+    }
+    for i in 0..2 {
+        write(
+            d,
+            &format!("test_static_{i}.py"),
+            &format!(
+                r#"def test_static_{i}_a():
+    assert True
+
+def test_static_{i}_b():
+    assert True
+"#
+            ),
+        );
+    }
+    write(
+        d,
+        "test_dyn_broken.py",
+        r#"import nonexistent_pkg_for_parallel_precollect_test
+import pytest
+
+@pytest.mark.parametrize("n", list(range(2)))
+def test_broken(n):
+    assert True
+"#,
+    );
+
+    let out = Command::new(kyto_bin())
+        .args(["-n", "4", "--dist=worksteal", "--no-cache", "--color=no"])
+        .arg(d)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "expected collection error:\n{stdout}");
+    assert!(
+        stdout.contains("52 passed") && stdout.contains("1 error"),
+        "expected 52 passed + 1 error:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.matches("ERROR test_dyn_broken.py").count(),
+        1,
+        "collection error must be reported once:\n{stdout}"
+    );
+
+    // 2. Excess pre-spawned workers shut down cleanly when `-k` leaves only 1 item out of 6 dynamic files.
+    let out_narrow = Command::new(kyto_bin())
+        .args([
+            "-n",
+            "4",
+            "--dist=worksteal",
+            "-k",
+            "test_dyn_3[5]",
+            "--ignore",
+            &d.join("test_dyn_broken.py").to_string_lossy(),
+            "--no-cache",
+            "--color=no",
+        ])
+        .arg(d)
+        .output()
+        .unwrap();
+    let stdout_n = String::from_utf8_lossy(&out_narrow.stdout);
+    assert!(
+        out_narrow.status.success(),
+        "narrow -k run failed:\nSTDOUT:\n{stdout_n}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out_narrow.stderr)
+    );
+    assert!(
+        stdout_n.contains("1 passed") && stdout_n.contains("51 deselected"),
+        "STDOUT:\n{stdout_n}"
+    );
+
+    // 3. Batched `--dist=worksteal` with `--timeout` recovers mid-batch and finishes remaining tests.
+    let tmp_to = temp_dir();
+    let dt = tmp_to.path();
+    let mut body = String::from("import time\n");
+    for i in 0..24 {
+        if i == 5 {
+            body.push_str("def test_05_hang():\n    time.sleep(10)\n\n");
+        } else {
+            body.push_str(&format!("def test_{i:02}_fast():\n    assert {i} == {i}\n\n"));
+        }
+    }
+    write(dt, "test_batch_timeout.py", &body);
+
+    let out_to = Command::new(kyto_bin())
+        .args([
+            "-n",
+            "2",
+            "--dist=worksteal",
+            "--timeout=0.5",
+            "--no-cache",
+            "--color=no",
+        ])
+        .arg(dt)
+        .output()
+        .unwrap();
+    let stdout_to = String::from_utf8_lossy(&out_to.stdout);
+    assert!(!out_to.status.success(), "expected timeout failure:\n{stdout_to}");
+    assert!(
+        stdout_to.contains("1 failed") && stdout_to.contains("23 passed"),
+        "batched worksteal timeout must complete all remaining 23 tests:\nSTDOUT:\n{stdout_to}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out_to.stderr)
+    );
+
+    // 4. Batched `--dist=worksteal` with `--maxfail=1` aborts early on a failing module.
+    let tmp_mf = temp_dir();
+    let dm = tmp_mf.path();
+    let mut mf_body = String::new();
+    for i in 0..40 {
+        if i == 0 {
+            mf_body.push_str("def test_00_fail():\n    assert False\n\n");
+        } else {
+            mf_body.push_str(&format!("def test_{i:02}_ok():\n    assert True\n\n"));
+        }
+    }
+    write(dm, "test_batch_maxfail.py", &mf_body);
+
+    let out_mf = Command::new(kyto_bin())
+        .args([
+            "-n",
+            "2",
+            "--dist=worksteal",
+            "--maxfail=1",
+            "--no-cache",
+            "--color=no",
+        ])
+        .arg(dm)
+        .output()
+        .unwrap();
+    let stdout_mf = String::from_utf8_lossy(&out_mf.stdout);
+    assert!(!out_mf.status.success(), "STDOUT:\n{stdout_mf}");
+    assert!(
+        stdout_mf.contains("1 failed") && !stdout_mf.contains("39 passed"),
+        "expected early stop on maxfail=1:\nSTDOUT:\n{stdout_mf}"
+    );
+}
+
 fn trace_files(path: &Path) -> Vec<std::path::PathBuf> {
     let prefix = format!("{}.", path.file_name().unwrap().to_string_lossy());
     fs::read_dir(path.parent().unwrap())

@@ -222,7 +222,13 @@ class _WorkerRunner(
         # Built-in fixture registry
         self.builtin_fixtures = self._make_builtin_fixtures()
         self._current_fixture_map: Dict[str, List[_FixtureDef]] = {}
+        self._current_autouse_tops: Optional[Tuple[_FixtureDef, ...]] = None
         self._resolving_stack: List[Tuple[str, int]] = []
+        # Hot-loop per-worker caches (keyed by immutable identity / cache-size guards)
+        self._realpath_cache: Dict[str, str] = {}
+        self._fixture_map_cache: Dict[Tuple[Any, ...], Tuple[Dict[str, List[_FixtureDef]], Optional[Tuple[_FixtureDef, ...]]]] = {}
+        self._conftest_ids_cache: Dict[Tuple[Any, ...], set] = {}
+        self._argnames_cache: Dict[Tuple[Any, bool], Tuple[str, ...]] = {}
 
     def _get_event_loop(self) -> asyncio.AbstractEventLoop:
         if self._active_loop is None or self._active_loop.is_closed():
