@@ -796,3 +796,25 @@ fn scheduled_test_missing_at_runtime_is_an_error_not_silently_dropped() {
         "STDOUT:\n{stdout}"
     );
 }
+
+/// Windows gives the main thread 1 MB of stack, and the unoptimized test binary overflowed it
+/// while parsing the CLI (exit 0xC00000FD on every Windows CI test). Same limit via `ulimit`.
+#[cfg(unix)]
+#[test]
+fn runs_with_a_one_megabyte_main_stack() {
+    let tmp = temp_dir();
+    fs::write(tmp.path().join("test_ok.py"), "def test_ok():\n    pass\n").unwrap();
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg("ulimit -s 1024 && exec \"$0\" --color=no -q")
+        .arg(kyto_bin())
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+}

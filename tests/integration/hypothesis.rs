@@ -230,10 +230,13 @@ fn hypothesis_flags_profile_seed_statistics_and_verbosity() {
     let (out, so, se) = run_kyto(d, &py, &pp, &["--fallback=never", "-s", "-v"]);
     assert_native(&out, &so, &se, 0);
     assert!(so.contains("calls=7"), "{so}");
-    assert!(
-        so.contains("hypothesis profile 'tiny' -> max_examples=7"),
-        "{so}"
-    );
+    // Hypothesis lists every changed setting; under `CI=true` its `ci` profile adds
+    // `database=None, deadline=None, ...` before `max_examples=7`.
+    let header = so
+        .lines()
+        .find(|l| l.starts_with("hypothesis profile 'tiny' -> "))
+        .unwrap_or_else(|| panic!("no profile header:\n{so}"));
+    assert!(header.contains("max_examples=7"), "{so}");
     fs::remove_file(d.join("pytest.ini")).unwrap();
 
     // Statistics come from every worker.

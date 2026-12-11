@@ -11,11 +11,13 @@ WHICH=${1:-all}
 LOGS=$ROOT/target/local-ci
 mkdir -p "$LOGS"
 
+# GitHub Actions sets CI=true; Hypothesis (and others) change behavior on it.
+export CI=true
 steps='cargo test --locked && echo "--- KYTO_IPC=tcp" && KYTO_IPC=tcp cargo test --locked --test integration'
 
 linux() {
   docker build -q -t kyto-ci -f ci/Dockerfile ci >/dev/null
-  docker run --rm \
+  docker run --rm -e CI \
     -v "$ROOT":/src \
     -v kyto-ci-target:/cache/target \
     -v kyto-ci-cargo:/root/.cargo/registry \
