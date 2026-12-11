@@ -10,7 +10,7 @@ use crate::cache::hash_bytes;
 use crate::cli::{DistMode, DoctestReport, ShardPlan, XdistPlan};
 use crate::config::{EnvRule, KytoConfig};
 use crate::ipc::IpcTransportKind;
-use crate::protocol::{DjangoOptions, HypothesisOptions, VcrOptions};
+use crate::protocol::{DjangoOptions, HypothesisOptions, SocketOptions, VcrOptions};
 
 static TESTRUN_UID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -118,6 +118,7 @@ pub struct WorkerRuntimeConfig {
     pub vcr: VcrOptions,
     pub mock_plugins: Vec<String>,
     pub hypothesis: HypothesisOptions,
+    pub socket: SocketOptions,
     pub override_ini: Vec<String>,
     pub junitxml: Option<String>,
     pub junit_prefix: Option<String>,
@@ -284,6 +285,7 @@ pub fn build_worker_runtime_config(
         vcr: cli.vcr_options(),
         mock_plugins: cli.mock_plugins.clone(),
         hypothesis: cli.hypothesis_options(),
+        socket: cli.socket_options(),
         override_ini: cli.override_ini.clone(),
         junitxml: cli
             .junitxml

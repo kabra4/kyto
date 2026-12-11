@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 class _StashKey:
     """Minimal pytest.StashKey-compatible unique key."""
-    pass
+
+    def __class_getitem__(cls, item: Any) -> Any:
+        # `pytest.StashKey[T]()`, as plugins write it.
+        return cls
 
 
 class _Stash:

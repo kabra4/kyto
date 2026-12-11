@@ -3,7 +3,7 @@
 use clap::Parser;
 use std::path::PathBuf;
 
-use crate::protocol::{DjangoOptions, HypothesisOptions, VcrOptions};
+use crate::protocol::{DjangoOptions, HypothesisOptions, SocketOptions, VcrOptions};
 
 use super::options::{
     CaptureMode, ColorWhen, DistMode, DoctestReport, FallbackMode, ImportMode, ShowCapture,
@@ -516,6 +516,26 @@ pub struct Cli {
     #[arg(skip)]
     pub hypothesis_active: bool,
 
+    /// pytest-socket: disable socket.socket by default to block network calls
+    #[arg(long = "disable-socket")]
+    pub disable_socket: bool,
+
+    /// pytest-socket: force enable socket.socket network calls (override --disable-socket)
+    #[arg(long = "force-enable-socket")]
+    pub force_enable_socket: bool,
+
+    /// pytest-socket: only allow these comma-separated hosts through socket.socket.connect()
+    #[arg(long = "allow-hosts", value_name = "ALLOWED_HOSTS_CSV")]
+    pub allow_hosts: Option<String>,
+
+    /// pytest-socket: allow calls to Unix domain sockets
+    #[arg(long = "allow-unix-socket")]
+    pub allow_unix_socket: bool,
+
+    /// True when the built-in pytest-socket plugin runs, set after the plugin scan.
+    #[arg(skip)]
+    pub socket_active: bool,
+
     /// Active built-in HTTP / time mocking plugins (normalized distribution names), set after
     /// the plugin scan.
     #[arg(skip)]
@@ -561,6 +581,35 @@ impl Cli {
             vcr_record_mode: self.vcr_record_mode.clone(),
             disable_vcr: self.disable_vcr,
         }
+    }
+
+    /// Built-in pytest-socket plugin and flags for the worker.
+    pub fn socket_options(&self) -> SocketOptions {
+        SocketOptions {
+            active: self.socket_active,
+            disable_socket: self.disable_socket,
+            force_enable_socket: self.force_enable_socket,
+            allow_hosts: self.allow_hosts.clone(),
+            allow_unix_socket: self.allow_unix_socket,
+        }
+    }
+
+    /// pytest-socket flags given on the CLI or in addopts.
+    pub fn socket_flags(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.disable_socket {
+            out.push("--disable-socket");
+        }
+        if self.force_enable_socket {
+            out.push("--force-enable-socket");
+        }
+        if self.allow_hosts.is_some() {
+            out.push("--allow-hosts");
+        }
+        if self.allow_unix_socket {
+            out.push("--allow-unix-socket");
+        }
+        out
     }
 
     /// Built-in Hypothesis plugin and flags for the worker.

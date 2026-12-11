@@ -326,6 +326,37 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         return Ok(exit_code::USAGE_ERROR);
     }
 
+    // Built-in pytest-socket: runs when installed; only then its flags exist.
+    cli.socket_active = native_plugin_active(
+        "pytest-socket",
+        &config,
+        &pctx,
+        mock_scan
+            .as_ref()
+            .or(check_fallback.then_some(&plugin_scan)),
+        resolved_py.as_ref(),
+    ) || (pctx.autoload_disabled
+        && pctx.is_explicitly_enabled("pytest_socket"));
+    let stray_socket_flags = if cli.socket_active {
+        Vec::new()
+    } else {
+        cli.socket_flags()
+    };
+    if !stray_socket_flags.is_empty() {
+        if check_fallback {
+            let reason = FallbackReason::new(format!(
+                "{} without its plugin (pytest-socket)",
+                stray_socket_flags.join(", ")
+            ));
+            return fall_back(&cli, &facts, &reason, &in_pdb);
+        }
+        eprintln!(
+            "kyto: error: unrecognized arguments: {}",
+            stray_socket_flags.join(" ")
+        );
+        return Ok(exit_code::USAGE_ERROR);
+    }
+
     // Built-in pytest-django flags (`-p no:django` turns the plugin off).
     let mut django_opts = cli.django_options(
         pctx.is_disabled("django"),
@@ -580,12 +611,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     if cli.strict_markers {
         // Only the worker knows markers registered in `pytest_configure`, so modules with an
         // unregistered static marker must be imported, even for `--collect-only`.
-        let registered = registered_markers(
-            &config,
-            cli.vcr_plugin.as_deref(),
-            &cli.mock_plugins,
-            cli.hypothesis_active,
-        );
+        let registered = registered_markers(&config, &cli);
         for m in &mut discovery.modules {
             if m.items
                 .iter()
@@ -1137,17 +1163,15 @@ fn config_strict_markers(config: &KytoConfig) -> bool {
 
 /// Marker names known without importing anything: config `markers` plus pytest's own and
 /// those of plugins kyto implements (the VCR marks only while that plugin runs).
-fn registered_markers<'a>(
-    config: &'a KytoConfig,
-    vcr_plugin: Option<&str>,
-    mock_plugins: &[String],
-    hypothesis_active: bool,
-) -> HashSet<&'a str> {
+fn registered_markers<'a>(config: &'a KytoConfig, cli: &Cli) -> HashSet<&'a str> {
     let mut set: HashSet<&str> = BUILTIN_MARKERS.iter().copied().collect();
-    if hypothesis_active {
+    if cli.hypothesis_active {
         set.insert("hypothesis");
     }
-    for plugin in mock_plugins {
+    if cli.socket_active {
+        set.extend(["disable_socket", "enable_socket", "allow_hosts"]);
+    }
+    for plugin in &cli.mock_plugins {
         set.extend(match plugin.as_str() {
             "pytest-responses" => &["withoutresponses"][..],
             "respx" => &["respx"],
@@ -1156,7 +1180,7 @@ fn registered_markers<'a>(
             _ => &[],
         });
     }
-    match vcr_plugin {
+    match cli.vcr_plugin.as_deref() {
         Some("recording") => {
             set.extend(["vcr", "block_network", "default_cassette", "allowed_hosts"]);
         }

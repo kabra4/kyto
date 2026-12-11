@@ -214,6 +214,13 @@ class _RunnerInitMixin:
             else:
                 self._mock_plugins = []
                 self._marker_fixtures = []
+            socket_opts = cmd.get("socket")
+            if socket_opts and socket_opts.get("active"):
+                # Built-in pytest-socket rides along with the mocking plugins: same hooks,
+                # fixtures and config seeding.
+                from kyto_worker.socket_plugin import SocketPlugin
+
+                self._mock_plugins = [*self._mock_plugins, SocketPlugin(dict(socket_opts))]
             hyp_opts = cmd.get("hypothesis")
             if hyp_opts and hyp_opts.get("active"):
                 from kyto_worker.hypothesis_plugin import make_plugin as make_hypothesis_plugin
