@@ -1,0 +1,22 @@
+README.md
+  h_6181359c4b34ed 278
+src/python/kyto_worker/django_plugin.py
+  h_6181359c4b34ed 182,208-215,435,439-491,596-598,612-624,689-694,886,926,961-1016,1035-1039,1041-1042,1129
+src/python/kyto_worker/django_tx_pool.py
+  h_6181359c4b34ed 1-1349
+src/worker/script.rs
+  h_6181359c4b34ed 39
+tests/integration/django.rs
+  h_6181359c4b34ed 1873-2578
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3f5dad9d805482459ceda0cb630ddd907a87bb70",
+  "prompts": {},
+  "humans": {
+    "h_6181359c4b34ed": {
+      "author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
