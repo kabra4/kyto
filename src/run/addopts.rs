@@ -424,6 +424,20 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     custom_tokens.push(tok.to_string());
                 }
             }
+            "--disable-socket" => cli.disable_socket = true,
+            "--force-enable-socket" => cli.force_enable_socket = true,
+            "--allow-unix-socket" => cli.allow_unix_socket = true,
+            "--allow-hosts" if i + 1 < addopts.len() => {
+                if cli.allow_hosts.is_none() {
+                    cli.allow_hosts = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--allow-hosts=") => {
+                if cli.allow_hosts.is_none() {
+                    cli.allow_hosts = Some(tok["--allow-hosts=".len()..].to_string());
+                }
+            }
             "--block-network" => cli.block_network = true,
             "--allow-private-ips" => cli.allow_private_ips = true,
             "--disable-recording" => cli.disable_recording = true,
@@ -1152,6 +1166,30 @@ mod tests {
                 .django_options(false, false, true)
                 .fast_db
         );
+    }
+
+    #[test]
+    fn applies_socket_flags_from_addopts_with_cli_precedence() {
+        let mut cli = parse_cli(&[]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--disable-socket",
+                "--force-enable-socket",
+                "--allow-unix-socket",
+                "--allow-hosts",
+                "127.0.0.1",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        assert!(cli.disable_socket && cli.force_enable_socket && cli.allow_unix_socket);
+        assert_eq!(cli.allow_hosts.as_deref(), Some("127.0.0.1"));
+
+        // The CLI value wins over addopts.
+        let mut cli_ovr = parse_cli(&["--allow-hosts=a"]);
+        let custom_ovr = apply_addopts(&mut cli_ovr, &to_strings(&["--allow-hosts=b"]));
+        assert!(custom_ovr.is_empty());
+        assert_eq!(cli_ovr.allow_hosts.as_deref(), Some("a"));
     }
 
     #[test]

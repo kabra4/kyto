@@ -86,6 +86,10 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         | "--allowed-hosts"
         | "--allow-private-ips"
         | "--disable-recording" => Some((&["recording", "pytest-recording"], "pytest-recording")),
+        // Native pytest-socket flags (parsed by clap/addopts; only arrive here from PYTEST_ADDOPTS)
+        "--disable-socket" | "--force-enable-socket" | "--allow-hosts" | "--allow-unix-socket" => {
+            Some((&["socket", "pytest-socket"], "pytest-socket"))
+        }
         "--vcr-record" | "--vcr-record-mode" | "--disable-vcr" => {
             Some((&["vcr", "pytest-vcr"], "pytest-vcr"))
         }

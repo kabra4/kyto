@@ -75,6 +75,22 @@ pub struct VcrOptions {
     pub disable_vcr: bool,
 }
 
+/// Built-in `pytest-socket` for the worker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocketOptions {
+    /// True when pytest-socket is installed and not disabled.
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub disable_socket: bool,
+    #[serde(default)]
+    pub force_enable_socket: bool,
+    #[serde(default)]
+    pub allow_hosts: Option<String>,
+    #[serde(default)]
+    pub allow_unix_socket: bool,
+}
+
 /// Built-in Hypothesis plugin (`hypothesispytest`) for the worker.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HypothesisOptions {
@@ -307,6 +323,8 @@ pub enum HostCommand {
         mock_plugins: Vec<String>,
         #[serde(default)]
         hypothesis: HypothesisOptions,
+        #[serde(default)]
+        socket: SocketOptions,
         /// `-o` / `--override-ini` values passed on CLI / addopts (exposed via `config.option.override_ini`).
         #[serde(default)]
         override_ini: Vec<String>,

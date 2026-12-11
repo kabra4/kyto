@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, `pytest-freezegun`, and `hypothesis`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, `pytest-freezegun`, `pytest-socket`, and `hypothesis`.
 
 ---
 
@@ -31,7 +31,7 @@ Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points
 
 - [x] **Built-in `doctest`** (`transformers`, `scikit-learn`, `pandas`) — `--doctest-modules`, `--doctest-glob`, `--doctest-report`, `--doctest-ignore-import-errors`, `--doctest-continue-on-failure`, `doctest_optionflags`, `doctest_encoding`, `doctest_namespace`, `getfixture`.
 - [x] **Cosmetic terminal reporters** (`fastapi`, `home-assistant`, `transformers`) — `pytest-sugar` and `pytest-rich` run natively with kyto's own reporter (their flags are accepted; `--rich-capture` falls back). `pytest-github-actions-annotate-failures` is native: `::error` / `::warning` workflow commands, `PYTEST_RUN_PATH`, `GITHUB_WORKSPACE`, `--exclude-warning-annotations`.
-- [ ] **`pytest-socket`** (`langchain`, `home-assistant`) — Network blocking (`--disable-socket`, `--allow-hosts`, `@pytest.mark.enable_socket`). Small Python surface area.
+- [x] **`pytest-socket`** (`langchain`, `home-assistant`) — Built in: `--disable-socket`, `--force-enable-socket`, `--allow-hosts` (hosts, IPs and CIDR ranges), `--allow-unix-socket`, the `enable_socket` / `disable_socket` / `allow_hosts` marks, the `socket_enabled` / `socket_disabled` fixtures, and conftest calls into `pytest_socket`. The installed plugin's functions do the blocking.
 - [ ] **Rust scheduler / runner / reporter plugins**:
   - [x] **`pytest-shard`** (`vllm`, `pytorch`) — `--shard-id` / `--num-shards` CI splitting. Built in, from the CLI and `addopts`, with the plugin's sha256 split, applied before `-k` / `-m` / `--deselect` as in pytest.
   - [ ] **`pytest-order`** (`transformers`) — `@pytest.mark.order(...)` item ordering.

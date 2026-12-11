@@ -122,6 +122,9 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             | "freezer"
             | "pytest-freezegun"
             | "freezegun"
+            // Network blocking: `pytest-socket` (entry point `socket`)
+            | "pytest-socket"
+            | "socket"
             // Hypothesis (distribution `hypothesis`, entry point `hypothesispytest`)
             | "hypothesis"
             | "hypothesispytest"
@@ -349,6 +352,7 @@ mod tests {
             ("time_machine", "time-machine"),
             ("freezer", "pytest-freezer"),
             ("freezegun", "pytest-freezegun"),
+            ("socket", "pytest-socket"),
         ] {
             assert_eq!(classify_plugin(ep, dist), PluginTier::Builtin, "{dist}");
         }

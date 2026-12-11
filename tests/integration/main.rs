@@ -26,6 +26,7 @@ mod regressions;
 mod reporting;
 mod runner;
 mod shard;
+mod socket;
 mod vcr;
 mod verify;
 mod warnings;

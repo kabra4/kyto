@@ -378,6 +378,30 @@ fn parses_vcr_flags_and_rejects_unknown_record_modes() {
 }
 
 #[test]
+fn parses_pytest_socket_flags() {
+    let argv: Vec<String> = [
+        "kyto",
+        "--disable-socket",
+        "--allow-hosts=127.0.0.1,localhost",
+        "--allow-unix-socket",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let mut cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+    assert!(cli.extra_args.is_empty());
+    assert_eq!(
+        cli.socket_flags(),
+        vec!["--disable-socket", "--allow-hosts", "--allow-unix-socket"]
+    );
+    cli.socket_active = true;
+    let opts = cli.socket_options();
+    assert!(opts.active && opts.disable_socket && opts.allow_unix_socket);
+    assert!(!opts.force_enable_socket);
+    assert_eq!(opts.allow_hosts.as_deref(), Some("127.0.0.1,localhost"));
+}
+
+#[test]
 fn parses_override_ini_and_junit_flags_fast_and_slow_paths() {
     let parse = |args: &[&str]| {
         let argv: Vec<String> = std::iter::once("kyto")

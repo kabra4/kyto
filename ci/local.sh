@@ -34,7 +34,7 @@ macos() {
     || uv pip install -q --no-deps --target "$vp/pytest-recording" pytest-recording
   [ -f "$vp/pytest-vcr/pytest_vcr.py" ] || uv pip install -q --no-deps --target "$vp/pytest-vcr" pytest-vcr
   [ -d "$mp/libs/time_machine" ] || uv pip install -q -p "$venv" --target "$mp/libs" responses requests-mock respx httpx time-machine freezegun
-  for p in pytest-responses pytest-freezer pytest-freezegun; do
+  for p in pytest-responses pytest-freezer pytest-freezegun pytest-socket; do
     [ -d "$mp/$p" ] || uv pip install -q --no-deps --target "$mp/$p" "$p"
   done
   [ -d "$hy/hypothesis" ] || uv pip install -q -p "$venv" --target "$hy" hypothesis

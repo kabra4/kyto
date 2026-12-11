@@ -384,6 +384,7 @@ impl WorkerProcess {
             vcr: cfg.vcr.clone(),
             mock_plugins: cfg.mock_plugins.clone(),
             hypothesis: cfg.hypothesis.clone(),
+            socket: cfg.socket.clone(),
             override_ini: cfg.override_ini.clone(),
             junitxml: cfg.junitxml.clone(),
             junit_prefix: cfg.junit_prefix.clone(),
