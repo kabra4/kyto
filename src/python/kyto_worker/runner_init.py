@@ -306,6 +306,15 @@ class _RunnerInitMixin:
             self.parser = _Parser()
             self.hook_manager = _HookManager()
             self._register_builtin_filter_plugin()
+            split_options = cmd.get("split") or {}
+            self._split_active = bool(split_options.get("splits"))
+            split_plugin = None
+            if split_options.get("active"):
+                from kyto_worker.split_plugin import SplitPlugin
+
+                split_plugin = SplitPlugin(split_options, self)
+                if self._split_active:
+                    self.hook_manager.register_plugin(split_plugin, is_builtin=True)
             if self._django_plugin is not None:
                 self.hook_manager.register_plugin(self._django_plugin, is_builtin=True)
             if self._vcr_plugin is not None:
@@ -328,6 +337,8 @@ class _RunnerInitMixin:
             self._seed_async_config_options()
             self._seed_xdist_config_options(cmd.get("raw_args") or [])
             self._seed_doctest_config_options()
+            if split_plugin is not None:
+                split_plugin.seed_config(self.config_obj)
             self.session = _Session(self.config_obj)
             if self._vcr_plugin is not None:
                 self._vcr_plugin.seed_config(self.config_obj)
@@ -380,6 +391,8 @@ class _RunnerInitMixin:
                 self._seed_async_config_options()
                 self._seed_xdist_config_options(cmd.get("raw_args") or [])
                 self._seed_doctest_config_options()
+                if split_plugin is not None:
+                    split_plugin.seed_config(self.config_obj)
                 if self._django_plugin is not None:
                     self._django_plugin.seed_config(self.config_obj)
                 if self._vcr_plugin is not None:

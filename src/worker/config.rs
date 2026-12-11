@@ -95,6 +95,7 @@ pub struct WorkerRuntimeConfig {
     pub stepwise_enabled: bool,
     /// pytest-shard split; `None` for a single shard.
     pub shard: Option<ShardPlan>,
+    pub split: crate::split::SplitOptions,
     pub asyncio_mode: Option<String>,
     pub asyncio_debug: bool,
     pub asyncio_default_fixture_loop_scope: Option<String>,
@@ -254,6 +255,7 @@ pub fn build_worker_runtime_config(
         stepwise_start: None,
         stepwise_enabled: cli.stepwise_enabled(),
         shard: cli.resolve_shard().ok().filter(|s| s.total > 1),
+        split: cli.split.clone(),
         asyncio_mode: cli
             .asyncio_mode
             .clone()

@@ -493,6 +493,34 @@ pub struct Cli {
     /// Total number of shards (pytest-shard)
     #[arg(long = "num-shards", value_name = "N", allow_negative_numbers = true)]
     pub num_shards: Option<String>,
+
+    /// pytest-split: number of duration-balanced groups
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    pub splits: Option<String>,
+
+    /// pytest-split: group to execute (one-based)
+    #[arg(long = "group", value_name = "N", allow_negative_numbers = true)]
+    pub split_group: Option<String>,
+
+    /// pytest-split: duration_based_chunks (default) or least_duration
+    #[arg(long, value_name = "ALGORITHM")]
+    pub splitting_algorithm: Option<String>,
+
+    /// pytest-split: read/write timings here (default: .test_durations in invocation cwd)
+    #[arg(long, value_name = "PATH")]
+    pub durations_path: Option<PathBuf>,
+
+    /// pytest-split: store test setup, call and teardown durations
+    #[arg(long)]
+    pub store_durations: bool,
+
+    /// pytest-split: replace existing timings when storing durations
+    #[arg(long)]
+    pub clean_durations: bool,
+
+    #[arg(skip)]
+    pub split: crate::split::SplitOptions,
+
     /// Load this .env file, overriding existing environment variables (pytest-dotenv)
     #[arg(long = "envfile", value_name = "PATH")]
     pub envfile: Option<String>,

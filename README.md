@@ -102,6 +102,17 @@ kyto --junitxml report.xml --durations 10      # JUnit XML & slowest test timing
 kyto -o junit_family=legacy --junitxml out.xml # Override INI options & legacy/xunit1 JUnit XML
 ```
 
+**Duration-balanced CI groups (`pytest-split`)**
+
+```bash
+kyto --store-durations tests/                 # Save setup + call + teardown timings in seconds
+kyto --splits 3 --group 1 tests/               # Run group 1 of 3 (groups start at 1)
+kyto --splits 3 --group 2 --splitting-algorithm least_duration -n auto tests/
+kyto --store-durations --clean-durations --durations-path timings.json tests/
+```
+
+The default `duration_based_chunks` algorithm keeps contiguous runs of tests; `least_duration` balances the longest tests first and keeps their relative order within each group. Both read pytest-split's JSON duration files. Missing timings use the average of known tests in the current selection, or equal weights when none are known. The default `.test_durations` path is relative to the invocation directory. Duration storage merges previous entries unless `--clean-durations` is set. Splitting applies after collection hooks and filtering, including during `--collect-only` and parallel runs. These options also work in `addopts`; no extra plugin installation is required.
+
 **Coverage & randomization**
 
 ```bash
@@ -167,6 +178,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | GitHub Actions annotations (`::error` per failed test, `::warning` per warning, `--exclude-warning-annotations`) | `pytest-github-actions-annotate-failures` | Built-in (when installed) |
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |
 | CI sharding (`--shard-id` / `--num-shards`, same split as the plugin) | `pytest-shard` | Built-in |
+| Duration-balanced CI groups (`--splits` / `--group`, both `--splitting-algorithm` choices, `--store-durations`, `--durations-path`, `--clean-durations`) | `pytest-split` | Built-in |
 | Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
 | Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, `--fast-db` / `[tool.kyto] fast_db = true` schema-hash template DB pool, zero-wait teardown, dirty-table transactional flush, external PG per-session tuning & `UNLOGGED` tables, `--fast-pg` / `[tool.kyto] fast_pg = true` managed ephemeral RAM/Unix-socket Postgres sidecar, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
 
@@ -266,6 +278,7 @@ The goal: switching from pytest never makes a suite fail, skip or pass different
 - [x] **Cosmetic terminal reporters** — `pytest-sugar` and `pytest-rich` no longer force a fallback; GitHub Actions failure/warning annotations are native
 - [x] **Django** — `pytest-django` is built in: settings setup, test databases, DB blocking, its marks and fixtures, and Django `TestCase` classes
 - [x] **CI sharding** — `pytest-shard`'s `--shard-id` / `--num-shards` are built in, with the same split
+- [x] **Duration-balanced CI groups** — `pytest-split`'s two algorithms and compatible `.test_durations` files, including duration storage across workers
 - [x] **Fast worker boot & low-overhead hot loop** — lazy-import optional worker stdlib/plugins, reuse persistent capture and log handles, add a zero-hook fast path, batch passing IPC results, and cap `-n auto` workers adaptively on small suites
 - [x] **Near-zero-overhead PEP 669 coverage** — switch `sys.monitoring` tracing to `PY_START` + per-code-object `LINE` events (skipping `site-packages`/stdlib line callbacks) and exclude `.kyto_cache` from `--cov=.`
 - [x] **Duration-guided LPT scheduling** — persist per-test/file timings in `.kyto_cache/timings.json`, schedule longest work units first to eliminate parallel straggler tails, and align work-stealing partitions with pre-collected shards

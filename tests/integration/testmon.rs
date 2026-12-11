@@ -324,9 +324,12 @@ fn cov_context_test_records_which_test_ran_each_line() {
     let tmp = temp_dir();
     let root = tmp.path();
     write_project(root);
+    // Import the covered module during collection in every worker. Otherwise a worker
+    // running only test_box.py may first import it inside box(), correctly adding setup
+    // attribution to import-time lines and making the assertion below schedule-dependent.
     fs::write(
         root.join("conftest.py"),
-        "import pytest\n\n\n@pytest.fixture\ndef box():\n    from pkg.calc import Box\n    return Box()\n\n\ndef pytest_runtest_setup(item):\n    pass\n",
+        "import pytest\nfrom pkg.calc import Box\n\n@pytest.fixture\ndef box():\n    from pkg.calc import Box\n    return Box()\n\n\ndef pytest_runtest_setup(item):\n    pass\n",
     )
     .unwrap();
     fs::write(

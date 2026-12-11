@@ -395,6 +395,7 @@ impl WorkerProcess {
             mock_plugins: cfg.mock_plugins.clone(),
             hypothesis: cfg.hypothesis.clone(),
             socket: cfg.socket.clone(),
+            split: cfg.split.clone(),
             override_ini: cfg.override_ini.clone(),
             junitxml: cfg.junitxml.clone(),
             junit_prefix: cfg.junit_prefix.clone(),
@@ -503,6 +504,11 @@ impl WorkerProcess {
                             serde_json::from_str(line.trim()).with_context(|| {
                                 format!("invalid JSON from worker: {}", line.trim())
                             })?;
+                        if let WorkerEvent::CollectionMessage { text } = ev {
+                            println!("{text}");
+                            line.clear();
+                            continue;
+                        }
                         return Ok(ReadEventResult::Event(ev));
                     }
                 }

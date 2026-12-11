@@ -47,13 +47,14 @@ pub(super) fn run_collect_only(
     interrupted: &Arc<AtomicBool>,
     in_pdb: &Arc<AtomicBool>,
 ) -> Result<i32> {
-    let needs_session_collect = !cli.static_collect
-        && (discovery.has_collection_modifyitems_hook
-            || discovery.has_session_hooks
-            || discovery.has_ignore_collect_hook
-            || discovery.has_scoped_parametrized_fixture
-            || (randomly_seed.is_some() && !cli.randomly_dont_reorganize)
-            || cli.random_order_shuffles());
+    let needs_session_collect = cli.split.splits.is_some()
+        || (!cli.static_collect
+            && (discovery.has_collection_modifyitems_hook
+                || discovery.has_session_hooks
+                || discovery.has_ignore_collect_hook
+                || discovery.has_scoped_parametrized_fixture
+                || (randomly_seed.is_some() && !cli.randomly_dont_reorganize)
+                || cli.random_order_shuffles()));
 
     if needs_session_collect {
         let mut errors: Vec<(String, String)> = Vec::new();
