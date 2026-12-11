@@ -101,3 +101,31 @@ def test_pytest_warns_still_catches_under_error():
         .unwrap();
     assert_eq!(out4.status.code(), Some(4));
 }
+
+#[test]
+fn same_warning_line_warns_in_every_test() {
+    // Python's "default" action shows a line once per filter state; pytest resets it per test.
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("test_w.py"),
+        "import warnings\n\n\ndef helper():\n    warnings.warn(\"same\", UserWarning)\n\n\n\
+         def test_a():\n    helper()\n\n\ndef test_b():\n    helper()\n",
+    )
+    .unwrap();
+    for extra in [&[][..], &["-n", "2", "--dist", "loadfile"][..]] {
+        let out = Command::new(kyto_bin())
+            .args([
+                "--color=no",
+                "--no-cache",
+                "--fallback=never",
+                "-p",
+                "no:randomly",
+            ])
+            .args(extra)
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        let so = String::from_utf8_lossy(&out.stdout);
+        assert!(so.contains("2 passed, 2 warnings"), "{extra:?}:\n{so}");
+    }
+}

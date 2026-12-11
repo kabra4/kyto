@@ -529,6 +529,10 @@ class _RunnerExecuteMixin:
             orig_swm_impl = getattr(warnings, "_showwarnmsg_impl", None)
             if orig_sw is not self._showwarning_hook:
                 warnings.showwarning = self._showwarning_hook
+            # pytest's per-test `catch_warnings()` resets the "already shown" registries, so
+            # one warning line warns again in every test.
+            if _FILTERS_MUTATED is not None:
+                _FILTERS_MUTATED()
 
         perf_counter = time.perf_counter
         try:
@@ -835,6 +839,10 @@ class _RunnerExecuteMixin:
             orig_swm_impl = getattr(warnings, "_showwarnmsg_impl", None)
             if orig_sw is not self._showwarning_hook:
                 warnings.showwarning = self._showwarning_hook
+            # pytest's per-test `catch_warnings()` resets the "already shown" registries, so
+            # one warning line warns again in every test.
+            if _FILTERS_MUTATED is not None:
+                _FILTERS_MUTATED()
 
         check_fs = has_fail_slow_mark or self.fail_slow is not None or self.fail_slow_setup is not None
 
