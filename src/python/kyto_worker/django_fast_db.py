@@ -229,6 +229,7 @@ def _compute_effective_schema_hash(
         "public_schema": str(getattr(dj_settings, "PUBLIC_SCHEMA_NAME", "")),
         "shared_apps": [str(a) for a in getattr(dj_settings, "SHARED_APPS", ())],
         "tenant_apps": [str(a) for a in getattr(dj_settings, "TENANT_APPS", ())],
+        "unlogged": conn.vendor == "postgresql",
     }
     blob = json.dumps(parts, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.blake2b(blob, digest_size=16).hexdigest()[:12]
@@ -333,6 +334,57 @@ def _pg_server_version(cursor: Any) -> int:
         return int(row[0]) if row else 0
     except Exception:
         return 0
+
+
+def _pg_probe_server_and_db(cursor: Any, db_name: str) -> Tuple[int, str, bool]:
+    """Fetch PG version, postmaster start time, and whether `db_name` exists in one roundtrip."""
+    try:
+        cursor.execute(
+            "SELECT current_setting('server_version_num')::int, "
+            "pg_postmaster_start_time()::text, "
+            "EXISTS(SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s)",
+            [db_name],
+        )
+        row = cursor.fetchone()
+        if row:
+            return int(row[0] or 0), str(row[1] or ""), bool(row[2])
+    except Exception:
+        pass
+    return _pg_server_version(cursor), "", _pg_db_exists(cursor, db_name)
+
+
+def _pg_boot_marker_path(cache_dir: str, scope_id: str) -> str:
+    return os.path.join(cache_dir, f"kyto_pg_boot_{scope_id}.txt")
+
+
+def _read_text_quiet(path: str) -> Optional[str]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def _write_text_atomic(path: str, content: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _invalidate_scope_clean_markers(cache_dir: str, scope_id: str) -> None:
+    prefix = f"kyto_clean_{scope_id}_"
+    try:
+        entries = list(os.scandir(cache_dir))
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name.startswith(prefix):
+            _unlink_quiet(entry.path)
 
 
 def _pg_db_exists(cursor: Any, db_name: str) -> bool:
@@ -732,15 +784,24 @@ def prepare_fast_db_aliases(
             build_ok = False
             try:
                 if conn.vendor == "postgresql":
+                    boot_path = _pg_boot_marker_path(cache_dir, scope_id)
+                    saved_boot = _read_text_quiet(boot_path)
                     with conn.creation._nodb_cursor() as cursor:
-                        pg_ver = _pg_server_version(cursor)
-                        tpl_exists = _pg_db_exists(cursor, tpl_name)
-                        if force_rebuild and tpl_exists:
+                        pg_ver, current_boot, tpl_exists = _pg_probe_server_and_db(cursor, tpl_name)
+                        # If the PostgreSQL server restarted since UNLOGGED templates were built,
+                        # an unclean restart may have truncated UNLOGGED tables (e.g. django_migrations).
+                        # Rebuild cleanly and invalidate clean worker markers for this scope.
+                        restarted = bool(current_boot and saved_boot and current_boot != saved_boot)
+                        if restarted:
+                            _invalidate_scope_clean_markers(cache_dir, scope_id)
+                        if (force_rebuild or restarted) and tpl_exists:
                             _pg_drop_db(cursor, tpl_name, pg_ver)
                             tpl_exists = False
                     if not tpl_exists:
                         _build_template_via_django(conn, alias, staging_name, verbosity)
                         _pg_promote_staging_to_template(conn, staging_name, tpl_name)
+                    if current_boot:
+                        _write_text_atomic(boot_path, current_boot)
                 else:
                     tpl_exists = os.path.isfile(tpl_name) and os.path.getsize(tpl_name) > 0
                     if force_rebuild and tpl_exists:

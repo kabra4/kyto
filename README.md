@@ -123,7 +123,8 @@ kyto --setup-show tests/                       # Show fixture setup and teardown
 kyto --show-rewrite tests/test_example.py      # Inspect Rust-rewritten assertions
 kyto --no-fallback tests/                      # Disable automatic pytest fallback (--fallback=auto|always|never)
 kyto --ds=myproj.settings --reuse-db tests/   # Django tests (built-in pytest-django)
-kyto -n auto --fast-db tests/                  # Django schema-hash template DB pool, zero-wait teardown & dirty-table flush
+kyto -n auto --fast-db tests/                  # Django schema-hash template DB pool, zero-wait teardown, dirty-table flush & UNLOGGED tables
+kyto -n auto --fast-db --fast-pg tests/        # Add managed ephemeral RAM/Unix-socket Postgres sidecar (fsync=off, jit=off, shared_buffers=512MB)
 kyto -p no:django tests/unit/                  # Disable a built-in plugin for this run
 kyto doctor                                    # Does this project run natively or fall back to pytest, and why?
 kyto --verify tests/                           # Run with kyto, then with pytest, and compare every test outcome
@@ -164,7 +165,7 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | Cosmetic terminal reporters (their flags are accepted; kyto keeps its own output; `--rich-capture` falls back) | `pytest-sugar` / `pytest-rich` | Native run |
 | CI sharding (`--shard-id` / `--num-shards`, same split as the plugin) | `pytest-shard` | Built-in |
 | Async tests/fixtures (`pytest-asyncio` & `anyio` loop scopes, `asyncio_mode` / `anyio_mode`, Trio/asyncio backends, port fixtures) & `IsolatedAsyncioTestCase` | `pytest-asyncio` / `anyio` / `unittest` | Built-in |
-| Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, `--fast-db` / `[tool.kyto] fast_db = true` schema-hash template DB pool, zero-wait teardown & dirty-table transactional flush, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
+| Django (`DJANGO_SETTINGS_MODULE` / `--ds` / `--dc`, test databases with `--reuse-db` / `--create-db` / `--nomigrations`, `--fast-db` / `[tool.kyto] fast_db = true` schema-hash template DB pool, zero-wait teardown, dirty-table transactional flush, external PG per-session tuning & `UNLOGGED` tables, `--fast-pg` / `[tool.kyto] fast_pg = true` managed ephemeral RAM/Unix-socket Postgres sidecar, DB access blocking, `django_db` / `urls` / `django_isolate_apps` / `ignore_template_errors` marks, `db` / `transactional_db` / `client` / `admin_client` / `rf` / `settings` / `live_server` / `mailoutbox` / `django_assert_num_queries` and the other fixtures, Django `TestCase` classes, `@tag` marks, per-worker DB names under `-n`, `pytest_django` imports) | `pytest-django` | Built-in (on when installed, configured, or `-p django`) |
 
 ---
 

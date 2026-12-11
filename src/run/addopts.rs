@@ -108,6 +108,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
     let cli_had_fallback = cli.fallback.is_some() || cli.no_fallback;
     let cli_had_migrations_flag = cli.nomigrations || cli.migrations;
     let cli_had_fast_db_flag = cli.fast_db || cli.no_fast_db;
+    let cli_had_fast_pg_flag = cli.fast_pg || cli.no_fast_pg;
 
     let mut custom_tokens = Vec::new();
     let mut i = 0;
@@ -309,6 +310,18 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                 if !cli_had_fast_db_flag {
                     cli.fast_db = false;
                     cli.no_fast_db = true;
+                }
+            }
+            "--fast-pg" => {
+                if !cli_had_fast_pg_flag {
+                    cli.fast_pg = true;
+                    cli.no_fast_pg = false;
+                }
+            }
+            "--no-fast-pg" => {
+                if !cli_had_fast_pg_flag {
+                    cli.fast_pg = false;
+                    cli.no_fast_pg = true;
                 }
             }
             "--ds" | "--dc" | "--liveserver" if i + 1 < addopts.len() => {
@@ -1127,44 +1140,66 @@ mod tests {
             ]),
         );
         assert!(custom.is_empty(), "{custom:?}");
-        let opts = cli.django_options(false, false, false);
+        let opts = cli.django_options(false, false, false, false);
         assert_eq!(opts.ds.as_deref(), Some("proj.settings"));
         assert_eq!(opts.dc.as_deref(), Some("Dev"));
         assert!(opts.reuse_db && opts.create_db && opts.nomigrations && opts.fail_on_template_vars);
         assert_eq!(opts.liveserver.as_deref(), Some("localhost:8081"));
 
         // CLI values win over addopts; `--migrations` on the CLI beats `--nomigrations` in addopts.
-        let mut cli_ovr = parse_cli(&["--ds", "cli.settings", "--migrations", "--no-fast-db"]);
+        let mut cli_ovr = parse_cli(&[
+            "--ds",
+            "cli.settings",
+            "--migrations",
+            "--no-fast-db",
+            "--no-fast-pg",
+        ]);
         let custom_ovr = apply_addopts(
             &mut cli_ovr,
-            &to_strings(&["--ds=ini.settings", "--no-migrations", "--fast-db"]),
+            &to_strings(&[
+                "--ds=ini.settings",
+                "--no-migrations",
+                "--fast-db",
+                "--fast-pg",
+            ]),
         );
         assert!(custom_ovr.is_empty());
-        let opts = cli_ovr.django_options(false, false, true);
+        let opts = cli_ovr.django_options(false, false, true, true);
         assert_eq!(opts.ds.as_deref(), Some("cli.settings"));
         assert!(!opts.nomigrations);
         assert!(!opts.fast_db);
+        assert!(!opts.fast_pg);
 
         // On the CLI the last of `--nomigrations` / `--migrations` wins, like pytest.
         assert!(
             parse_cli(&["--migrations", "--nomigrations"])
-                .django_options(false, false, false)
+                .django_options(false, false, false, false)
                 .nomigrations
         );
         assert!(
             !parse_cli(&["--nomigrations", "--migrations"])
-                .django_options(false, false, false)
+                .django_options(false, false, false, false)
                 .nomigrations
         );
         assert!(
             parse_cli(&["--no-fast-db", "--fast-db"])
-                .django_options(false, false, false)
+                .django_options(false, false, false, false)
                 .fast_db
         );
         assert!(
             !parse_cli(&["--fast-db", "--no-fast-db"])
-                .django_options(false, false, true)
+                .django_options(false, false, true, false)
                 .fast_db
+        );
+        assert!(
+            parse_cli(&["--no-fast-pg", "--fast-pg"])
+                .django_options(false, false, false, false)
+                .fast_pg
+        );
+        assert!(
+            !parse_cli(&["--fast-pg", "--no-fast-pg"])
+                .django_options(false, false, false, true)
+                .fast_pg
         );
     }
 

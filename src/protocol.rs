@@ -43,9 +43,22 @@ pub struct DjangoOptions {
     pub liveserver: Option<String>,
     #[serde(default)]
     pub fail_on_template_vars: bool,
-    /// `--fast-db` / `[tool.kyto] fast_db = true`: content-addressed schema-hash template DB pool.
+    /// `--fast-db` / `[tool.kyto] fast_db = true`: content-addressed schema-hash template DB pool,
+    /// dirty-table flush, external PG per-session tuning, and UNLOGGED tables.
     #[serde(default)]
     pub fast_db: bool,
+    /// `--fast-pg` / `[tool.kyto] fast_pg = true`: managed ephemeral RAM/Unix-socket Postgres sidecar.
+    #[serde(default)]
+    pub fast_pg: bool,
+    /// Unix socket directory of the managed `--fast-pg` sidecar (when running).
+    #[serde(default)]
+    pub fast_pg_socket_dir: Option<String>,
+    /// Port of the managed `--fast-pg` sidecar (when running).
+    #[serde(default)]
+    pub fast_pg_port: Option<u16>,
+    /// Superuser role of the managed `--fast-pg` sidecar (when running).
+    #[serde(default)]
+    pub fast_pg_user: Option<String>,
     /// Rust-computed `blake3` hash of Django migrations/models/settings/config (when `fast_db`).
     #[serde(default)]
     pub schema_hash: Option<String>,

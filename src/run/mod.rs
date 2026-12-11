@@ -362,6 +362,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         pctx.is_disabled("django"),
         pctx.is_explicitly_enabled("django"),
         config.fast_db,
+        config.fast_pg,
     );
 
     // Resolve custom CLI options (`pytest_addoption`) when unknown flags were supplied on CLI or addopts.
@@ -878,10 +879,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     let xdist_plan =
         worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
 
-    if django_opts.fast_db
+    let django_active_for_turbo = !django_opts.disabled
         && (async_hints.django_tags
-            || std::env::var_os("DJANGO_SETTINGS_MODULE").is_some_and(|v| !v.is_empty()))
-    {
+            || std::env::var_os("DJANGO_SETTINGS_MODULE").is_some_and(|v| !v.is_empty())
+            || config
+                .env
+                .iter()
+                .any(|r| r.key == "DJANGO_SETTINGS_MODULE" && !r.unset && !r.value.is_empty()));
+
+    if django_opts.fast_db && django_active_for_turbo {
         django_opts.schema_hash = Some(worker::compute_django_schema_hash(
             &config.rootdir,
             &config.norecursedirs,
@@ -891,6 +897,28 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             django_opts.nomigrations,
         ));
     }
+
+    let _fast_pg_guard = if django_opts.fast_pg && django_active_for_turbo {
+        match worker::ensure_fast_pg_sidecar(&config.rootdir) {
+            Ok(handle) => {
+                django_opts.fast_pg_socket_dir =
+                    Some(handle.info.socket_dir.to_string_lossy().to_string());
+                django_opts.fast_pg_port = Some(handle.info.port);
+                django_opts.fast_pg_user = Some(handle.info.user.clone());
+                Some(handle)
+            }
+            Err(err) => {
+                if cli.quiet < 2 {
+                    eprintln!(
+                        "kyto: warning: --fast-pg: {err:#}; falling back to configured database"
+                    );
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let mut runtime_cfg = build_worker_runtime_config(
         &cli,
