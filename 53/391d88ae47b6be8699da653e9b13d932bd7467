@@ -1,0 +1,23 @@
+src/run/mod.rs
+  s_409b8abe280f5b::t_2a7e0ea3d2f3ec 780-787
+src/testmon/mod.rs
+  s_409b8abe280f5b::t_1fbf8062dbac29 46-48,105,159,217
+tests/integration/testmon.rs
+  s_409b8abe280f5b::t_134397cc0befb1 276-284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "53391d88ae47b6be8699da653e9b13d932bd7467",
+  "prompts": {},
+  "sessions": {
+    "s_409b8abe280f5b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069cf025-ce7e-4f65-a9d3-b9783f8e6224",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
