@@ -1,0 +1,19 @@
+src/cache.rs
+  s_409b8abe280f5b::t_0e4efdd9703282 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3dc60861b9566db45e8941120c8756c4675e3344",
+  "prompts": {},
+  "sessions": {
+    "s_409b8abe280f5b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069cf025-ce7e-4f65-a9d3-b9783f8e6224",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
