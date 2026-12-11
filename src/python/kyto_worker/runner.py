@@ -150,6 +150,7 @@ class _WorkerRunner(
 
         # Per-worker collection caches for scheduled `RunItems` execution
         self._collected_modules_cache: Dict[str, Dict[str, Any]] = {}
+        self._modules_with_deselection: set = set()
         self._session_nodes_cache: Optional[Dict[str, Any]] = None
         self._failed_modules_cache: set = set()
 

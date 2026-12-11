@@ -11,7 +11,16 @@ import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kyto_worker.fixtures import SCOPE_ORDER, _FixtureDef, _SCOPED_GROUP_ORDER, _canonical_param_key, _extract_fixture_def, _fast_is_coro_or_agen
-from kyto_worker.marks import _check_registered_marks, _extract_marks, _format_param_id, _is_param_set, _normalize_mark
+from kyto_worker.marks import (
+    _check_registered_marks,
+    _extract_marks,
+    _format_explicit_id,
+    _format_param_id,
+    _id_from_callable,
+    _is_param_set,
+    _make_unique_ids,
+    _normalize_mark,
+)
 from kyto_worker.nodes import _Metafunc, _TestNode
 from kyto_worker.outcomes import _KytoSkipped, _warning_cls
 from kyto_worker.session_helpers import _random_order_shuffle_items, _randomly_shuffle_items
@@ -71,19 +80,15 @@ class _RunnerCollectMixin:
                         f"parametrize expected {len(names)} values for {names}, got {len(vals)}"
                     )
 
+                cfg = self.config_obj
                 if item_id is not None:
-                    cid = str(item_id)
+                    cid = _format_explicit_id(item_id, cfg)
                 elif explicit_ids is not None and idx < len(explicit_ids) and explicit_ids[idx] is not None:
-                    cid = str(explicit_ids[idx])
+                    cid = _format_explicit_id(explicit_ids[idx], cfg)
                 elif callable(ids_spec):
-                    parts = []
-                    for v in vals:
-                        r = ids_spec(v)
-                        parts.append(str(r) if r is not None else _format_param_id(v, "val", idx))
-                    cid = "-".join(parts)
+                    cid = "-".join(_id_from_callable(ids_spec, v, n, idx, cfg) for n, v in zip(names, vals))
                 else:
-                    parts = [_format_param_id(v, n, idx) for n, v in zip(names, vals)]
-                    cid = "-".join(parts)
+                    cid = "-".join(_format_param_id(v, n, idx, cfg) for n, v in zip(names, vals))
 
                 direct_p: Dict[str, Any] = {}
                 indirect_p: Dict[str, Any] = {}
@@ -103,7 +108,8 @@ class _RunnerCollectMixin:
                 if layer_scope in ("session", "package", "module", "class"):
                     scoped_key = (layer_scope, f"param:{','.join(names)}:{layer_idx}", idx)
                 opts.append((direct_p, indirect_p, p_scopes, extra_marks, cid, scoped_key))
-            layer_options.append(opts)
+            unique = _make_unique_ids([o[4] for o in opts])
+            layer_options.append([o[:4] + (uid,) + o[5:] for o, uid in zip(opts, unique)])
 
         cases: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str], List[Any], List[str], List[Tuple[str, str, int]]]] = []
         for combo in itertools.product(*layer_options):
@@ -503,21 +509,22 @@ class _RunnerCollectMixin:
                         p_marks: List[Any] = []
                         if _is_param_set(pval):
                             actual_val = pval.values[0] if len(pval.values) == 1 else pval.values
-                            pid = pval.id if pval.id is not None else _format_param_id(actual_val, fd.name, pidx)
+                            pid = _format_explicit_id(pval.id, self.config_obj) if pval.id is not None else _format_param_id(actual_val, fd.name, pidx, self.config_obj)
                             for pm in pval.marks:
                                 nm = _normalize_mark(pm)
                                 if nm is not None:
                                     p_marks.append(nm)
                         else:
                             actual_val = pval
-                            if fd.ids is not None and not callable(fd.ids) and pidx < len(fd.ids):
-                                pid = str(fd.ids[pidx])
+                            if fd.ids is not None and not callable(fd.ids) and pidx < len(fd.ids) and fd.ids[pidx] is not None:
+                                pid = _format_explicit_id(fd.ids[pidx], self.config_obj)
                             elif callable(fd.ids):
-                                pid = str(fd.ids(actual_val))
+                                pid = _id_from_callable(fd.ids, actual_val, fd.name, pidx, self.config_obj)
                             else:
-                                pid = _format_param_id(actual_val, fd.name, pidx)
+                                pid = _format_param_id(actual_val, fd.name, pidx, self.config_obj)
                         layer.append((fd, pidx, actual_val, pid, p_marks))
-                    fx_layers.append(layer)
+                    unique = _make_unique_ids([e[3] for e in layer])
+                    fx_layers.append([e[:3] + (uid,) + e[4:] for e, uid in zip(layer, unique)])
                 for combo in itertools.product(*fx_layers):
                     choices: Dict[Any, Tuple[int, Any]] = {}
                     fd_choices: List[Tuple[_FixtureDef, int, Any]] = []
@@ -812,16 +819,16 @@ class _RunnerCollectMixin:
                     for pidx, pval in enumerate(fd.params):
                         if _is_param_set(pval):
                             aval = pval.values[0] if len(pval.values) == 1 else pval.values
-                            pid = pval.id if pval.id is not None else _format_param_id(aval, fd.name, pidx)
+                            pid = _format_explicit_id(pval.id, self.config_obj) if pval.id is not None else _format_param_id(aval, fd.name, pidx, self.config_obj)
                             extra_ms = [nm for pm in pval.marks if (nm := _normalize_mark(pm)) is not None]
                         else:
                             aval = pval
-                            if fd.ids is not None and not callable(fd.ids) and pidx < len(fd.ids):
-                                pid = str(fd.ids[pidx])
+                            if fd.ids is not None and not callable(fd.ids) and pidx < len(fd.ids) and fd.ids[pidx] is not None:
+                                pid = _format_explicit_id(fd.ids[pidx], self.config_obj)
                             elif callable(fd.ids):
-                                pid = str(fd.ids(aval))
+                                pid = _id_from_callable(fd.ids, aval, fd.name, pidx, self.config_obj)
                             else:
-                                pid = _format_param_id(aval, fd.name, pidx)
+                                pid = _format_param_id(aval, fd.name, pidx, self.config_obj)
                             extra_ms = []
                         full_id = f"{pid}-{existing_suffix}" if existing_suffix else pid
                         new_choices = dict(node.fixture_param_choices)
