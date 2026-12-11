@@ -818,3 +818,107 @@ fn runs_with_a_one_megabyte_main_stack() {
         "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     );
 }
+
+/// tms/api's conftest defines xdist's `pytest_configure_node`; kyto used to fall back to pytest.
+/// Each worker now calls it on itself and keeps what it adds to `workerinput`.
+#[test]
+fn pytest_configure_node_runs_natively_and_fills_workerinput() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        r#"
+def pytest_configure_node(node):
+    node.workerinput["token"] = "from-configure-node:" + node.gateway.id
+"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("test_wi.py"),
+        r#"
+import pytest
+
+@pytest.mark.parametrize("i", range(4))
+def test_workerinput(request, i):
+    wi = request.config.workerinput
+    assert wi["token"] == "from-configure-node:" + wi["workerid"]
+"#,
+    )
+    .unwrap();
+    let out = Command::new(kyto_bin())
+        .args(["--color=no", "-q", "-n", "2", "-p", "no:randomly"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("4 passed"),
+        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("falling back") && !stdout.contains("falling back"),
+        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+}
+
+/// A conftest with a module-level mock object (answers every attribute, so it looked like a
+/// pluggy hookimpl) crashed kyto with "unhashable type: '_Call'" (tms/api).
+#[test]
+fn conftest_mock_objects_are_not_mistaken_for_hooks() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("conftest.py"),
+        "from unittest import mock\n\nany_call = mock.call\nstub = mock.MagicMock()\n",
+    )
+    .unwrap();
+    fs::write(tmp.path().join("test_ok.py"), "def test_ok():\n    pass\n").unwrap();
+    let out = Command::new(kyto_bin())
+        .args(["--color=no", "-q"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed") && !stderr.contains("falling back"),
+        "STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+}
+
+/// pytest collects a test class a module imports from another test module (tms/api's
+/// test_update_trip_expense.py imports TestCreateDispatcherTripExpense); kyto skipped them.
+#[test]
+fn imported_test_classes_and_functions_are_collected_like_pytest() {
+    let tmp = temp_dir();
+    fs::create_dir_all(tmp.path().join("tests")).unwrap();
+    fs::write(tmp.path().join("tests/__init__.py"), "").unwrap();
+    fs::write(
+        tmp.path().join("tests/test_a.py"),
+        "class TestShared:\n    def test_one(self):\n        pass\n\n\ndef test_helper_style():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("tests/test_b.py"),
+        "from tests.test_a import TestShared, test_helper_style\nfrom os import path\n\n\ndef test_own():\n    pass\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        // Second run reads the discovery cache.
+        let out = Command::new(kyto_bin())
+            .args(["--color=no", "--collect-only", "-q", "-p", "no:randomly"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for id in [
+            "tests/test_a.py::TestShared::test_one",
+            "tests/test_a.py::test_helper_style",
+            "tests/test_b.py::TestShared::test_one",
+            "tests/test_b.py::test_helper_style",
+            "tests/test_b.py::test_own",
+        ] {
+            assert!(stdout.contains(id), "missing {id}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        }
+    }
+}

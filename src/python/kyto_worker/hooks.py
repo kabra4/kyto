@@ -181,6 +181,8 @@ class _HookManager:
         "pytest_ignore_collect",
         # pytest-recording's hook (built in; called with the VCR instance per cassette)
         "pytest_recording_configure",
+        # xdist's per-worker setup hook; each worker calls it on itself (runner_init).
+        "pytest_configure_node",
     )
 
     _RUNTEST_HOOK_NAMES = frozenset(
@@ -211,15 +213,17 @@ class _HookManager:
         for attr_name in dir(plugin):
             try:
                 fn = getattr(plugin, attr_name)
+                # pluggy's marker stores a dict; mocks (e.g. `mock.call`) answer any attribute.
                 is_impl = attr_name.startswith("pytest_") or (
-                    callable(fn) and getattr(fn, "pytest_impl", None) is not None
+                    callable(fn) and isinstance(getattr(fn, "pytest_impl", None), dict)
                 )
             except Exception:
                 continue
             if not is_impl or not callable(fn):
                 continue
             meta = _extract_hookimpl_meta(fn)
-            hook_name = meta.get("specname") or attr_name
+            specname = meta.get("specname")
+            hook_name = specname if isinstance(specname, str) and specname else attr_name
             if not hook_name.startswith("pytest_"):
                 continue
             self._seq += 1

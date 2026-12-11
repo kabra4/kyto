@@ -407,6 +407,7 @@ class _RunnerInitMixin:
                 if bad:
                     raise _KytoUsageError(f"unrecognized arguments: {' '.join(bad)}")
 
+            self._call_configure_node()
             self.hook_manager.call_hook(
                 "pytest_configure",
                 {"config": self.config_obj},
@@ -555,6 +556,22 @@ class _RunnerInitMixin:
                 "mainargv": list(raw_args),
             }
 
+    def _call_configure_node(self) -> None:
+        """Run `pytest_configure_node` (xdist's controller hook) in each worker.
+
+        Under pytest-xdist the controller calls it once per worker before that worker starts,
+        and whatever it adds to `node.workerinput` reaches the worker's `config.workerinput`.
+        kyto has no Python controller, so each worker calls it on itself, before its own
+        `pytest_configure`, and keeps the `workerinput` the hook built.
+        """
+        if not self.is_xdist_worker or not self.hook_manager.has_hooks("pytest_configure_node"):
+            return
+        assert self.config_obj is not None
+        workerinput = dict(getattr(self.config_obj, "workerinput", None) or {})
+        node = _WorkerNode(self.config_obj, workerinput, str(self.worker_id))
+        self.hook_manager.call_hook("pytest_configure_node", {"node": node}, lifo=False)
+        self.config_obj.workerinput = node.workerinput
+
     def _seed_doctest_config_options(self) -> None:
         """Expose built-in `doctest` options, INI specs, and plugin registration."""
         assert self.config_obj is not None
@@ -638,3 +655,12 @@ def _make_django_plugin(runner: Any, cmd: Dict[str, Any], autoload_disabled: boo
 
     django_shim.install()
     return DjangoPlugin(runner, opts)
+
+
+class _WorkerNode:
+    """The bits of an xdist `WorkerController` that `pytest_configure_node` hooks read."""
+
+    def __init__(self, config: Any, workerinput: Dict[str, Any], worker_id: str) -> None:
+        self.config = config
+        self.workerinput = workerinput
+        self.gateway = type("_Gateway", (), {"id": worker_id})()
