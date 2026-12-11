@@ -70,6 +70,7 @@ const WORKER_PACKAGE_FILES: &[(&str, &str)] = &[
     worker_file!("shim.py"),
     worker_file!("shim_types.py"),
     worker_file!("socket_plugin.py"),
+    worker_file!("split_plugin.py"),
     worker_file!("state.py"),
     worker_file!("subtests.py"),
     worker_file!("terminal.py"),

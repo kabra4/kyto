@@ -73,6 +73,13 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         | "--fail-on-template-vars" => Some((&["django", "pytest-django"], "pytest-django")),
         // Native pytest-shard flags (parsed by clap/addopts; only arrive here from PYTEST_ADDOPTS)
         "--shard-id" | "--num-shards" => Some((&["shard", "pytest-shard"], "pytest-shard")),
+        // Native pytest-split options; only PYTEST_ADDOPTS reaches this fallback check.
+        "--splits"
+        | "--group"
+        | "--splitting-algorithm"
+        | "--durations-path"
+        | "--store-durations"
+        | "--clean-durations" => Some((&["pytest-split"], "pytest-split")),
         "--asyncio-mode" | "--asyncio-debug" => {
             Some((&["asyncio", "pytest-asyncio"], "pytest-asyncio"))
         }

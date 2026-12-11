@@ -101,6 +101,8 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             // `pytest-shard`: `--shard-id` / `--num-shards` split (entry point `pytest-shard`)
             | "pytest-shard"
             | "shard"
+            | "pytest-split"
+            | "pytest-split-plugin"
             // `pytest-fail-slow` (entry point `fail-slow`, module `pytest_fail_slow`)
             | "pytest-fail-slow"
             | "fail-slow"

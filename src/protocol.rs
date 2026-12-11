@@ -264,6 +264,8 @@ pub enum HostCommand {
         #[serde(default)]
         num_shards: u64,
         #[serde(default)]
+        split: crate::split::SplitOptions,
+        #[serde(default)]
         asyncio_mode: Option<String>,
         #[serde(default)]
         asyncio_debug: bool,
@@ -639,6 +641,10 @@ pub enum WorkerEvent {
         deselected: usize,
         #[serde(default)]
         errors: Vec<(String, String)>,
+    },
+    /// Native collection-plugin diagnostics, emitted by one worker only.
+    CollectionMessage {
+        text: String,
     },
     ScheduleCollected {
         items: Vec<ScheduledItemInfo>,

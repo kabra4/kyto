@@ -26,6 +26,7 @@ macos() {
   local venv=$ROOT/target/local-ci/venv dj=$ROOT/target/local-ci/pytest-django
   local vp=$ROOT/target/local-ci/vcr-plugins mp=$ROOT/target/local-ci/mock-plugins p
   local hy=$ROOT/target/local-ci/hypothesis
+  local sp=$ROOT/target/local-ci/pytest-split
   [ -x "$venv/bin/pytest" ] || { uv venv -q -p 3.13 "$venv" && uv pip install -q -p "$venv" pytest; }
   "$venv/bin/python" -c "import django" 2>/dev/null || uv pip install -q -p "$venv" django
   "$venv/bin/python" -c "import vcr" 2>/dev/null || uv pip install -q -p "$venv" vcrpy
@@ -38,9 +39,11 @@ macos() {
     [ -d "$mp/$p" ] || uv pip install -q --no-deps --target "$mp/$p" "$p"
   done
   [ -d "$hy/hypothesis" ] || uv pip install -q -p "$venv" --target "$hy" hypothesis
+  [ -d "$sp/pytest_split" ] || uv pip install -q --no-deps --target "$sp" pytest-split
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=$ROOT/target/local-ci/macos-target \
     KYTO_TEST_PYTEST_DJANGO_DIR="$dj" KYTO_TEST_VCR_PLUGINS_DIR="$vp" \
     KYTO_TEST_MOCK_PLUGINS_DIR="$mp" KYTO_TEST_HYPOTHESIS_DIR="$hy" PATH="$venv/bin:$PATH" \
+    KYTO_TEST_PYTEST_SPLIT_DIR="$sp" \
     bash -c "$steps"
 }
 

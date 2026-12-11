@@ -26,6 +26,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-rich", "rich",
     "pytest-github-actions-annotate-failures",
     "pytest-shard", "shard",
+    "pytest-split", "pytest-split-plugin",
     "pytest-fail-slow", "fail-slow",
     "pytest-dotenv", "dotenv",
     "pytest-recording", "recording",

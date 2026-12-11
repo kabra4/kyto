@@ -472,6 +472,17 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         }
     };
     let sharded = num_shards > 1;
+    cli.split = match crate::split::SplitOptions::from_cli(
+        &cli,
+        pctx.is_disabled("pytest-split") || pctx.is_disabled("pytest_split.plugin"),
+    ) {
+        Ok(opts) => opts,
+        Err(message) => {
+            eprintln!("kyto: error: {message}");
+            return Ok(exit_code::USAGE_ERROR);
+        }
+    };
+    cli.split.load_durations()?;
     if let Err(err_msg) = resolve_random_order(&mut cli, pctx.is_disabled("random_order")) {
         eprintln!("kyto: error: {err_msg}");
         return Ok(exit_code::USAGE_ERROR);
@@ -740,7 +751,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
 
     // --collect-only mode
     if cli.collect_only {
-        return run_collect_only(
+        let result = run_collect_only(
             &cli,
             &config,
             resolved_py.as_ref(),
@@ -768,6 +779,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             &interrupted,
             &in_pdb,
         );
+        cli.split.store(&[])?;
+        return result;
     }
 
     // Order modules failed-first when --ff is enabled.
@@ -794,6 +807,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             || discovery.has_report_header_hook);
 
     if discovery.modules.is_empty() && !has_controller_hooks {
+        cli.split.store(&[])?;
         let report_flags =
             ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
         let reporter = TerminalReporter::new(
@@ -857,7 +871,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
 
     let use_session_mode = !xdist_plan.distributed
-        && (discovery.has_collection_modifyitems_hook
+        && (cli.split.splits.is_some()
+            || discovery.has_collection_modifyitems_hook
             || discovery.has_session_hooks
             || discovery.has_configure_hook
             || discovery.has_makereport_hook
@@ -875,8 +890,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
 
     let mut timings = cache.load_timings();
-    let xdist_plan =
-        worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
+    let xdist_plan = worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
 
     if django_opts.fast_db
         && (async_hints.django_tags
@@ -1012,6 +1026,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
 
     reporter.finish_progress_line();
+    cli.split.store(&run_outcome.results)?;
     if let Some(annotator) =
         github_annotator(&cli, &config, &pctx, &plugin_scan, resolved_py.as_ref())
     {
@@ -1091,6 +1106,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             && stepwise_plan.is_none()
             && cli.deselect.is_empty()
             && !sharded
+            && cli.split.splits.is_none()
             && !discovery.has_collection_modifyitems_hook
             && !discovery.has_ignore_collect_hook;
         let complete_files: HashSet<&str> = if full_file_filter_clean {

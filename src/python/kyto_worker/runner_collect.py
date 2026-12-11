@@ -711,6 +711,11 @@ class _RunnerCollectMixin:
     def _apply_collection_hooks(self, nodes: List[_TestNode]) -> Tuple[List[_TestNode], int]:
         """Run scoped fixture grouping, `pytest_collection_modifyitems` (including -m/-k), `--randomly`, and `--ff`."""
         nodes = self._reorder_items_by_fixture_scope(nodes)
+        split_active = getattr(self, "_split_active", False)
+        if split_active:
+            # Randomizers precede pytest-split's trylast selection hook. Shuffle the full
+            # collection once, so chunks partition the same order as an unsplit run.
+            nodes = self._randomize_collection(nodes)
         self.hook_manager.deselected_items.clear()
         self.shard_dropped = 0
         initial_count = len(nodes)
@@ -734,21 +739,8 @@ class _RunnerCollectMixin:
         # Support dynamic `item.add_marker(pytest.mark.anyio)` / `pytest.mark.asyncio(...)` added in hooks
         nodes = self._finalize_dynamic_async_items(nodes)
 
-        # Apply `pytest-randomly` reorganization if enabled
-        if self.randomly_seed is not None and self.randomly_reorganize:
-            if nodes and len({n.rel_path for n in nodes}) == 1:
-                import hashlib
-
-                h = hashlib.sha256(f"{self.randomly_seed}:{nodes[0].rel_path}".encode("utf-8")).digest()
-                mod_seed = int.from_bytes(h[:8], "little")
-                nodes = _randomly_shuffle_items(nodes, mod_seed)
-            else:
-                nodes = _randomly_shuffle_items(nodes, self.randomly_seed)
-
-        # Apply `pytest-random-order` after `pytest-randomly`: randomly's hook wrapper shuffles before
-        # every plain hook, so random-order buckets the randomly-shuffled list (as in pytest).
-        if self.random_order_seed is not None and self.random_order_bucket not in (None, "none"):
-            nodes = _random_order_shuffle_items(nodes, self.random_order_bucket, self.random_order_seed)
+        if not split_active:
+            nodes = self._randomize_collection(nodes)
 
         # Apply --ff ordering (last-failed items always run first)
         if self.failed_first_rank:
@@ -764,6 +756,21 @@ class _RunnerCollectMixin:
             self.session.testscollected = len(nodes)
 
         return nodes, deselected
+
+    def _randomize_collection(self, nodes: List[_TestNode]) -> List[_TestNode]:
+        if self.randomly_seed is not None and self.randomly_reorganize:
+            if nodes and len({n.rel_path for n in nodes}) == 1:
+                import hashlib
+
+                h = hashlib.sha256(f"{self.randomly_seed}:{nodes[0].rel_path}".encode("utf-8")).digest()
+                mod_seed = int.from_bytes(h[:8], "little")
+                nodes = _randomly_shuffle_items(nodes, mod_seed)
+            else:
+                nodes = _randomly_shuffle_items(nodes, self.randomly_seed)
+        # Random-order shuffles after randomly, as in pytest.
+        if self.random_order_seed is not None and self.random_order_bucket not in (None, "none"):
+            nodes = _random_order_shuffle_items(nodes, self.random_order_bucket, self.random_order_seed)
+        return nodes
 
     def _finalize_dynamic_async_items(self, nodes: List[_TestNode]) -> List[_TestNode]:
         """Handle `pytest.mark.anyio` / `pytest.mark.asyncio` added dynamically in collection hooks or params."""

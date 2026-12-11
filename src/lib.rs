@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod protocol;
 pub mod reporter;
 pub mod rewrite;
+pub mod split;
 pub mod verify;
 pub mod worker;
 

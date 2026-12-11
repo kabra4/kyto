@@ -27,6 +27,7 @@ mod reporting;
 mod runner;
 mod shard;
 mod socket;
+mod split;
 mod vcr;
 mod verify;
 mod warnings;

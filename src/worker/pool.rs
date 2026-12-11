@@ -118,7 +118,8 @@ fn lpt_allowed(cfg: &WorkerRuntimeConfig) -> bool {
 }
 
 fn needs_session_collect(cfg: &WorkerRuntimeConfig) -> bool {
-    cfg.has_collection_modifyitems_hook
+    cfg.split.splits.is_some()
+        || cfg.has_collection_modifyitems_hook
         || cfg.has_ignore_collect_hook
         || cfg.has_scoped_parametrized_fixture
         || cfg.stepwise_start.is_some()

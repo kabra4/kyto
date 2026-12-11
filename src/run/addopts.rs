@@ -29,6 +29,20 @@ fn set_django_value(cli: &mut Cli, flag: &str, value: &str) {
     }
 }
 
+fn set_split_value(cli: &mut Cli, flag: &str, value: &str) {
+    if cli_has_flag(&cli.raw_args, flag) { return; }
+    if flag == "--durations-path" {
+        cli.durations_path = Some(value.into());
+        return;
+    }
+    let slot = match flag {
+        "--splits" => &mut cli.splits,
+        "--group" => &mut cli.split_group,
+        _ => &mut cli.splitting_algorithm,
+    };
+    *slot = Some(value.into());
+}
+
 /// pytest-recording / pytest-vcr value flags from addopts; a value given on the CLI wins.
 /// Returns false for a record mode the plugin rejects, so pytest reports it.
 fn set_vcr_value(cli: &mut Cli, flag: &str, value: &str) -> bool {
@@ -423,6 +437,26 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                 if !set_hypothesis_value(cli, flag, value) {
                     custom_tokens.push(tok.to_string());
                 }
+            }
+            "--store-durations" => cli.store_durations = true,
+            "--clean-durations" => cli.clean_durations = true,
+            "--splits" | "--group" | "--splitting-algorithm" | "--durations-path"
+                if i + 1 < addopts.len() =>
+            {
+                set_split_value(cli, tok, &addopts[i + 1]);
+                i += 1;
+            }
+            _ if [
+                "--splits=",
+                "--group=",
+                "--splitting-algorithm=",
+                "--durations-path=",
+            ]
+            .iter()
+            .any(|prefix| tok.starts_with(prefix)) =>
+            {
+                let (flag, value) = tok.split_once('=').unwrap();
+                set_split_value(cli, flag, value);
             }
             "--disable-socket" => cli.disable_socket = true,
             "--force-enable-socket" => cli.force_enable_socket = true,
