@@ -1,0 +1,37 @@
+src/cache.rs
+  s_409b8abe280f5b::t_785af3615d151b 12
+src/discover/model.rs
+  s_409b8abe280f5b::t_7f961d11abb380 30
+src/discover/parse.rs
+  s_409b8abe280f5b::t_ec1fcf353c307b 223-224,550-555
+src/fallback/checks.rs
+  s_409b8abe280f5b::t_7645c1aeb819c9 663-713
+src/fallback/plugins.rs
+  s_409b8abe280f5b::t_0c05369cafe43f 286-382
+src/python/kyto_worker/hooks.py
+  s_409b8abe280f5b::t_b86c68e5b756a9 184-185,216,218,225-226
+src/python/kyto_worker/plugins.py
+  s_409b8abe280f5b::t_e874ecb17dfd39 61-62
+src/python/kyto_worker/runner_collect.py
+  s_409b8abe280f5b::t_fabf36e304b36a 337-339,344,348-349
+src/python/kyto_worker/runner_init.py
+  s_409b8abe280f5b::t_0ea032540abd5e 410,559-574,658-666
+tests/integration/regressions.rs
+  s_409b8abe280f5b::t_fe85317daf8d56 821-924
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "628f060cec849511c20fdc5be388b0500bbf1071",
+  "prompts": {},
+  "sessions": {
+    "s_409b8abe280f5b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069cf025-ce7e-4f65-a9d3-b9783f8e6224",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
