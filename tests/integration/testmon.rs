@@ -273,6 +273,15 @@ fn testmon_selection_and_collection_switches() {
         text.contains("testmon: selection automatically deactivated because -k was used"),
         "{text}"
     );
+    // Under `-q` the header is hidden, so say it on stderr instead of silently running all.
+    let (_, text) = kyto(root, &["-q", "--testmon", "-m", "not slow"]);
+    assert!(
+        text.contains("testmon is not deselecting anything because -m was used")
+            && text.contains("--testmon-forceselect"),
+        "{text}"
+    );
+    let (_, text) = kyto(root, &["-q", "--testmon-forceselect", "-m", "not slow"]);
+    assert!(!text.contains("not deselecting anything"), "{text}");
     // ... unless forced.
     edit(&calc, "return b + a", "return a + b");
     let (ids, text) = ran(root, &["--testmon-forceselect", "-k", "add or box"]);

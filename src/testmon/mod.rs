@@ -43,6 +43,9 @@ pub struct TestmonSession {
     /// Where workers append the per-test code objects they ran.
     pub shard_dir: Option<PathBuf>,
     pub header: String,
+    /// Why selection was turned off on its own (`-k`, `-m`, `--lf`, node ids); shown even
+    /// under `-q`, where the header is hidden.
+    pub auto_noselect_reason: Option<&'static str>,
 }
 
 impl TestmonSession {
@@ -99,6 +102,7 @@ impl TestmonSession {
         } else {
             None
         };
+        let auto_noselect_reason = noselect_reason.flatten();
         let select = match noselect_reason {
             None => true,
             Some(None) => {
@@ -152,6 +156,7 @@ impl TestmonSession {
             static_deselected: 0,
             shard_dir: None,
             header: String::new(),
+            auto_noselect_reason,
         };
         session.hashes.load(&session.db);
         session.classify();
@@ -209,6 +214,7 @@ impl TestmonSession {
             static_deselected: 0,
             shard_dir: None,
             header: format!("testmon: {why}"),
+            auto_noselect_reason: None,
         }
     }
 

@@ -777,6 +777,14 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         TestmonSession::start(&cli, &config, &py, site_packages)?
     };
     if let Some(tm) = testmon.as_mut() {
+        if cli.quiet > 0
+            && let Some(why) = tm.auto_noselect_reason
+        {
+            eprintln!(
+                "kyto: testmon is not deselecting anything because {why}; \
+                 add --testmon-forceselect to run only affected tests"
+            );
+        }
         tm.apply_selection(&mut discovery);
         tm.prioritize(&mut discovery);
     }
