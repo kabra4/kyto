@@ -568,3 +568,231 @@ class ChildWebhookTests(BaseWebhookTests):
         "expected native kyto run with unused pytest-testmon:\nSTDOUT:\n{stdout_tm}\nSTDERR:\n{stderr_tm}"
     );
 }
+
+/// Parametrize ids match pytest 9.2 byte for byte: `ascii_escaped` strings, Python float `str()`,
+/// duplicate suffixes (`7_0`, `<lambda>0`), long strings as `<argname><idx>`, enum/pattern/bytes
+/// ids, callable `ids=` falling back to the arg name, and lone surrogates (once invalid IPC JSON).
+/// Expected lists were taken from `pytest --collect-only -q` (pytest 9.2.0).
+#[test]
+fn parametrize_ids_match_pytest() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("pytest.ini"),
+        "[pytest]\nparametrize_long_str_id_strategy = short\n",
+    )
+    .unwrap();
+    fs::write(tmp.path().join("test_ids.py"), r###"import enum
+import re
+
+import pytest
+
+
+class Color(enum.Enum):
+    RED = 1
+
+
+def helper():
+    pass
+
+
+@pytest.mark.parametrize("v", ["²", "a\nb", "maps\\.com", "Kapa‘a", "\ud800", "plain"])
+def test_static_strings(v):
+    pass
+
+
+@pytest.mark.parametrize("v", ["1" * 101, "x" * 100])
+def test_long_static(v):
+    pass
+
+
+@pytest.mark.parametrize("v", ["111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111", "x"])
+def test_long_literal(v):
+    pass
+
+
+@pytest.mark.parametrize("v", [1.0, 1e16, 1.5e-5, 0.1, -2.5, 10**30, 0x10])
+def test_numbers(v):
+    pass
+
+
+@pytest.mark.parametrize("v", [1.0, 1e16, 1.5e-5, 0.1, -2.5, 0x10, 1_000])
+def test_static_numbers(v):
+    pass
+
+
+@pytest.mark.parametrize("v", [7, 7, "a", "a", "a0"])
+def test_dupes(v):
+    pass
+
+
+@pytest.mark.parametrize("v", [lambda: 1, lambda: 2])
+def test_lambdas(v):
+    pass
+
+
+@pytest.mark.parametrize("v", [Color.RED, re.compile("a\\.b"), b"\xc3\xb4", helper, 3j])
+def test_objects(v):
+    pass
+
+
+@pytest.mark.parametrize("a,b", [("x", 1), ("x", 1)], ids=["é", "é"])
+def test_explicit_ids(a, b):
+    pass
+
+
+@pytest.mark.parametrize("v", [pytest.param(1, id="ü"), pytest.param(2, id="ü")])
+def test_param_ids(v):
+    pass
+
+
+@pytest.mark.parametrize("v", [1, {"k": 1}], ids=lambda v: None if isinstance(v, dict) else f"n{v}")
+def test_callable_ids(v):
+    pass
+
+
+@pytest.fixture(params=[1, 1, "ß"])
+def fx(request):
+    return request.param
+
+
+def test_fixture_params(fx):
+    pass
+
+
+def pytest_generate_tests(metafunc):
+    if "dyn" in metafunc.fixturenames:
+        metafunc.parametrize("dyn", ["ä", "ä", None])
+
+
+def test_metafunc(dyn):
+    pass
+"###).unwrap();
+    fs::write(tmp.path().join("test_static_ids.py"), r###"import pytest
+
+
+@pytest.mark.parametrize("v", ["²", "a\nb", "maps\\.com", "plain", 1.0, 1e16, 1.5e-5, -2.5, 0x10, 7, 7])
+def test_static(v):
+    pass
+
+
+@pytest.mark.parametrize("a,b", [("x", 1), ("x", 1)], ids=["é", "é"])
+def test_static_explicit(a, b):
+    pass
+"###).unwrap();
+
+    let expected: Vec<&str> = [
+        r#"test_ids.py::test_static_strings[\xb2]"#,
+        r#"test_ids.py::test_static_strings[a\nb]"#,
+        r#"test_ids.py::test_static_strings[maps\\.com]"#,
+        r#"test_ids.py::test_static_strings[Kapa\u2018a]"#,
+        r#"test_ids.py::test_static_strings[\ud800]"#,
+        r#"test_ids.py::test_static_strings[plain]"#,
+        r#"test_ids.py::test_long_static[v0]"#,
+        r#"test_ids.py::test_long_static[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]"#,
+        r#"test_ids.py::test_long_literal[v0]"#,
+        r#"test_ids.py::test_long_literal[x]"#,
+        r#"test_ids.py::test_numbers[1.0]"#,
+        r#"test_ids.py::test_numbers[1e+16]"#,
+        r#"test_ids.py::test_numbers[1.5e-05]"#,
+        r#"test_ids.py::test_numbers[0.1]"#,
+        r#"test_ids.py::test_numbers[-2.5]"#,
+        r#"test_ids.py::test_numbers[1000000000000000000000000000000]"#,
+        r#"test_ids.py::test_numbers[16]"#,
+        r#"test_ids.py::test_static_numbers[1.0]"#,
+        r#"test_ids.py::test_static_numbers[1e+16]"#,
+        r#"test_ids.py::test_static_numbers[1.5e-05]"#,
+        r#"test_ids.py::test_static_numbers[0.1]"#,
+        r#"test_ids.py::test_static_numbers[-2.5]"#,
+        r#"test_ids.py::test_static_numbers[16]"#,
+        r#"test_ids.py::test_static_numbers[1000]"#,
+        r#"test_ids.py::test_dupes[7_0]"#,
+        r#"test_ids.py::test_dupes[7_1]"#,
+        r#"test_ids.py::test_dupes[a1]"#,
+        r#"test_ids.py::test_dupes[a2]"#,
+        r#"test_ids.py::test_dupes[a0]"#,
+        r#"test_ids.py::test_lambdas[<lambda>0]"#,
+        r#"test_ids.py::test_lambdas[<lambda>1]"#,
+        r#"test_ids.py::test_objects[Color.RED]"#,
+        r#"test_ids.py::test_objects[a\\.b]"#,
+        r#"test_ids.py::test_objects[\xc3\xb4]"#,
+        r#"test_ids.py::test_objects[helper]"#,
+        r#"test_ids.py::test_objects[3j]"#,
+        r#"test_ids.py::test_explicit_ids[\xe9_0]"#,
+        r#"test_ids.py::test_explicit_ids[\xe9_1]"#,
+        r#"test_ids.py::test_param_ids[\xfc0]"#,
+        r#"test_ids.py::test_param_ids[\xfc1]"#,
+        r#"test_ids.py::test_callable_ids[n1]"#,
+        r#"test_ids.py::test_callable_ids[v1]"#,
+        r#"test_ids.py::test_fixture_params[1_0]"#,
+        r#"test_ids.py::test_fixture_params[1_1]"#,
+        r#"test_ids.py::test_fixture_params[\xdf]"#,
+        r#"test_ids.py::test_metafunc[\xe4_0]"#,
+        r#"test_ids.py::test_metafunc[\xe4_1]"#,
+        r#"test_ids.py::test_metafunc[None]"#,
+        r#"test_static_ids.py::test_static[\xb2]"#,
+        r#"test_static_ids.py::test_static[a\nb]"#,
+        r#"test_static_ids.py::test_static[maps\\.com]"#,
+        r#"test_static_ids.py::test_static[plain]"#,
+        r#"test_static_ids.py::test_static[1.0]"#,
+        r#"test_static_ids.py::test_static[1e+16]"#,
+        r#"test_static_ids.py::test_static[1.5e-05]"#,
+        r#"test_static_ids.py::test_static[-2.5]"#,
+        r#"test_static_ids.py::test_static[16]"#,
+        r#"test_static_ids.py::test_static[7_0]"#,
+        r#"test_static_ids.py::test_static[7_1]"#,
+        r#"test_static_ids.py::test_static_explicit[\xe9_0]"#,
+        r#"test_static_ids.py::test_static_explicit[\xe9_1]"#,
+    ]
+    .to_vec();
+    // Twice: the second run reads static ids from the discovery cache.
+    for _ in 0..2 {
+        let out = Command::new(kyto_bin())
+            .args(["--color=no", "-p", "no:randomly", "--collect-only", "-q"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let got: Vec<&str> = stdout.lines().filter(|l| l.contains("::")).collect();
+        assert_eq!(got, expected, "STDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+    }
+}
+
+/// A test whose static id (from the discovery cache) does not match the id runtime collection
+/// builds is reported as an error under `-n`, never silently dropped. A stale cache written
+/// with the old parametrize-id rules once lost 13 ai-dispatcher tests without a word.
+#[test]
+fn scheduled_test_missing_at_runtime_is_an_error_not_silently_dropped() {
+    let tmp = temp_dir();
+    fs::write(
+        tmp.path().join("test_t.py"),
+        "import pytest\n\n\n@pytest.mark.parametrize(\"v\", [\"a\", \"b\"])\ndef test_p(v):\n    pass\n",
+    )
+    .unwrap();
+    let run = || {
+        let out = Command::new(kyto_bin())
+            .args(["--color=no", "-p", "no:randomly", "-n", "2"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        (out.status.code(), stdout)
+    };
+    let (code, stdout) = run();
+    assert_eq!(code, Some(0), "STDOUT:\n{stdout}");
+
+    // Make the cached static id disagree with what importing the module produces.
+    let cache = tmp.path().join(".kyto_cache/discovery.json");
+    let text = fs::read_to_string(&cache).unwrap();
+    assert!(text.contains(r#""static_param_ids":["a","b"]"#), "{text}");
+    fs::write(&cache, text.replace(r#"["a","b"]"#, r#"["zzz","b"]"#)).unwrap();
+
+    let (code, stdout) = run();
+    assert_ne!(code, Some(0), "STDOUT:\n{stdout}");
+    assert!(
+        stdout.contains("test_t.py::test_p[zzz]")
+            && stdout.contains("static and runtime test ids disagree")
+            && stdout.contains("1 error, 1 passed"),
+        "STDOUT:\n{stdout}"
+    );
+}

@@ -529,6 +529,8 @@ class _RunnerCommandsMixin:
                         kind=m.get("kind", "python_test"),
                     )
                     self._collected_modules_cache[rel_path] = {n.nodeid: n for n in nodes}
+                    if desel > 0:
+                        self._modules_with_deselection.add(rel_path)
                     total_deselected += desel
                     for n in nodes:
                         items_info.append(self._scheduled_item_info(n))
@@ -604,6 +606,7 @@ class _RunnerCommandsMixin:
                     )
                     self._collected_modules_cache[rel_path] = {n.nodeid: n for n in nodes}
                     if desel > 0:
+                        self._modules_with_deselection.add(rel_path)
                         module_deselected.append((rel_path, desel))
                 except BaseException as exc:
                     self._failed_modules_cache.add(rel_path)
@@ -622,6 +625,9 @@ class _RunnerCommandsMixin:
                         if nid in cmap:
                             nodes_to_run.append(cmap[nid])
                             break
+                    else:
+                        if mod_map is not None and rel_path not in self._modules_with_deselection:
+                            self.send(_missing_nodeid_record(nid))
 
         self._execute_node_list(nodes_to_run, skip_set, reruns, maxfail_rem, whole_session=False)
         if self.cov_tracer is not None:
@@ -965,3 +971,14 @@ def _hook_error_record(nodeid: str, msg: str, longrepr: str) -> Dict[str, Any]:
         "subtest_context": None,
         "subtest_passed_count": 0,
     }
+
+
+def _missing_nodeid_record(nodeid: str) -> Dict[str, Any]:
+    """A scheduled test that runtime collection did not produce. Reported, never silently dropped."""
+    msg = (
+        f"kyto scheduled {nodeid} from static discovery, but importing the module did not produce it "
+        "(static and runtime test ids disagree). Please report this as a kyto bug; `--no-cache` may help."
+    )
+    rec = _collect_result_record(nodeid, "error", msg, msg, None)
+    rec["event"] = "test_result"
+    return rec
