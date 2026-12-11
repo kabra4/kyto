@@ -1870,3 +1870,709 @@ print(hashlib.blake2b(payload, digest_size=16).hexdigest()[:8])
     assert_native(&out, &so, &se, 0);
     assert!(so.contains("8 passed"), "STDOUT:\n{so}\nSTDERR:\n{se}");
 }
+
+#[test]
+fn django_lazy_atomic_cached_testcase_and_savepoint_pool_sqlite() {
+    let Some(py) = find_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+
+    write(
+        d,
+        "manage.py",
+        "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'myproj.settings')\n",
+    );
+    write(
+        d,
+        "pytest.ini",
+        "[pytest]\nDJANGO_SETTINGS_MODULE = myproj.settings\n",
+    );
+    write(d, "myproj/__init__.py", "");
+    write(d, "myproj/urls.py", "urlpatterns = []\n");
+    write(
+        d,
+        "myproj/settings.py",
+        r#"import pathlib
+
+BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+SECRET_KEY = "not-a-secret"
+DEBUG = True
+INSTALLED_APPS = [
+    "django.contrib.contenttypes",
+    "polls",
+]
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(BASE_DIR / "default.sqlite3"),
+        "TEST": {"NAME": str(BASE_DIR / "test_default.sqlite3")},
+    },
+    "secondary": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(BASE_DIR / "secondary.sqlite3"),
+        "TEST": {"NAME": str(BASE_DIR / "test_secondary.sqlite3")},
+    },
+    "replica": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(BASE_DIR / "default.sqlite3"),
+        "TEST": {"MIRROR": "default"},
+    },
+}
+ROOT_URLCONF = "myproj.urls"
+USE_TZ = True
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
+"#,
+    );
+    write(d, "polls/__init__.py", "");
+    write(
+        d,
+        "polls/models.py",
+        r#"from django.db import models
+
+
+class Question(models.Model):
+    text = models.CharField(max_length=200)
+
+
+class Choice(models.Model):
+    question = models.ForeignKey(Question, on_delete=models.CASCADE)
+    label = models.CharField(max_length=200)
+"#,
+    );
+    write(d, "polls/migrations/__init__.py", "");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"from django.db import migrations, models
+import django.db.models.deletion
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.CreateModel(
+            name="Choice",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("label", models.CharField(max_length=200)),
+                (
+                    "question",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to="polls.question",
+                    ),
+                ),
+            ],
+        ),
+    ]
+"#,
+    );
+
+    write(
+        d,
+        "tests/test_tx_pool.py",
+        r#"import pytest
+from django.core import mail
+from django.db import ProgrammingError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase
+from django.test.testcases import DatabaseOperationForbidden
+from kyto_worker.django_tx_pool import get_tx_pool_stats, reset_tx_pool_stats
+from polls.models import Question
+
+_SNAP = {}
+
+
+def _delta(snap):
+    now = get_tx_pool_stats()
+    return {k: now[k] - snap[k] for k in now}
+
+
+@pytest.mark.django_db(databases=("default", "secondary"))
+def test_01_lazy_both_untouched():
+    reset_tx_pool_stats()
+    _SNAP["01"] = get_tx_pool_stats()
+    # Both aliases appear inside atomic blocks with autocommit=False without connecting/BEGIN.
+    assert connections["default"].in_atomic_block is True
+    assert connections["secondary"].in_atomic_block is True
+    assert transaction.get_autocommit("default") is False
+    assert transaction.get_autocommit("secondary") is False
+    # Register an on_commit callback without running any SQL; teardown must clear it.
+    transaction.on_commit(lambda: None, using="default")
+
+
+@pytest.mark.django_db(databases=("default", "secondary"))
+def test_02_lazy_only_default_materializes():
+    d = _delta(_SNAP["01"])
+    assert d["lazy_skipped"] == 2, d
+    assert d["outer_created"] == 0, d
+    assert d["cached_cls_hits"] == 1, d
+    # on_commit callback from test_01 was cleared cleanly.
+    assert connections["default"].run_on_commit == []
+
+    _SNAP["02"] = get_tx_pool_stats()
+    Question.objects.create(text="only-default")
+    assert Question.objects.count() == 1
+
+
+@pytest.mark.django_db(databases=("default", "secondary"))
+def test_03_pool_reused_and_secondary_still_lazy():
+    d = _delta(_SNAP["02"])
+    assert d["outer_created"] == 1, d
+    assert d["savepoint_reused"] == 1, d
+    assert d["lazy_skipped"] == 1, d  # secondary was never materialized!
+    assert d["cached_cls_hits"] == 1, d
+    assert Question.objects.count() == 0
+
+    _SNAP["03"] = get_tx_pool_stats()
+    Question.objects.create(text="pooled-write-2")
+    assert Question.objects.count() == 1
+
+
+@pytest.mark.django_db(databases=("default", "secondary"))
+def test_04_clean_skip_when_already_pooled_but_untouched():
+    d = _delta(_SNAP["03"])
+    assert d["outer_created"] == 0, d
+    assert d["savepoint_reused"] == 1, d
+    assert d["lazy_skipped"] == 1, d
+    _SNAP["04"] = get_tx_pool_stats()
+    # Mocked test: zero queries on both aliases!
+    assert connections["default"].in_atomic_block is True
+
+
+@pytest.mark.django_db(databases=("default", "secondary"))
+def test_05_verify_clean_skip_and_assert_num_queries_on_cold_alias(django_assert_num_queries):
+    d = _delta(_SNAP["04"])
+    assert d["clean_skipped"] == 1, d  # default was pooled & untouched -> 0 SQL!
+    assert d["lazy_skipped"] == 1, d   # secondary was unmaterialized -> 0 SQL!
+    assert d["savepoint_reused"] == 0, d
+
+    # First-ever query on cold lazy alias `secondary`: BEGIN + SAVEPOINT must NOT be counted!
+    with django_assert_num_queries(1, using="secondary"):
+        assert Question.objects.using("secondary").count() == 0
+
+    # Also verify execute_wrapper does not see internal setup SQL.
+    seen = []
+
+    def wrapper(execute, sql, params, many, context):
+        seen.append(sql)
+        return execute(sql, params, many, context)
+
+    with connections["secondary"].execute_wrapper(wrapper):
+        Question.objects.using("secondary").create(text="sec-row")
+    assert len(seen) == 1 and "INSERT" in seen[0].upper(), seen
+
+
+@pytest.mark.django_db
+def test_06_disallowed_db_blocked_and_nested_atomics(django_capture_on_commit_callbacks):
+    # `secondary` is NOT in default databases=("default",), so accessing it must be forbidden.
+    with pytest.raises(DatabaseOperationForbidden):
+        Question.objects.using("secondary").count()
+
+    # `durable=True` must be allowed inside the pooled testcase atomic.
+    with transaction.atomic(durable=True):
+        Question.objects.create(text="durable-ok")
+    assert Question.objects.filter(text="durable-ok").exists()
+
+    # Nested atomic rollback rolls back inner write AND its on_commit callback.
+    fired = []
+    with django_capture_on_commit_callbacks(execute=True) as callbacks:
+        try:
+            with transaction.atomic():
+                Question.objects.create(text="rolled-back")
+                transaction.on_commit(lambda: fired.append("inner"))
+                raise RuntimeError("boom")
+        except RuntimeError:
+            pass
+        transaction.on_commit(lambda: fired.append("outer"))
+    assert fired == ["outer"] and len(callbacks) == 1
+    assert not Question.objects.filter(text="rolled-back").exists()
+
+    # `atomic(savepoint=False)` error sets needs_rollback; teardown must recover cleanly.
+    try:
+        with transaction.atomic(savepoint=False):
+            raise ValueError("mark-needs-rollback")
+    except ValueError:
+        pass
+    assert connections["default"].needs_rollback is True
+
+
+@pytest.mark.django_db
+def test_07_recovered_after_needs_rollback_and_close_in_tx():
+    assert connections["default"].needs_rollback is False
+    assert Question.objects.count() == 0
+    # Closing a file-based SQLite connection inside atomic sets closed_in_transaction.
+    connection.close()
+    with pytest.raises(ProgrammingError):
+        Question.objects.count()
+
+
+@pytest.mark.django_db
+def test_08_recovered_after_connection_close_and_mirror_no_lock():
+    assert connections["default"].closed_in_transaction is False
+    Question.objects.create(text="after-close")
+    assert Question.objects.count() == 1
+
+
+@pytest.mark.django_db(databases=("replica",))
+def test_09_sqlite_mirror_does_not_lock():
+    # Switching to mirror pointing to the same SQLite file drains conflicting idle outer tx.
+    assert Question.objects.using("replica").count() == 0
+    Question.objects.using("replica").create(text="mirror-write")
+    assert Question.objects.using("replica").count() == 1
+
+
+@pytest.mark.django_db
+def test_10_mirror_write_rolled_back():
+    assert Question.objects.count() == 0
+
+
+class TestPooledWithSetUpTestData(TestCase):
+    databases = {"default", "secondary"}
+
+    @classmethod
+    def setUpTestData(cls):
+        cls._snap = get_tx_pool_stats()
+        Question.objects.create(text="cls-seed")
+
+    def test_a_writes_default_only(self):
+        Question.objects.create(text="from-a")
+        self.assertEqual(Question.objects.count(), 2)
+
+    def test_b_reuses_child_savepoint(self):
+        self.assertEqual(Question.objects.count(), 1)
+        Question.objects.create(text="from-b")
+        self.assertEqual(Question.objects.count(), 2)
+
+    def test_c_untouched_skips_sql(self):
+        self.assertTrue(connections["default"].in_atomic_block)
+        self.assertTrue(connections["secondary"].in_atomic_block)
+
+
+class TestPooledNoSetUpTestData(TestCase):
+    databases = {"default"}
+
+    def test_1(self):
+        # Previous TestCase class's setUpTestData was rolled back!
+        self.assertEqual(Question.objects.count(), 0)
+        Question.objects.create(text="no-setup-1")
+        self.assertEqual(Question.objects.count(), 1)
+
+    def test_2(self):
+        self.assertEqual(Question.objects.count(), 0)
+
+
+def test_11_plain_test_sees_not_in_atomic_block():
+    assert connections["default"].in_atomic_block is False
+    assert connections["default"].atomic_blocks == []
+
+
+@pytest.mark.django_db
+def test_13_time_zone_setting_changed_drains_and_recycles(settings):
+    Question.objects.create(text="tz-write")
+    settings.TIME_ZONE = "America/New_York"
+    assert Question.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_14_after_tz_override_still_clean(mailoutbox):
+    assert Question.objects.count() == 0
+    # Verify mailoutbox works cleanly with fast mailbox clearing.
+    mail.send_mail("s", "b", "a@example.com", ["c@example.com"])
+    assert len(mailoutbox) == 1
+
+
+def test_15_mailoutbox_cleared(mailoutbox):
+    assert mailoutbox == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_16_transactional_drains_pool_cleanly():
+    assert transaction.get_autocommit("default") is True
+    Question.objects.create(text="tx-real")
+    assert Question.objects.count() == 1
+
+
+class TestTransactionalAfterPool(TransactionTestCase):
+    def test_clean_after_tx(self):
+        self.assertEqual(Question.objects.count(), 0)
+"#,
+    );
+
+    // Run the main test suite!
+    let (out, so, se) = run_kyto(d, &py, &["tests/test_tx_pool.py"], &[]);
+    assert_native(&out, &so, &se, 0);
+    assert!(so.contains("21 passed"), "STDOUT:\n{so}\nSTDERR:\n{se}");
+
+    // Verify that right after a pooled `@pytest.mark.django_db` test (with NO transactional test
+    // reordered in between), a plain non-DB test sees `in_atomic_block is False`, AND an external
+    // `django_db_blocker.unblock()` drains the idle pooled outer transaction cleanly.
+    write(
+        d,
+        "tests/test_external_unblock_drain.py",
+        r#"import pytest
+from django.db import connections, transaction
+from kyto_worker.django_tx_pool import get_tx_pool_stats, reset_tx_pool_stats
+from polls.models import Question
+
+
+@pytest.mark.django_db
+def test_01_populate_idle_pool():
+    reset_tx_pool_stats()
+    Question.objects.create(text="pooled")
+    assert Question.objects.count() == 1
+
+
+def test_02_plain_sees_not_in_atomic_while_pool_idle():
+    assert connections["default"].in_atomic_block is False
+    assert connections["default"].atomic_blocks == []
+
+
+def test_03_external_unblock_drains_idle_pool(django_db_blocker):
+    before = get_tx_pool_stats()["pool_drained"]
+    with django_db_blocker.unblock():
+        assert transaction.get_autocommit("default") is True
+        assert Question.objects.count() == 0
+    assert get_tx_pool_stats()["pool_drained"] == before + 1
+"#,
+    );
+    let (out_u, so_u, se_u) = run_kyto(d, &py, &["tests/test_external_unblock_drain.py"], &[]);
+    assert_native(&out_u, &so_u, &se_u, 0);
+    assert!(
+        so_u.contains("3 passed"),
+        "STDOUT:\n{so_u}\nSTDERR:\n{se_u}"
+    );
+
+    // Also test deferred FK constraint failure at teardown + recovery in the next test,
+    // AND outer transaction recycling across > MAX_POOL_ROLLBACKS (48) dirty tests.
+    write(
+        d,
+        "tests/test_deferred_and_recycle.py",
+        r#"import pytest
+from django.db import connection
+from kyto_worker.django_tx_pool import MAX_POOL_ROLLBACKS, get_tx_pool_stats, reset_tx_pool_stats
+from polls.models import Question
+
+
+@pytest.mark.django_db
+def test_01_broken_deferred_fk_fails_at_teardown():
+    with connection.cursor() as cur:
+        cur.execute("PRAGMA defer_foreign_keys = ON")
+        cur.execute("INSERT INTO polls_choice (label, question_id) VALUES ('orphan', 99999)")
+
+
+@pytest.mark.django_db
+def test_02_next_test_clean_after_constraint_error():
+    assert Question.objects.count() == 0
+    with connection.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM polls_choice")
+        assert cur.fetchone()[0] == 0
+"#,
+    );
+    let (out2, so2, se2) = run_kyto(d, &py, &["tests/test_deferred_and_recycle.py"], &[]);
+    assert_native(&out2, &so2, &se2, 1);
+    assert!(
+        so2.contains("1 passed") && (so2.contains("1 error") || so2.contains("1 failed")),
+        "expected broken deferred FK test to fail/error at teardown and next test to pass.\nSTDOUT:\n{so2}\nSTDERR:\n{se2}"
+    );
+    assert!(
+        so2.contains("IntegrityError") || se2.contains("IntegrityError"),
+        "expected IntegrityError for broken deferred FK.\nSTDOUT:\n{so2}\nSTDERR:\n{se2}"
+    );
+
+    // Outer transaction recycle test (> MAX_POOL_ROLLBACKS dirty tests).
+    write(
+        d,
+        "tests/test_recycle.py",
+        r#"import pytest
+from kyto_worker.django_tx_pool import MAX_POOL_ROLLBACKS, get_tx_pool_stats, reset_tx_pool_stats
+from polls.models import Question
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("i", range(MAX_POOL_ROLLBACKS + 4))
+def test_recycle_many(i):
+    if i == 0:
+        reset_tx_pool_stats()
+    assert Question.objects.count() == 0
+    Question.objects.create(text=f"row-{i}")
+
+
+@pytest.mark.django_db
+def test_z_verify_recycled():
+    stats = get_tx_pool_stats()
+    assert stats["pool_recycled"] >= 1, stats
+    assert stats["outer_created"] >= 2, stats
+    assert stats["savepoint_reused"] >= MAX_POOL_ROLLBACKS - 1, stats
+    assert Question.objects.count() == 0
+"#,
+    );
+    let (out3, so3, se3) = run_kyto(d, &py, &["tests/test_recycle.py"], &[]);
+    assert_native(&out3, &so3, &se3, 0);
+    assert!(so3.contains("53 passed"), "STDOUT:\n{so3}\nSTDERR:\n{se3}");
+}
+
+#[test]
+fn django_lazy_atomic_and_pipelined_savepoint_pool_postgres() {
+    let Some(py) = find_postgres_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+
+    let pg_host = std::env::var("PGHOST").unwrap_or_else(|_| "localhost".to_string());
+    let pg_port = std::env::var("PGPORT").unwrap_or_else(|_| "5432".to_string());
+    let pg_user = std::env::var("PGUSER").unwrap_or_default();
+    let pg_pass = std::env::var("PGPASSWORD").unwrap_or_default();
+
+    write(
+        d,
+        "manage.py",
+        "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'myproj.settings')\n",
+    );
+    write(
+        d,
+        "pytest.ini",
+        "[pytest]\nDJANGO_SETTINGS_MODULE = myproj.settings\n",
+    );
+    write(d, "myproj/__init__.py", "");
+    write(
+        d,
+        "myproj/settings.py",
+        &format!(
+            r#"SECRET_KEY = "not-a-secret"
+DEBUG = True
+INSTALLED_APPS = [
+    "django.contrib.contenttypes",
+    "polls",
+]
+DATABASES = {{
+    "default": {{
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_pg_tx_pool_default",
+        "HOST": {pg_host:?},
+        "PORT": {pg_port:?},
+        "USER": {pg_user:?},
+        "PASSWORD": {pg_pass:?},
+    }},
+    "secondary": {{
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_pg_tx_pool_secondary",
+        "HOST": {pg_host:?},
+        "PORT": {pg_port:?},
+        "USER": {pg_user:?},
+        "PASSWORD": {pg_pass:?},
+    }},
+}}
+ROOT_URLCONF = "myproj.urls"
+USE_TZ = True
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
+"#
+        ),
+    );
+    write(d, "myproj/urls.py", "urlpatterns = []\n");
+    write(d, "polls/__init__.py", "");
+    write(
+        d,
+        "polls/models.py",
+        r#"from django.db import models
+
+
+class Question(models.Model):
+    text = models.CharField(max_length=200)
+
+
+class Choice(models.Model):
+    question = models.ForeignKey(Question, on_delete=models.CASCADE)
+    label = models.CharField(max_length=200)
+"#,
+    );
+    write(d, "polls/migrations/__init__.py", "");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"from django.db import migrations, models
+import django.db.models.deletion
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.CreateModel(
+            name="Choice",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("label", models.CharField(max_length=200)),
+                (
+                    "question",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to="polls.question",
+                    ),
+                ),
+            ],
+        ),
+    ]
+"#,
+    );
+
+    write(
+        d,
+        "tests/test_pg_tx_pool.py",
+        r#"import pytest
+from django.db import DatabaseError, connection, connections, transaction
+from django.test import TestCase
+from kyto_worker.django_tx_pool import get_tx_pool_stats, reset_tx_pool_stats
+from polls.models import Choice, Question
+
+_SNAP = {}
+
+
+def _delta(snap):
+    now = get_tx_pool_stats()
+    return {k: now[k] - snap[k] for k in now}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_01_pg_lazy_untouched_secondary(django_assert_num_queries):
+    reset_tx_pool_stats()
+    _SNAP["01"] = get_tx_pool_stats()
+    # First query on `default` must count exactly 1 query (BEGIN + SAVEPOINT hidden).
+    with django_assert_num_queries(1):
+        assert Question.objects.count() == 0
+    q = Question.objects.create(text="pg-1")
+    Choice.objects.create(question=q, label="c1")
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_02_pg_pipelined_rollback_and_lazy_secondary():
+    d = _delta(_SNAP["01"])
+    assert d["outer_created"] == 1, d
+    assert d["pipelined_pg_rollbacks"] == 1, d
+    assert d["savepoint_reused"] == 1, d
+    assert d["lazy_skipped"] == 1, d  # `secondary` never opened or began!
+    assert Question.objects.count() == 0
+    assert Choice.objects.count() == 0
+
+    _SNAP["02"] = get_tx_pool_stats()
+    # Trigger a raw SQL error so Postgres enters TBLOCK_SUBABORT (INERROR) while needs_rollback=False.
+    with pytest.raises(DatabaseError):
+        with connection.cursor() as cur:
+            cur.execute("SELECT 1 / 0")
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_03_pg_recovered_from_inerror():
+    d = _delta(_SNAP["02"])
+    assert d["outer_created"] == 0, d
+    assert d["savepoint_reused"] == 1, d
+    # Pipelined constraint check was skipped because tx was INERROR; recovered cleanly!
+    assert d["pipelined_pg_rollbacks"] == 0, d
+    assert Question.objects.count() == 0
+    Question.objects.create(text="after-inerror")
+    assert Question.objects.count() == 1
+
+
+class TestPgPooledClass(TestCase):
+    databases = "__all__"
+
+    @classmethod
+    def setUpTestData(cls):
+        Question.objects.create(text="pg-cls-seed")
+
+    def test_a(self):
+        self.assertEqual(Question.objects.count(), 1)
+        Question.objects.create(text="pg-a")
+        self.assertEqual(Question.objects.count(), 2)
+
+    def test_b(self):
+        self.assertEqual(Question.objects.count(), 1)
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_04_pg_after_testcase_class():
+    assert Question.objects.count() == 0
+    # Outer transaction stayed alive across TestCase class boundary (only 1 outer_created on default!).
+    stats = get_tx_pool_stats()
+    assert stats["outer_created"] == 1, stats
+    assert stats["pipelined_pg_rollbacks"] >= 4, stats
+
+
+@pytest.mark.django_db(transaction=True)
+def test_05_pg_transactional_drains_pool():
+    assert transaction.get_autocommit("default") is True
+    Question.objects.create(text="pg-tx")
+    assert Question.objects.count() == 1
+"#,
+    );
+
+    // Ensure cleanup of PG test DBs created by standard setup_databases (`test_kyto_pg_tx_pool_*`).
+    struct PgCleanup {
+        py: String,
+    }
+    impl Drop for PgCleanup {
+        fn drop(&mut self) {
+            let dbs = pg_query_kyto_dbs(&self.py, "%kyto_pg_tx_pool_%");
+            pg_drop_dbs(&self.py, &dbs);
+        }
+    }
+    let _guard = PgCleanup { py: py.clone() };
+
+    let (out, so, se) = run_kyto(d, &py, &["tests/test_pg_tx_pool.py"], &[]);
+    assert_native(&out, &so, &se, 0);
+    assert!(so.contains("7 passed"), "STDOUT:\n{so}\nSTDERR:\n{se}");
+
+    // Verify Postgres deferred FK violation is caught by pipelined `SET CONSTRAINTS ALL IMMEDIATE; ROLLBACK TO SAVEPOINT`
+    // and that the subsequent test recovers cleanly.
+    write(
+        d,
+        "tests/test_pg_deferred_fk.py",
+        r#"import pytest
+from django.db import connection
+from polls.models import Choice, Question
+
+
+@pytest.mark.django_db
+def test_01_pg_deferred_fk_violation():
+    with connection.cursor() as cur:
+        cur.execute("SET CONSTRAINTS ALL DEFERRED")
+        cur.execute("INSERT INTO polls_choice (label, question_id) VALUES ('bad', 999999)")
+
+
+@pytest.mark.django_db
+def test_02_pg_clean_after_fk_violation():
+    assert Question.objects.count() == 0
+    assert Choice.objects.count() == 0
+    q = Question.objects.create(text="healthy")
+    Choice.objects.create(question=q, label="ok")
+    assert Choice.objects.count() == 1
+"#,
+    );
+    let (out2, so2, se2) = run_kyto(d, &py, &["tests/test_pg_deferred_fk.py"], &[]);
+    assert_native(&out2, &so2, &se2, 1);
+    assert!(
+        so2.contains("1 passed") && (so2.contains("1 error") || so2.contains("1 failed")),
+        "STDOUT:\n{so2}\nSTDERR:\n{se2}"
+    );
+    assert!(
+        so2.contains("IntegrityError") || se2.contains("IntegrityError"),
+        "expected IntegrityError on PG deferred FK.\nSTDOUT:\n{so2}\nSTDERR:\n{se2}"
+    );
+}

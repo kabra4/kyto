@@ -179,6 +179,7 @@ class DjangoDbBlocker:
             )
         self._history: List[Any] = []
         self._real_ensure_connection: Any = None
+        self._on_external_unblock: Optional[Callable[[], None]] = None
 
     @property
     def _dj_db_wrapper(self) -> Any:
@@ -202,6 +203,14 @@ class DjangoDbBlocker:
 
     def unblock(self) -> _DatabaseBlockerContextManager:
         """Enable access to the Django database."""
+        self._save_active_wrapper()
+        self._dj_db_wrapper.ensure_connection = self._real_ensure_connection
+        if self._on_external_unblock is not None:
+            self._on_external_unblock()
+        return _DatabaseBlockerContextManager(self)
+
+    def _unblock_internal(self) -> _DatabaseBlockerContextManager:
+        """Enable DB access for internal TestCase/django_db lifecycle without draining pooled txs."""
         self._save_active_wrapper()
         self._dj_db_wrapper.ensure_connection = self._real_ensure_connection
         return _DatabaseBlockerContextManager(self)
@@ -423,9 +432,63 @@ class DjangoPlugin:
         self.opts = dict(opts or {})
         self.fast_db = bool(self.opts.get("fast_db"))
         self.blocker = DjangoDbBlocker(_ispytest=True)
+        self.blocker._on_external_unblock = self._drain_idle_tx_pool
         self.report_header: List[str] = []
         self.db_state: Optional[_DbState] = None
         self._base_db_names: Dict[str, str] = {}
+        self._tx_pool_installed: bool = False
+        self._django_configured: bool = False
+        self._sites_installed: Optional[bool] = None
+        self._site_model: Any = None
+        self._mail_mod: Any = None
+
+    def _drain_idle_tx_pool(self) -> None:
+        if self._tx_pool_installed:
+            from kyto_worker.django_tx_pool import get_tx_pool
+
+            get_tx_pool().drain_idle()
+
+    def _drain_all_tx_pool(self) -> None:
+        if self._tx_pool_installed:
+            from kyto_worker.django_tx_pool import get_tx_pool
+
+            get_tx_pool().drain_all()
+
+    def _ensure_tx_pool_installed(self) -> None:
+        if not self._tx_pool_installed:
+            from kyto_worker.django_tx_pool import install_django_tx_pool
+
+            install_django_tx_pool(self)
+            self._tx_pool_installed = True
+
+    def _refresh_sites_cache(self) -> None:
+        from django.conf import settings as dj_settings
+
+        installed = "django.contrib.sites" in dj_settings.INSTALLED_APPS
+        self._sites_installed = installed
+        if installed:
+            from django.contrib.sites.models import Site
+
+            self._site_model = Site
+        else:
+            self._site_model = None
+
+    def _clear_site_cache_fast(self) -> None:
+        if self._sites_installed is None:
+            self._refresh_sites_cache()
+        if self._sites_installed:
+            self._site_model.objects.clear_cache()
+
+    def _clear_mailbox_fast(self) -> None:
+        mail = self._mail_mod
+        if mail is None:
+            from django.core import mail as dj_mail
+
+            self._mail_mod = dj_mail
+            mail = dj_mail
+        outbox = getattr(mail, "outbox", None)
+        if outbox:
+            outbox.clear()
 
     def _snapshot_base_db_names(self) -> None:
         if self._base_db_names:
@@ -530,6 +593,9 @@ class DjangoPlugin:
 
         if not django.apps.apps.ready:
             django.setup()
+        self._django_configured = True
+        self._refresh_sites_cache()
+        self._ensure_tx_pool_installed()
         if not getattr(self, "_blocked", False):
             self.blocker.block()
             self._blocked = True
@@ -539,14 +605,23 @@ class DjangoPlugin:
             install_dirty_table_flush(self)
 
     def pytest_unconfigure(self, config: Any) -> None:
-        if self.fast_db:
-            from kyto_worker.django_dirty_flush import uninstall_dirty_table_flush
-
-            uninstall_dirty_table_flush()
         if getattr(self, "_blocked", False):
             while self.blocker.is_active:
                 self.blocker.restore()
             self._blocked = False
+        if self._tx_pool_installed:
+            from kyto_worker.django_tx_pool import uninstall_django_tx_pool
+
+            uninstall_django_tx_pool()
+            self._tx_pool_installed = False
+        if self.fast_db:
+            from kyto_worker.django_dirty_flush import uninstall_dirty_table_flush
+
+            uninstall_dirty_table_flush()
+        self._django_configured = False
+        self._sites_installed = None
+        self._site_model = None
+        self._mail_mod = None
 
     # ---- Hooks ----
 
@@ -611,7 +686,12 @@ class DjangoPlugin:
         if cls.databases:
             runner.resolve_fixture("django_db_setup", node, requesting_scope="class")
             self.ensure_databases(node)
-            self.blocker.unblock()
+            self._ensure_tx_pool_installed()
+            from django.test import TestCase
+
+            if not issubclass(cls, TestCase):
+                self._drain_all_tx_pool()
+            self.blocker._unblock_internal()
             entry.finalizers.append(self.blocker.restore)
         # Added before `setUpClass`'s own entry, so it is torn down after `tearDownClass`.
         runner.scope_entries["class"].setdefault(cls_key, []).append(entry)
@@ -803,6 +883,7 @@ class DjangoPlugin:
                     )
                 plugin.db_state = state
                 yield
+                plugin._drain_all_tx_pool()
                 plugin.db_state = None
                 invalidate_metadata_cache()
                 with django_db_blocker.unblock():
@@ -842,6 +923,7 @@ class DjangoPlugin:
             state.serialized |= set(serialized_aliases)
             plugin.db_state = state
             yield
+            plugin._drain_all_tx_pool()
             plugin.db_state = None
             if not django_db_keepdb:
                 with django_db_blocker.unblock():
@@ -876,44 +958,62 @@ class DjangoPlugin:
             serialized_rollback = serialized_rollback or ("django_db_serialized_rollback" in fixturenames)
 
             plugin.ensure_databases(request.node)
-            with django_db_blocker.unblock():
-                import django.db
-                import django.test
+            plugin._ensure_tx_pool_installed()
+            from django.db import connections
+            from kyto_worker.django_tx_pool import get_tx_pool
 
-                test_case_class = django.test.TransactionTestCase if transactional else django.test.TestCase
-                _reset_sequences = reset_sequences
-                _serialized_rollback = serialized_rollback
-                _databases = databases
-                _available_apps = available_apps
-
-                class PytestDjangoTestCase(test_case_class):  # type: ignore[misc,valid-type]
-                    reset_sequences = _reset_sequences
-                    serialized_rollback = _serialized_rollback
-                    if _databases is not None:
-                        databases = _databases
-                    if _available_apps is not None:
-                        available_apps = _available_apps
-
-                    # `TestCase.setUpClass` would open class-wide atomics; one test needs just one.
-                    if not transactional:
-
-                        @classmethod
-                        def setUpClass(cls) -> None:
-                            super(django.test.TestCase, cls).setUpClass()
-
-                        @classmethod
-                        def tearDownClass(cls) -> None:
-                            super(django.test.TestCase, cls).tearDownClass()
-
-                PytestDjangoTestCase.setUpClass()
-                test_case = PytestDjangoTestCase(methodName="__init__")
-                # Django 6+ may already run `_pre_setup` from `setUpClass`.
-                if not getattr(PytestDjangoTestCase, "_pre_setup_ran_eagerly", False):
-                    test_case._pre_setup()
-                yield
-                test_case._post_teardown()
-                PytestDjangoTestCase.tearDownClass()
-                PytestDjangoTestCase.doClassCleanups()
+            pool = get_tx_pool()
+            if transactional:
+                pool.drain_all()
+                with django_db_blocker._unblock_internal():
+                    entry = pool.get_cached_pytest_test_case(
+                        transactional=True,
+                        reset_sequences=reset_sequences,
+                        serialized_rollback=serialized_rollback,
+                        databases=databases,
+                        available_apps=available_apps,
+                    )
+                    with entry.guard_disallowed_databases():
+                        test_case = entry.instance
+                        test_case._pre_setup()
+                        try:
+                            yield
+                        finally:
+                            test_case._post_teardown()
+            else:
+                with django_db_blocker._unblock_internal():
+                    entry = pool.get_cached_pytest_test_case(
+                        transactional=False,
+                        reset_sequences=reset_sequences,
+                        serialized_rollback=serialized_rollback,
+                        databases=databases,
+                        available_apps=available_apps,
+                    )
+                    if available_apps is not None or not entry.supports_transactions:
+                        if available_apps is not None:
+                            pool.drain_all()
+                        with entry.guard_disallowed_databases():
+                            test_case = entry.instance
+                            test_case._pre_setup()
+                            try:
+                                yield
+                            finally:
+                                test_case._post_teardown()
+                    else:
+                        with entry.guard_disallowed_databases():
+                            for db_name in entry.non_mirror_names:
+                                qlog = connections[db_name].queries_log
+                                if qlog:
+                                    qlog.clear()
+                            atomics = pool.enter_atomics(entry.all_db_names)
+                            try:
+                                yield
+                            finally:
+                                pool.rollback_atomics(
+                                    entry.all_db_names,
+                                    atomics,
+                                    check_constraints=True,
+                                )
 
         def db(_django_db_helper):
             """Require a django test database (each test runs in a transaction that is rolled back)."""
@@ -932,12 +1032,14 @@ class DjangoPlugin:
         # and `_template_string_if_invalid_marker`, in that order), merged into one fixture.
 
         def _django_autouse(request: _FixtureRequest):
-            if not django_settings_is_configured():
-                yield
-                return
+            if not plugin._django_configured:
+                if not django_settings_is_configured():
+                    yield
+                    return
+                plugin._django_configured = True
             node = request.node
-            _clear_mailbox()
-            _clear_site_cache()
+            plugin._clear_mailbox_fast()
+            plugin._clear_site_cache_fast()
             if node.get_closest_marker("django_db"):
                 request.getfixturevalue("_django_db_helper")
             if node.get_closest_marker("django_isolate_apps"):
@@ -1024,7 +1126,7 @@ class DjangoPlugin:
         # Mail
 
         def _dj_autoclear_mailbox():
-            _clear_mailbox()
+            plugin._clear_mailbox_fast()
 
         def django_mail_dnsname():
             """Return server dns name for using in email messages."""
@@ -1363,22 +1465,6 @@ def _set_suffix_to_test_databases(suffix: str) -> None:
             continue
         db_settings.setdefault("TEST", {})
         db_settings["TEST"]["NAME"] = f"{test_name}_{suffix}"
-
-
-def _clear_mailbox() -> None:
-    from django.core import mail
-
-    if hasattr(mail, "outbox"):
-        mail.outbox.clear()
-
-
-def _clear_site_cache() -> None:
-    from django.conf import settings as dj_settings
-
-    if "django.contrib.sites" in dj_settings.INSTALLED_APPS:
-        from django.contrib.sites.models import Site
-
-        Site.objects.clear_cache()
 
 
 @contextlib.contextmanager
