@@ -223,6 +223,11 @@ class _LazyAtomicLease:
         saved_commit_on_exit = conn.commit_on_exit
         saved_needs_rollback = conn.needs_rollback
         saved_rollback_exc = getattr(conn, "rollback_exc", None)
+        # Django's connect() empties these when it opens a closed connection; a lazy lease
+        # may already hold atomic() blocks, savepoints and on_commit callbacks.
+        saved_atomic_blocks = list(conn.atomic_blocks)
+        saved_savepoint_ids = list(conn.savepoint_ids)
+        saved_run_on_commit = list(conn.run_on_commit)
         try:
             conn.force_debug_cursor = False
             conn.execute_wrappers = []
@@ -233,6 +238,7 @@ class _LazyAtomicLease:
             conn.in_atomic_block = False
             conn.autocommit = self.prev_autocommit
             _ORIG_ENSURE_CONNECTION(conn)
+            _restore_tx_lists(conn, saved_atomic_blocks, saved_savepoint_ids, saved_run_on_commit)
             conn.set_autocommit(False, force_begin_transaction_with_broken_autocommit=True)
             # SQLite's `_savepoint_allowed()` requires `conn.in_atomic_block == True`.
             conn.in_atomic_block = saved_in_atomic
@@ -265,6 +271,7 @@ class _LazyAtomicLease:
             conn.needs_rollback = saved_needs_rollback
             if hasattr(conn, "rollback_exc"):
                 conn.rollback_exc = saved_rollback_exc
+            _restore_tx_lists(conn, saved_atomic_blocks, saved_savepoint_ids, saved_run_on_commit)
             if not self.materialized:
                 conn.autocommit = False
             raise
@@ -1347,3 +1354,10 @@ def uninstall_django_tx_pool() -> None:
         _ORIGINALS.clear()
         _WRAPPED_ENSURE_CONNECTION = None
         _INSTALLED = False
+
+
+def _restore_tx_lists(conn: Any, atomic_blocks: list, savepoint_ids: list, run_on_commit: list) -> None:
+    """Put back the transaction bookkeeping lists Django's connect() resets."""
+    conn.atomic_blocks[:] = atomic_blocks
+    conn.savepoint_ids[:] = savepoint_ids
+    conn.run_on_commit[:] = run_on_commit

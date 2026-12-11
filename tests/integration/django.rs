@@ -2322,6 +2322,86 @@ def test_z_verify_recycled():
     let (out3, so3, se3) = run_kyto(d, &py, &["tests/test_recycle.py"], &[]);
     assert_native(&out3, &so3, &se3, 0);
     assert!(so3.contains("53 passed"), "STDOUT:\n{so3}\nSTDERR:\n{se3}");
+
+    // A test whose first query runs inside atomic() on a connection that an earlier
+    // transactional test closed. Django's connect() resets atomic_blocks, savepoint_ids and
+    // run_on_commit; the lazy lease must put them back. Each file is its own batch on the one
+    // worker, so the transactional test (sorted last in its batch) runs right before them.
+    write(
+        d,
+        "tests/test_reconnect_a.py",
+        r#"import pytest
+from polls.models import Question
+
+
+@pytest.mark.django_db(transaction=True)
+def test_transactional_teardown_closes_connections():
+    assert Question.objects.count() == 0
+"#,
+    );
+    write(
+        d,
+        "tests/test_reconnect_b.py",
+        r#"import pytest
+from django.db import connection, transaction
+from polls.models import Question
+
+
+@pytest.mark.django_db
+def test_first_query_inside_atomic_reconnects():
+    calls = []
+    with transaction.atomic(savepoint=False):
+        transaction.on_commit(lambda: calls.append(1))
+        Question.objects.bulk_create([Question(text="a"), Question(text="b")])
+    assert Question.objects.count() == 2
+    assert calls == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_transactional_again():
+    assert Question.objects.count() == 0
+"#,
+    );
+    write(
+        d,
+        "tests/test_reconnect_c.py",
+        r#"import pytest
+from django.db import transaction
+from polls.models import Question
+
+
+@pytest.mark.django_db
+def test_nested_savepoint_after_reconnect():
+    with transaction.atomic(savepoint=False):
+        Question.objects.create(text="outer")
+        with transaction.atomic():
+            Question.objects.create(text="inner")
+    assert Question.objects.count() == 2
+
+
+@pytest.mark.django_db
+def test_next_test_is_clean():
+    assert Question.objects.count() == 0
+"#,
+    );
+    let (out4, so4, se4) = run_kyto(
+        d,
+        &py,
+        &[
+            "tests/test_reconnect_a.py",
+            "tests/test_reconnect_b.py",
+            "tests/test_reconnect_c.py",
+            "-n",
+            "1",
+            "--dist",
+            "loadfile",
+            "-p",
+            "no:randomly",
+        ],
+        &[],
+    );
+    assert_native(&out4, &so4, &se4, 0);
+    assert!(so4.contains("5 passed"), "STDOUT:\n{so4}\nSTDERR:\n{se4}");
 }
 
 #[test]
@@ -2578,6 +2658,86 @@ def test_02_pg_clean_after_fk_violation():
         so2.contains("IntegrityError") || se2.contains("IntegrityError"),
         "expected IntegrityError on PG deferred FK.\nSTDOUT:\n{so2}\nSTDERR:\n{se2}"
     );
+
+    // A test whose first query runs inside atomic() on a connection that an earlier
+    // transactional test closed. Django's connect() resets atomic_blocks, savepoint_ids and
+    // run_on_commit; the lazy lease must put them back. Each file is its own batch on the one
+    // worker, so the transactional test (sorted last in its batch) runs right before them.
+    write(
+        d,
+        "tests/test_reconnect_a.py",
+        r#"import pytest
+from polls.models import Question
+
+
+@pytest.mark.django_db(transaction=True)
+def test_transactional_teardown_closes_connections():
+    assert Question.objects.count() == 0
+"#,
+    );
+    write(
+        d,
+        "tests/test_reconnect_b.py",
+        r#"import pytest
+from django.db import connection, transaction
+from polls.models import Question
+
+
+@pytest.mark.django_db
+def test_first_query_inside_atomic_reconnects():
+    calls = []
+    with transaction.atomic(savepoint=False):
+        transaction.on_commit(lambda: calls.append(1))
+        Question.objects.bulk_create([Question(text="a"), Question(text="b")])
+    assert Question.objects.count() == 2
+    assert calls == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_transactional_again():
+    assert Question.objects.count() == 0
+"#,
+    );
+    write(
+        d,
+        "tests/test_reconnect_c.py",
+        r#"import pytest
+from django.db import transaction
+from polls.models import Question
+
+
+@pytest.mark.django_db
+def test_nested_savepoint_after_reconnect():
+    with transaction.atomic(savepoint=False):
+        Question.objects.create(text="outer")
+        with transaction.atomic():
+            Question.objects.create(text="inner")
+    assert Question.objects.count() == 2
+
+
+@pytest.mark.django_db
+def test_next_test_is_clean():
+    assert Question.objects.count() == 0
+"#,
+    );
+    let (out3, so3, se3) = run_kyto(
+        d,
+        &py,
+        &[
+            "tests/test_reconnect_a.py",
+            "tests/test_reconnect_b.py",
+            "tests/test_reconnect_c.py",
+            "-n",
+            "1",
+            "--dist",
+            "loadfile",
+            "-p",
+            "no:randomly",
+        ],
+        &[],
+    );
+    assert_native(&out3, &so3, &se3, 0);
+    assert!(so3.contains("5 passed"), "STDOUT:\n{so3}\nSTDERR:\n{se3}");
 }
 
 #[test]
