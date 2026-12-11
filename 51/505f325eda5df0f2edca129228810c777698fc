@@ -1,0 +1,115 @@
+src/python/kyto_worker/runner_init.py
+  s_083d5794dcda23::t_5fc15f547928ea 244-245,285-288,295,298-299,301-302,474
+src/python/kyto_worker/django_plugin.py
+  s_083d5794dcda23::t_5fc15f547928ea 434-435,584-587,598-601,607-610,618,621,635,638,655-656,873-876,884,887
+src/cache.rs
+  s_083d5794dcda23::t_5fc15f547928ea 178-181
+src/worker/config.rs
+  s_083d5794dcda23::t_5fc15f547928ea 67-72,224-226
+tests/integration/xdist_scheduling.rs
+  s_083d5794dcda23::t_5fc15f547928ea 1356-1359,1405-1407,1425-1428,1614-1616
+src/cli/args.rs
+  s_083d5794dcda23::t_5fc15f547928ea 152-153,161-168,364-395,760,773-776,943-955
+  s_083d5794dcda23::t_a9f3dda0933d10 956
+src/config/toml_format.rs
+  s_083d5794dcda23::t_5fc15f547928ea 279-281
+src/coverage/model.rs
+  s_083d5794dcda23::t_5fc15f547928ea 4,69-70,98-99
+src/worker/mod.rs
+  s_083d5794dcda23::t_5fc15f547928ea 8,24
+tests/integration/main.rs
+  s_083d5794dcda23::t_5fc15f547928ea 31
+src/testmon/mod.rs
+  s_083d5794dcda23::t_5fc15f547928ea 1-577
+README.md
+  s_083d5794dcda23::t_5fc15f547928ea 31,120-121,139-140,162-163,183,238,305
+tests/integration/django.rs
+  s_083d5794dcda23::t_5fc15f547928ea 672-676,792,1142-1143,1851-1853,2582-3373
+src/fallback/plugins.rs
+  s_083d5794dcda23::t_5fc15f547928ea 130-133,364-365
+src/worker/process.rs
+  s_083d5794dcda23::t_5fc15f547928ea 203,226,249,286,301-307,341-343
+src/coverage/collect.rs
+  s_083d5794dcda23::t_5fc15f547928ea 7,212-253,258-281
+  s_083d5794dcda23::t_9ee795d56a003f 282
+src/python/kyto_worker/runner.py
+  s_083d5794dcda23::t_5fc15f547928ea 123-126
+src/worker/results.rs
+  s_083d5794dcda23::t_5fc15f547928ea 49-54
+src/python/kyto_worker/django_fast_db.py
+  s_083d5794dcda23::t_5fc15f547928ea 232,339-389,787-788,790-797,803-804
+tests/integration/regressions.rs
+  s_083d5794dcda23::t_5fc15f547928ea 494-499,537,542,552-556
+src/python/kyto_worker/cov_tracer.py
+  s_083d5794dcda23::t_5fc15f547928ea 17-19,23-24,28,31,35-36,49,67-165,168-179,181,193-195,200-201,203-206,208-221,223-233,261-444,446,456,465-488,499,501,508,529-534,553,558
+src/fallback/delegate.rs
+  s_083d5794dcda23::t_5fc15f547928ea 45-46,256-259
+tests/integration/runner.rs
+  s_083d5794dcda23::t_5fc15f547928ea 361-364,370-373,408-411,413-432
+src/config/ini_format.rs
+  s_083d5794dcda23::t_5fc15f547928ea 306-308
+src/fallback/checks.rs
+  s_083d5794dcda23::t_5fc15f547928ea 100-109,664,666-667,674,682-691,693-698
+src/coverage/report_files.rs
+  s_083d5794dcda23::t_5fc15f547928ea 89,99-107,117,192-211,213,222-223
+src/worker/script.rs
+  s_083d5794dcda23::t_5fc15f547928ea 37
+src/testmon/blocks.rs
+  s_083d5794dcda23::t_5fc15f547928ea 1-303
+src/python/kyto_worker/runner_execute.py
+  s_083d5794dcda23::t_5fc15f547928ea 541-542,562-563,580-581,858-859,897-898,953-954
+src/coverage/mod.rs
+  s_083d5794dcda23::t_5fc15f547928ea 12,18,38-39,93,114-118,135,139,146-155,168,189
+src/worker/schedule.rs
+  s_083d5794dcda23::t_5fc15f547928ea 89-92,706,765-770,943,948,997,1325-1326,1333-1334,1341-1342,1354-1359,1363-1374,1379-1380,1388-1391,1434-1437,1451-1454,1485,1544-1547
+tests/integration/conftest_hooks.rs
+  s_083d5794dcda23::t_5fc15f547928ea 838-839,1094-1097
+docs/plugin-roadmap.md
+  s_083d5794dcda23::t_5fc15f547928ea 5
+src/protocol.rs
+  s_083d5794dcda23::t_5fc15f547928ea 46-47,50-61,229-237
+src/python/kyto_worker/django_fast_pg.py
+  s_083d5794dcda23::t_5fc15f547928ea 1-256
+src/python/kyto_worker/runner_collect.py
+  s_083d5794dcda23::t_5fc15f547928ea 244-246,304-306,592
+  s_083d5794dcda23::t_a6020362201015 593-594
+src/testmon/store.rs
+  s_083d5794dcda23::t_5fc15f547928ea 1-263
+src/python/kyto_worker/runner_commands.py
+  s_083d5794dcda23::t_5fc15f547928ea 211-213,228-229,855
+src/worker/fast_pg.rs
+  s_083d5794dcda23::t_5fc15f547928ea 1-979
+src/worker/pool.rs
+  s_083d5794dcda23::t_5fc15f547928ea 406-407,646-648,891-892,1409-1466,1724,1814-1815,1895-1900,2195-2197
+tests/integration/testmon.rs
+  s_083d5794dcda23::t_230082cb54a846 327-329,332
+  s_083d5794dcda23::t_5fc15f547928ea 1-326,330-331,333-492
+src/config/options.rs
+  s_083d5794dcda23::t_5fc15f547928ea 65,133
+src/run/mod.rs
+  s_083d5794dcda23::t_5fc15f547928ea 48,107-113,373,450-457,763-784,875-879,893-897,900-901,945,947-953,964-985,1023-1026,1053,1182-1210,1257-1262
+src/discover/parse.rs
+  s_083d5794dcda23::t_5fc15f547928ea 517-519,522,557
+src/run/addopts.rs
+  s_083d5794dcda23::t_5fc15f547928ea 125,329-340,404-431,1205,1212-1218,1221-1226,1229,1233,1238,1243,1248,1253,1256-1289
+src/lib.rs
+  s_083d5794dcda23::t_5fc15f547928ea 14
+src/python/kyto_worker/plugins.py
+  s_083d5794dcda23::t_5fc15f547928ea 41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "51505f325eda5df0f2edca129228810c777698fc",
+  "prompts": {},
+  "sessions": {
+    "s_083d5794dcda23": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a263e8-bb92-7412-aa33-a166499e9a5a",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
