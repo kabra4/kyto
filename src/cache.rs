@@ -9,7 +9,7 @@ use crate::discover::FileDiscovery;
 use crate::protocol::TestResultRecord;
 
 pub const CACHE_DIR_NAME: &str = ".kyto_cache";
-const DISCOVERY_SCHEMA_VERSION: u32 = 11;
+const DISCOVERY_SCHEMA_VERSION: u32 = 12;
 const REWRITE_SCHEMA_VERSION: u32 = 2;
 const TIMINGS_SCHEMA_VERSION: u32 = 1;
 /// Exponential moving average weight for newly observed durations (`0.7 * new + 0.3 * prev`).

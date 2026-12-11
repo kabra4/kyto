@@ -661,6 +661,57 @@ mod tests {
     }
 
     #[test]
+    fn pytest_celery_and_docker_tools_stay_dormant_until_used() {
+        assert_eq!(classify_plugin("celery", "pytest-celery"), PluginTier::Dormant);
+        assert_eq!(
+            classify_plugin("docker_tools", "pytest-docker-tools"),
+            PluginTier::Dormant
+        );
+
+        let cli = Cli::parse_from_with_extra_args(&["kyto".to_string()]).unwrap();
+        let cfg = KytoConfig::default();
+        let pctx = PluginContext::default();
+        let scan = PluginScanResult {
+            installed: vec![
+                InstalledPlugin {
+                    entry_point: "celery".into(),
+                    value: "pytest_celery.plugin".into(),
+                    dist_name: "pytest-celery".into(),
+                },
+                InstalledPlugin {
+                    entry_point: "docker_tools".into(),
+                    value: "pytest_docker_tools.plugin".into(),
+                    dist_name: "pytest-docker-tools".into(),
+                },
+            ],
+            site_packages: Vec::new(),
+            pytest_detected: true,
+        };
+
+        // Installed but unused (tms/api): no fallback, even when the app imports celery.
+        assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
+        let mut signals = DiscoveryFallbackSignals::default();
+        signals.imports.insert("celery".into());
+        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
+
+        for (fixture, plugin) in [
+            ("celery_worker", "celery"),
+            ("default_redis_broker", "celery"),
+            ("docker_client", "docker"),
+        ] {
+            let mut signals = DiscoveryFallbackSignals::default();
+            signals.requested_fixtures.insert(fixture.into());
+            let reason = check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan)
+                .unwrap_or_else(|| panic!("{fixture} should trigger fallback"));
+            assert!(reason.detail.contains(plugin), "{fixture}: {reason}");
+        }
+
+        let mut signals = DiscoveryFallbackSignals::default();
+        signals.imports.insert("pytest_docker_tools".into());
+        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_some());
+    }
+
+    #[test]
     fn pytest_testmon_is_native_while_tmnet_falls_back() {
         assert_eq!(
             classify_plugin("testmon", "pytest-testmon"),

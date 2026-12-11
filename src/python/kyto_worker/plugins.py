@@ -58,6 +58,8 @@ _KYTO_DORMANT_PLUGINS = frozenset({
     "benchmark", "pytest-benchmark",
     "playwright", "pytest-playwright",
     "platformdirs",
+    "celery", "pytest-celery",
+    "docker-tools", "pytest-docker-tools",
 })
 
 

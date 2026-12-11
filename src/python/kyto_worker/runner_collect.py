@@ -334,15 +334,19 @@ class _RunnerCollectMixin:
         for aname, obj in vars(mod).items():
             if _extract_fixture_def(aname, obj, 0) is not None:
                 continue
-            if inspect.isfunction(obj) and getattr(obj, "__module__", None) == mod.__name__:
+            # Like pytest, imported test functions and classes count too (by the name they
+            # have here); helpers that don't match the test patterns are skipped below.
+            if inspect.isfunction(obj):
                 base = f"{rel_path}::{aname}"
                 if allowed_set is None or base in allowed_set:
                     if aname.startswith("test_") or (allowed_set is not None and base in allowed_set):
                         raw_targets.append((base, None, aname, obj, False, False))
-            elif inspect.isclass(obj) and getattr(obj, "__module__", None) == mod.__name__:
+            elif inspect.isclass(obj):
                 if getattr(obj, "__test__", True) is False:
                     continue
                 is_ut = _is_unittest_subclass(obj)
+                if obj.__module__ != mod.__name__ and not (is_ut or aname.startswith("Test")):
+                    continue
                 if not is_ut and "__init__" in vars(obj):
                     continue
                 seen_methods: set = set()

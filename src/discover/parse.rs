@@ -220,7 +220,8 @@ pub fn parse_file_discovery(
                             | "pytest_runtest_teardown"
                             | "pytest_runtest_logstart"
                             | "pytest_runtest_logfinish"
-                            | "pytest_recording_configure" => {}
+                            | "pytest_recording_configure"
+                            | "pytest_configure_node" => {}
                             _ => {
                                 if !unsupported_hooks.contains(hname) {
                                     unsupported_hooks.push(hname.clone());
@@ -546,6 +547,12 @@ fn stmt_has_dynamic_tests(
                 other => stmt_has_dynamic_tests(other, class_globs, func_globs, true),
             })
         }
+        // pytest also collects test classes/functions a module imports by name
+        // (`from tests.x import TestFoo` runs TestFoo's tests again here).
+        Stmt::ImportFrom(imp) if !nested => imp.names.iter().any(|alias| {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+            name != "*" && (class_globs.is_match(name) || func_globs.is_match(name))
+        }),
         Stmt::Expr(e) => expr_has_dynamic_mutation(&e.value),
         Stmt::Assign(a) => {
             a.targets.iter().any(|t| match t {

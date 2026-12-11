@@ -27,6 +27,7 @@ pub const SUPPORTED_PYTEST_HOOKS: &[&str] = &[
     "pytest_terminal_summary",
     "pytest_ignore_collect",
     "pytest_recording_configure",
+    "pytest_configure_node",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
