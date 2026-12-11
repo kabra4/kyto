@@ -1,0 +1,61 @@
+tests/integration/socket.rs
+  s_caa61191de8ff9::t_bf6d104f663e37 1-271
+  s_caa61191de8ff9::t_7a8d03cf8aad3c 272-276
+src/python/kyto_worker/socket_plugin.py
+  s_caa61191de8ff9::t_3bad8155c60031 1-139
+  s_caa61191de8ff9::t_1f1e1361e68af8 140-141
+.github/workflows/ci.yml
+  s_caa61191de8ff9::t_111f63299432ee 42-43,52
+README.md
+  s_caa61191de8ff9::t_ce45b1420b2d80 161
+ci/Dockerfile
+  s_caa61191de8ff9::t_bb34f2b0f96da5 3,10
+ci/local.sh
+  s_caa61191de8ff9::t_03dc739979581b 37
+docs/plugin-roadmap.md
+  s_caa61191de8ff9::t_b3ce985e88ad94 5,34
+src/cli/args.rs
+  s_caa61191de8ff9::t_8914d08b0534d7 6,519-538,586-614
+src/cli/tests.rs
+  s_caa61191de8ff9::t_0fa0c361014b0c 380-403
+src/fallback/checks.rs
+  s_caa61191de8ff9::t_016a0995b22485 89-92
+src/fallback/plugins.rs
+  s_caa61191de8ff9::t_61ecfee006d953 125-127,355
+src/protocol.rs
+  s_caa61191de8ff9::t_a3f8474e5b3ae5 78-93,326-327
+src/python/kyto_worker/plugins.py
+  s_caa61191de8ff9::t_8b0e4bdb13345d 39
+src/python/kyto_worker/runner_init.py
+  s_caa61191de8ff9::t_c8508a0e5f3010 217-223
+src/python/kyto_worker/shim_types.py
+  s_caa61191de8ff9::t_21524f88fc0f34 15-18
+src/run/addopts.rs
+  s_caa61191de8ff9::t_209cbbe0d5e016 427-440,1171-1194
+src/run/mod.rs
+  s_caa61191de8ff9::t_78a0562b57b3f3 329-359,614,1166,1168,1171-1174,1183
+src/worker/config.rs
+  s_caa61191de8ff9::t_07025b35d63cb1 13,121,288
+src/worker/process.rs
+  s_caa61191de8ff9::t_bed7a07341f2a1 387
+src/worker/script.rs
+  s_caa61191de8ff9::t_c793d9a3a03064 72
+tests/integration/main.rs
+  s_caa61191de8ff9::t_590323c7875ef7 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bc3df7ee348df00876f191e70389e1c0b9462fce",
+  "prompts": {},
+  "sessions": {
+    "s_caa61191de8ff9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9ed4b76e-5320-43f0-8a18-1b57f79590d8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
