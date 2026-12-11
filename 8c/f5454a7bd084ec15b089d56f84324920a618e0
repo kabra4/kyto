@@ -1,0 +1,97 @@
+src/testmon/mod.rs
+  s_23a0d8c13178b1::t_d2a9d62920f59a 1-560,565-566
+  s_23a0d8c13178b1::t_ce08d23f96f9f7 561-564,567-577
+src/testmon/store.rs
+  s_23a0d8c13178b1::t_d2ee73fbc437ca 1-254
+  s_23a0d8c13178b1::t_5e67d5fbc0d21c 255-263
+tests/integration/testmon.rs
+  s_23a0d8c13178b1::t_0a85bb5bf7e066 1-397
+  s_23a0d8c13178b1::t_7654d88e341d8c 398-489
+src/testmon/blocks.rs
+  s_23a0d8c13178b1::t_160b4eb2951452 1-299,302-303
+  s_23a0d8c13178b1::t_66fa74e8587348 300-301
+README.md
+  s_23a0d8c13178b1::t_3d00d8fa4fdd06 31,109-110,151-152,226,292
+docs/plugin-roadmap.md
+  s_23a0d8c13178b1::t_91c26410ae022b 5
+src/cache.rs
+  s_23a0d8c13178b1::t_62f1da4dc1b30a 178-181
+src/cli/args.rs
+  s_23a0d8c13178b1::t_3b5dedc0df337c 364-395,915-928
+src/coverage/collect.rs
+  s_23a0d8c13178b1::t_de88188561c578 7,212-253,258-282
+src/coverage/mod.rs
+  s_23a0d8c13178b1::t_fe910a41fc4b7e 12,18,38-39,93,114-118,135,139,146-155,168,189
+src/coverage/model.rs
+  s_23a0d8c13178b1::t_5bfa9d1d0b07a7 4,69-70,98-99
+src/coverage/report_files.rs
+  s_23a0d8c13178b1::t_c3215dea6f5873 89,99-107,117,192-211,213,222-223
+src/discover/parse.rs
+  s_23a0d8c13178b1::t_edc8e241c995cf 517-519,522,557
+src/fallback/checks.rs
+  s_23a0d8c13178b1::t_07fe3359b81829 93-102,657,659-660,667,675-684,686-691
+src/fallback/plugins.rs
+  s_23a0d8c13178b1::t_36e58f560c3dea 128-131,362-363
+src/lib.rs
+  s_23a0d8c13178b1::t_ecb32ab75bb35d 13
+src/protocol.rs
+  s_23a0d8c13178b1::t_8773e7fab8e9f2 229-237
+src/python/kyto_worker/cov_tracer.py
+  s_23a0d8c13178b1::t_522734f94e070c 17-19,23-24,28,31,35-36,49,67-165,168-179,181,193-195,200-201,203-206,208-221,223-233,261-444,446,456,465-488,499,501,508,529-534,553,558
+src/python/kyto_worker/plugins.py
+  s_23a0d8c13178b1::t_74f6c35b620003 40
+src/python/kyto_worker/runner.py
+  s_23a0d8c13178b1::t_02b985562e4620 123-126
+src/python/kyto_worker/runner_collect.py
+  s_23a0d8c13178b1::t_e29ce73afd91f6 244-246,304-306,592-594
+src/python/kyto_worker/runner_commands.py
+  s_23a0d8c13178b1::t_1d99fa3b1ba805 211-213,228-229,855
+src/python/kyto_worker/runner_execute.py
+  s_23a0d8c13178b1::t_faee7e3942ca5d 541-542,562-563,580-581,858-859,897-898,953-954
+src/python/kyto_worker/runner_init.py
+  s_23a0d8c13178b1::t_6028942ca0a2af 244-245,285-288,295,298-299,301-302,461
+src/run/addopts.rs
+  s_23a0d8c13178b1::t_b85e27356951a4 390-417,1234-1257
+src/run/mod.rs
+  s_23a0d8c13178b1::t_5c6cd3fa61d1e2 48,107-113,450-457,752-773,861-865,879-883,886-887,928,1008-1011,1038,1166-1194,1240-1245
+src/worker/config.rs
+  s_23a0d8c13178b1::t_479abd965d4587 67-72,223-225
+src/worker/fast_pg.rs
+  s_23a0d8c13178b1::t_a0ffb466067d4f 763-767,870
+src/worker/pool.rs
+  s_23a0d8c13178b1::t_93a33b9867e2a5 405-406,645-647,890-891,1408-1465,1723,1813-1814,1894-1899,2194-2196
+src/worker/process.rs
+  s_23a0d8c13178b1::t_04553c00cfa605 203,226,249,286,301-307,341-343
+src/worker/results.rs
+  s_23a0d8c13178b1::t_dadee03bd6b64b 49-54
+src/worker/schedule.rs
+  s_23a0d8c13178b1::t_727890dbe44629 89-92,706,765-770,943,948,997,1325-1326,1333-1334,1341-1342,1354-1359,1363-1374,1379-1380,1388-1391,1434-1437,1451-1454,1485,1544-1547
+tests/integration/conftest_hooks.rs
+  s_23a0d8c13178b1::t_de7ae65b3187ba 838-839,1094-1097
+tests/integration/django.rs
+  s_23a0d8c13178b1::t_cc2f1f33959bb6 672-676,792,1142-1143,1851-1853,2891-2896,2951-2955,3154-3160,3185-3191,3203-3206,3244-3245,3276-3283
+tests/integration/main.rs
+  s_23a0d8c13178b1::t_4a997dcbbf9a8d 30
+tests/integration/regressions.rs
+  s_23a0d8c13178b1::t_7e793544c2e524 494-499,537,542,552-556
+tests/integration/runner.rs
+  s_23a0d8c13178b1::t_28ab4f2c3307ca 361-364,370-373,408-411,413-432
+tests/integration/xdist_scheduling.rs
+  s_23a0d8c13178b1::t_fbb63f305e5a2a 1356-1359,1405-1407,1425-1428,1614-1616
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8cf5454a7bd084ec15b089d56f84324920a618e0",
+  "prompts": {},
+  "sessions": {
+    "s_23a0d8c13178b1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9afb170a-180a-4540-b217-9e7ada0795be",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
