@@ -1,0 +1,21 @@
+src/python/kyto_worker/runner_execute.py
+  s_caa61191de8ff9::t_f833b454c85623 532-535,842-845
+tests/integration/warnings.rs
+  s_caa61191de8ff9::t_4d9ef26e12b317 104-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "64b2f729d806ef39f808347868324280acea47b7",
+  "prompts": {},
+  "sessions": {
+    "s_caa61191de8ff9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9ed4b76e-5320-43f0-8a18-1b57f79590d8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
