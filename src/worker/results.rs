@@ -46,7 +46,12 @@ pub(super) fn compute_exitstatus(results: &[TestResultRecord], interrupted: bool
 /// Build a synthetic `LogReportRecord` for host-generated crash/timeout records so controller-side
 /// `pytest_runtest_logreport` hooks observe them too.
 pub(super) fn make_synthetic_log_report(rec: &TestResultRecord) -> LogReportRecord {
-    let fspath = rec.nodeid.split("::").next().unwrap_or(&rec.nodeid).to_string();
+    let fspath = rec
+        .nodeid
+        .split("::")
+        .next()
+        .unwrap_or(&rec.nodeid)
+        .to_string();
     LogReportRecord {
         nodeid: rec.nodeid.clone(),
         location: (fspath, None, rec.nodeid.clone()),

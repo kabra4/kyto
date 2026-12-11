@@ -760,7 +760,11 @@ logging_collector = off\n"
             .output()
             .with_context(|| format!("failed to run {} --version", postgres.display()))?;
         if !out.status.success() {
-            bail!("{} --version exited with {}", postgres.display(), out.status);
+            bail!(
+                "{} --version exited with {}",
+                postgres.display(),
+                out.status
+            );
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         parse_pg_major_version(&stdout)
@@ -863,10 +867,7 @@ logging_collector = off\n"
                             continue;
                         }
                         if Instant::now() >= deadline {
-                            bail!(
-                                "timed out waiting for fast-pg lock {}",
-                                path.display()
-                            );
+                            bail!("timed out waiting for fast-pg lock {}", path.display());
                         }
                         std::thread::sleep(Duration::from_millis(25));
                     }

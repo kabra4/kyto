@@ -538,6 +538,8 @@ class _RunnerExecuteMixin:
         try:
             # ---- PHASE 1: SETUP ----
             self._current_log_phase = "setup"
+            if self._ctx_tracer is not None:
+                self._ctx_tracer.switch_context(node.nodeid, "setup")
             if reseed and rseed is not None:
                 _reseed_random(rseed)
 
@@ -557,6 +559,8 @@ class _RunnerExecuteMixin:
             # ---- PHASE 2: CALL (only if setup passed) ----
             if setup_exc is None:
                 self._current_log_phase = "call"
+                if self._ctx_tracer is not None:
+                    self._ctx_tracer.switch_context(node.nodeid, "call")
                 if reseed and rseed is not None:
                     _reseed_random(rseed)
 
@@ -573,6 +577,8 @@ class _RunnerExecuteMixin:
         finally:
             # ---- PHASE 3: TEARDOWN ----
             self._current_log_phase = "teardown"
+            if self._ctx_tracer is not None:
+                self._ctx_tracer.switch_context(node.nodeid, "teardown")
             if reseed and rseed is not None:
                 _reseed_random(rseed)
 
@@ -849,6 +855,8 @@ class _RunnerExecuteMixin:
         try:
             # ---- PHASE 1: SETUP ----
             self._current_log_phase = "setup"
+            if self._ctx_tracer is not None:
+                self._ctx_tracer.switch_context(node.nodeid, "setup")
             if self.randomly_seed is not None and self.randomly_reset_seed:
                 _reseed_random(self.randomly_seed)
 
@@ -886,6 +894,8 @@ class _RunnerExecuteMixin:
             # ---- PHASE 2: CALL (only if setup passed) ----
             if rep_setup.passed:
                 self._current_log_phase = "call"
+                if self._ctx_tracer is not None:
+                    self._ctx_tracer.switch_context(node.nodeid, "call")
                 if self.setup_show:
                     used = sorted(getattr(node, "fixturenames", None) or [])
                     used_txt = f" (fixtures used: {', '.join(used)})" if used else ""
@@ -940,6 +950,8 @@ class _RunnerExecuteMixin:
         finally:
             # ---- PHASE 3: TEARDOWN ----
             self._current_log_phase = "teardown"
+            if self._ctx_tracer is not None:
+                self._ctx_tracer.switch_context(node.nodeid, "teardown")
             if self.randomly_seed is not None and self.randomly_reset_seed:
                 _reseed_random(self.randomly_seed)
 

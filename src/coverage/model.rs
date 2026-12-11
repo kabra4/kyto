@@ -1,6 +1,7 @@
 //! Coverage data model: report specs (`--cov-report`), per-file results, and the run summary.
 
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub struct FileCoverage {
     pub total_stmts: usize,
     pub executed_lines: Vec<usize>,
     pub missing_lines: Vec<usize>,
+    /// `--cov-context=test`: the contexts that ran each executed statement (by first line).
+    pub contexts: BTreeMap<usize, Vec<String>>,
 }
 
 impl FileCoverage {
@@ -92,6 +95,8 @@ pub struct CoverageSummary {
     pub total_missed: usize,
     pub total_percent: f64,
     pub shards_merged: usize,
+    /// True when per-test contexts were recorded (`--cov-context=test`).
+    pub show_contexts: bool,
 }
 
 #[cfg(test)]

@@ -64,6 +64,12 @@ pub struct WorkerRuntimeConfig {
     pub cov_include: Vec<String>,
     pub cov_norecursedirs: Vec<String>,
     pub cov_shard_dir: Option<PathBuf>,
+    /// `--cov-context=test`.
+    pub cov_contexts: bool,
+    /// `--testmon` collection: the directory of the workers' dependency shards.
+    pub testmon_shard_dir: Option<PathBuf>,
+    /// `--testmon` selection: node ids of unaffected tests.
+    pub testmon_deselect: Vec<String>,
     pub use_session_mode: bool,
     pub import_mode: String,
     pub filterwarnings: Vec<String>,
@@ -214,6 +220,9 @@ pub fn build_worker_runtime_config(
         cov_include: config.coverage.include.clone(),
         cov_norecursedirs: config.norecursedirs.clone(),
         cov_shard_dir,
+        cov_contexts: cli.cov_contexts(),
+        testmon_shard_dir: None,
+        testmon_deselect: Vec::new(),
         use_session_mode,
         import_mode,
         filterwarnings: config.filterwarnings.clone(),

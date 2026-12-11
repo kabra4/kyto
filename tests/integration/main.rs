@@ -27,6 +27,7 @@ mod reporting;
 mod runner;
 mod shard;
 mod socket;
+mod testmon;
 mod vcr;
 mod verify;
 mod warnings;

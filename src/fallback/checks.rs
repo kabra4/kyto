@@ -90,6 +90,16 @@ fn match_unsupported_cli_flag(flag: &str) -> Option<(&'static [&'static str], &'
         "--disable-socket" | "--force-enable-socket" | "--allow-hosts" | "--allow-unix-socket" => {
             Some((&["socket", "pytest-socket"], "pytest-socket"))
         }
+        // Native pytest-testmon flags (parsed by clap/addopts; only arrive here from
+        // PYTEST_ADDOPTS). Its testmon.net storage (`--tmnet`) is not built in.
+        "--testmon"
+        | "--testmon-noselect"
+        | "--testmon-nocollect"
+        | "--testmon-forceselect"
+        | "--no-testmon"
+        | "--testmon-env"
+        | "--testmon-singleprocess" => Some((&["testmon", "pytest-testmon"], "pytest-testmon")),
+        "--tmnet" | "--tmnet-mirror" => Some((&["testmon", "pytest-testmon"], "testmon.net")),
         "--vcr-record" | "--vcr-record-mode" | "--disable-vcr" => {
             Some((&["vcr", "pytest-vcr"], "pytest-vcr"))
         }
@@ -644,18 +654,17 @@ mod tests {
     }
 
     #[test]
-    fn pytest_testmon_dormant_plugin_triggers_only_when_activated() {
+    fn pytest_testmon_is_native_while_tmnet_falls_back() {
         assert_eq!(
-            classify_plugin("pytest-testmon", "pytest-testmon"),
-            PluginTier::Dormant
+            classify_plugin("testmon", "pytest-testmon"),
+            PluginTier::Builtin
         );
 
-        let cli = Cli::parse_from_with_extra_args(&["kyto".to_string()]).unwrap();
         let cfg = KytoConfig::default();
         let pctx = PluginContext::default();
         let scan = PluginScanResult {
             installed: vec![InstalledPlugin {
-                entry_point: "pytest-testmon".into(),
+                entry_point: "testmon".into(),
                 value: "testmon.pytest_testmon".into(),
                 dist_name: "pytest-testmon".into(),
             }],
@@ -663,18 +672,23 @@ mod tests {
             pytest_detected: true,
         };
 
-        // Unused pytest-testmon installed in the venv must NOT trigger fallback.
-        assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
-        let signals = DiscoveryFallbackSignals::default();
-        assert!(check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none());
+        // Installed pytest-testmon, with or without `--testmon`: kyto runs natively.
+        for args in [&["kyto"][..], &["kyto", "--testmon", "--testmon-env=ci"]] {
+            let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let cli = Cli::parse_from_with_extra_args(&argv).unwrap();
+            assert!(check_pre_discovery_fallback(&cli, &cfg, &[], &pctx, &scan).is_none());
+            let signals = DiscoveryFallbackSignals::default();
+            assert!(
+                check_post_discovery_fallback(&cli, &cfg, &[], &signals, &pctx, &scan).is_none()
+            );
+        }
 
-        // Passing `--testmon` activates the dormant plugin and triggers fallback.
-        let cli_tm =
-            Cli::parse_from_with_extra_args(&["kyto".to_string(), "--testmon".to_string()])
-                .unwrap();
-        let reason = check_pre_discovery_fallback(&cli_tm, &cfg, &[], &pctx, &scan)
-            .expect("should trigger fallback when --testmon is passed");
-        assert!(reason.detail.contains("testmon"), "reason: {reason}");
+        // testmon.net storage is not built in.
+        let cli_tmnet =
+            Cli::parse_from_with_extra_args(&["kyto".to_string(), "--tmnet".to_string()]).unwrap();
+        let reason = check_pre_discovery_fallback(&cli_tmnet, &cfg, &[], &pctx, &scan)
+            .expect("--tmnet should fall back");
+        assert!(reason.detail.contains("testmon.net"), "reason: {reason}");
     }
 
     #[test]

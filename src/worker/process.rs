@@ -200,7 +200,7 @@ impl WorkerProcess {
             worker_id,
             inherit_tty,
             cfg.is_xdist_worker,
-            cfg.cov_enabled,
+            true,
             false,
             false,
             interrupted,
@@ -223,7 +223,7 @@ impl WorkerProcess {
             worker_id,
             inherit_tty,
             cfg.is_xdist_worker,
-            cfg.cov_enabled,
+            true,
             emit_logreports,
             true,
             interrupted,
@@ -246,7 +246,7 @@ impl WorkerProcess {
             worker_id,
             inherit_tty,
             cfg.is_xdist_worker,
-            cfg.cov_enabled,
+            true,
             emit_logreports,
             false,
             interrupted,
@@ -283,7 +283,7 @@ impl WorkerProcess {
         worker_id: &str,
         inherit_tty: bool,
         is_xdist_worker: bool,
-        cov_enabled: bool,
+        traces: bool,
         emit_logreports: bool,
         strict_tracking: bool,
         interrupted: &AtomicBool,
@@ -298,6 +298,13 @@ impl WorkerProcess {
             interrupted,
         )?;
 
+        // The controller (`traces == false`) runs no tests, so it traces nothing.
+        let testmon_shard_path = if traces {
+            next_shard_path(cfg.testmon_shard_dir.as_deref(), worker_id)
+        } else {
+            None
+        };
+        let cov_enabled = traces && cfg.cov_enabled;
         let cov_shard_path = if cov_enabled {
             next_shard_path(cfg.cov_shard_dir.as_deref(), worker_id)
         } else {
@@ -331,6 +338,9 @@ impl WorkerProcess {
             cov_include: cfg.cov_include.clone(),
             cov_norecursedirs: cfg.cov_norecursedirs.clone(),
             cov_shard_path,
+            cov_contexts: cfg.cov_contexts,
+            testmon_shard_path,
+            testmon_deselect: cfg.testmon_deselect.clone(),
             worker_id: worker_id.to_string(),
             import_mode: cfg.import_mode.clone(),
             filterwarnings: cfg.filterwarnings.clone(),

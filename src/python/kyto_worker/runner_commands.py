@@ -208,6 +208,9 @@ class _RunnerCommandsMixin:
                 if self.hook_manager._has_any_runtest_hook:
                     self._log_item_hook("pytest_runtest_logstart", node)
 
+                if self._ctx_tracer is not None:
+                    # Every test gets a record, also one skipped before its setup runs.
+                    self._ctx_tracer.switch_context(node.nodeid, "setup")
                 attempts = 0
                 while True:
                     res, sub_recs = self._run_single_node(
@@ -222,6 +225,8 @@ class _RunnerCommandsMixin:
                         continue
                     res["reruns"] = attempts
                     break
+                if self._ctx_tracer is not None:
+                    self._ctx_tracer.switch_context(None)
                 if self.hook_manager._has_any_runtest_hook:
                     self._log_item_hook("pytest_runtest_logfinish", node)
 
@@ -847,6 +852,7 @@ class _RunnerCommandsMixin:
         if self.cov_tracer is not None:
             self.cov_tracer.stop()
             self.cov_tracer = None
+        self._ctx_tracer = None
 
         if self._anyio_manager is not None:
             self._anyio_manager.close_all()

@@ -361,6 +361,38 @@ pub struct Cli {
     #[arg(long = "no-cov")]
     pub no_cov: bool,
 
+    /// Dynamic coverage contexts: "test" records which test phase ran each line (pytest-cov)
+    #[arg(long = "cov-context", value_name = "CONTEXT")]
+    pub cov_context: Option<String>,
+
+    /// Select tests affected by changes and record new dependency data (pytest-testmon)
+    #[arg(long = "testmon")]
+    pub testmon: bool,
+
+    /// testmon: record dependency data and run affected tests first, deselecting nothing
+    #[arg(long = "testmon-noselect")]
+    pub testmon_noselect: bool,
+
+    /// testmon: select affected tests without recording new data
+    #[arg(long = "testmon-nocollect")]
+    pub testmon_nocollect: bool,
+
+    /// testmon: select affected tests even with -k, -m, --lf or node ids
+    #[arg(long = "testmon-forceselect")]
+    pub testmon_forceselect: bool,
+
+    /// Turn testmon off, even when enabled from config
+    #[arg(long = "no-testmon")]
+    pub no_testmon: bool,
+
+    /// testmon: keep separate dependency data per environment name
+    #[arg(long = "testmon-env", value_name = "ENV")]
+    pub testmon_env: Option<String>,
+
+    /// testmon: don't track subprocesses (kyto never does; accepted for compatibility)
+    #[arg(long = "testmon-singleprocess")]
+    pub testmon_singleprocess: bool,
+
     /// Randomize test order and reseed RNGs per test (pytest-randomly compatibility)
     #[arg(long = "randomly")]
     pub randomly: bool,
@@ -878,6 +910,20 @@ impl Cli {
 
     pub fn coverage_enabled(&self) -> bool {
         !self.no_cov && !self.cov.is_empty()
+    }
+
+    /// `--cov-context=test` with coverage on.
+    pub fn cov_contexts(&self) -> bool {
+        self.coverage_enabled() && self.cov_context.as_deref() == Some("test")
+    }
+
+    /// pytest-testmon is asked for (and not turned off by `--no-testmon`).
+    pub fn testmon_requested(&self) -> bool {
+        !self.no_testmon
+            && (self.testmon
+                || self.testmon_noselect
+                || self.testmon_nocollect
+                || self.testmon_forceselect)
     }
 
     pub fn randomly_enabled(&self) -> bool {

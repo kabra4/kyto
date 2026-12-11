@@ -125,6 +125,10 @@ pub fn is_builtin_supported_plugin(name: &str) -> bool {
             // Network blocking: `pytest-socket` (entry point `socket`)
             | "pytest-socket"
             | "socket"
+            // Affected-test selection: `pytest-testmon` (entry point `testmon`); `--tmnet`
+            // still falls back
+            | "pytest-testmon"
+            | "testmon"
             // Hypothesis (distribution `hypothesis`, entry point `hypothesispytest`)
             | "hypothesis"
             | "hypothesispytest"
@@ -287,16 +291,6 @@ pub const DORMANT_PLUGINS: &[DormantPluginSpec] = &[
         cli_prefixes: &[],
         ini_keys: &[],
     },
-    DormantPluginSpec {
-        canonical: "pytest-testmon",
-        names: &["pytest-testmon", "testmon"],
-        markers: &[],
-        external_fixtures: &[],
-        any_fixtures: &[],
-        imports: &[],
-        cli_prefixes: &["--testmon", "--no-testmon", "--tmnet"],
-        ini_keys: &["testmon_ignore_dependencies", "tmnet_url", "tmnet_api_key"],
-    },
 ];
 
 pub fn find_dormant_spec(ep_name: &str, dist_name: &str) -> Option<&'static DormantPluginSpec> {
@@ -365,8 +359,8 @@ mod tests {
             PluginTier::Dormant
         );
         assert_eq!(
-            classify_plugin("pytest-testmon", "pytest-testmon"),
-            PluginTier::Dormant
+            classify_plugin("testmon", "pytest-testmon"),
+            PluginTier::Builtin
         );
         assert_eq!(
             classify_plugin("django", "pytest-django"),

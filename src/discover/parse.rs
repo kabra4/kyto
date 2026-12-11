@@ -514,12 +514,12 @@ fn class_has_non_framework_base(cls: &ruff_python_ast::StmtClassDef) -> bool {
     let Some(ref args) = cls.arguments else {
         return false;
     };
-    args.args.iter().any(|base| {
-        match expr_base_tail_name(base) {
+    args.args
+        .iter()
+        .any(|base| match expr_base_tail_name(base) {
             Some(name) => !KNOWN_FRAMEWORK_TEST_BASES.contains(&name),
             None => true,
-        }
-    })
+        })
 }
 
 fn stmt_has_dynamic_tests(
@@ -554,10 +554,7 @@ fn stmt_has_dynamic_tests(
                 _ => false,
             }) || expr_has_dynamic_mutation(&a.value)
         }
-        Stmt::AnnAssign(a) => a
-            .value
-            .as_deref()
-            .is_some_and(expr_has_dynamic_mutation),
+        Stmt::AnnAssign(a) => a.value.as_deref().is_some_and(expr_has_dynamic_mutation),
         Stmt::If(s) => {
             expr_has_dynamic_mutation(&s.test)
                 || s.body
