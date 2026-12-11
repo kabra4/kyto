@@ -86,7 +86,7 @@ pub(super) fn write_json_report(path: &Path, summary: &CoverageSummary) -> Resul
     }
     let mut files_map = serde_json::Map::new();
     for fc in &summary.files {
-        let entry = serde_json::json!({
+        let mut entry = serde_json::json!({
             "executed_lines": fc.executed_lines,
             "missing_lines": fc.missing_lines,
             "summary": {
@@ -96,6 +96,15 @@ pub(super) fn write_json_report(path: &Path, summary: &CoverageSummary) -> Resul
                 "missing_lines": fc.missed(),
             }
         });
+        if summary.show_contexts {
+            // coverage.py's `show_contexts` shape: `{"<line>": [context, ...]}`.
+            let contexts: serde_json::Map<String, serde_json::Value> = fc
+                .contexts
+                .iter()
+                .map(|(ln, names)| (ln.to_string(), serde_json::json!(names)))
+                .collect();
+            entry["contexts"] = serde_json::Value::Object(contexts);
+        }
         files_map.insert(fc.rel_path.clone(), entry);
     }
 
@@ -105,6 +114,7 @@ pub(super) fn write_json_report(path: &Path, summary: &CoverageSummary) -> Resul
             "version": env!("CARGO_PKG_VERSION"),
             "generator": "kyto",
             "shards_merged": summary.shards_merged,
+            "show_contexts": summary.show_contexts,
         },
         "files": files_map,
         "totals": {
@@ -179,8 +189,28 @@ pub(super) fn write_html_report(dir: &Path, summary: &CoverageSummary) -> Result
             } else {
                 "plain"
             };
+            let ctx_html = match fc.contexts.get(&ln) {
+                Some(names) if summary.show_contexts => {
+                    let list: Vec<String> = names
+                        .iter()
+                        .map(|n| {
+                            if n.is_empty() {
+                                "(empty)".to_string()
+                            } else {
+                                xml_escape(n)
+                            }
+                        })
+                        .collect();
+                    format!(
+                        "<details><summary>{}</summary>{}</details>",
+                        names.len(),
+                        list.join("<br>")
+                    )
+                }
+                _ => String::new(),
+            };
             code_html.push_str(&format!(
-                "<tr class=\"{cls}\"><td class=\"ln\">{ln}</td><td class=\"src\"><pre>{}</pre></td></tr>\n",
+                "<tr class=\"{cls}\"><td class=\"ln\">{ln}</td><td class=\"src\"><pre>{}</pre></td><td class=\"ctx\">{ctx_html}</td></tr>\n",
                 xml_escape(line)
             ));
         }
@@ -189,7 +219,8 @@ pub(super) fn write_html_report(dir: &Path, summary: &CoverageSummary) -> Result
             <style>body{{font-family:system-ui,sans-serif;margin:24px}}table{{border-collapse:collapse;width:100%}}\
             .ln{{color:#888;text-align:right;padding:0 12px 0 4px;user-select:none;width:48px}}\
             .src pre{{margin:0;font-family:ui-monospace,monospace;font-size:13px}}\
-            tr.hit{{background:#e6ffed}}tr.miss{{background:#ffeef0}}</style></head>\
+            tr.hit{{background:#e6ffed}}tr.miss{{background:#ffeef0}}\
+            .ctx{{font-size:12px;color:#555;white-space:nowrap}}</style></head>\
             <body><p><a href=\"index.html\">&larr; Back</a></p><h2>{} ({:.1}%)</h2>\
             <table>{code_html}</table></body></html>",
             xml_escape(&fc.rel_path),

@@ -28,7 +28,7 @@ No test rewrites. Works alongside installed `pytest` (7 / 8 / 9) or completely s
 - **Rust-side `assert` rewriting** — Zero-double-eval, short-circuit-safe, line-number-preserving rewrites with lazy nested sub-expression capture, `pytest.register_assert_rewrite(...)`, `pytest_assertrepr_compare`, and rich pytest-style diffs.
 - **Warm Python worker pool** — Ships an embedded zero-dependency Python runtime over Unix sockets (and authenticated loopback TCP on Windows) completely isolated from `stdin`/`stdout`/`stderr`, enabling native `-n auto` work-stealing, per-test `--timeout` watchdogs, graceful `Ctrl+C` (`SIGINT`), and `--reruns`.
 - **Deep pytest semantic parity** — Fixture shadowing (`def db(db):`), scoped parametrized fixture grouping, dynamic callable scopes, xunit module/class/function hooks, core `conftest.py` hooks, `--import-mode=importlib|prepend|append`, warnings control (`-W` / `filterwarnings`), `unittest.TestCase` & `IsolatedAsyncioTestCase`, and native `async def` tests/fixtures.
-- **Batteries included** — Built-in parallel coverage (`--cov` via PEP 669 + shard merging), `mocker`, `pytest-env`, `pytest-randomly`, `pytest-subtests`, JUnit XML, `--lf`/`--ff`, `-r` summary flags, `--log-cli-level`, `--show-capture`, and interactive `--pdb` / `--trace` / `breakpoint()` with TTY passthrough.
+- **Batteries included** — Built-in parallel coverage (`--cov` via PEP 669 + shard merging, per-test `--cov-context=test`), affected-test selection (`--testmon`), `mocker`, `pytest-env`, `pytest-randomly`, `pytest-subtests`, JUnit XML, `--lf`/`--ff`, `-r` summary flags, `--log-cli-level`, `--show-capture`, and interactive `--pdb` / `--trace` / `breakpoint()` with TTY passthrough.
 - **Automatic pytest fallback** — Fast pure-Rust detection of unsupported third-party `pytest11` plugins (`pytest-bdd`, custom `pluggy` plugins), `pytest_plugins`, unsupported `conftest.py` hooks, and unsupported flags/config, delegating cleanly to `pytest` with full TTY/exit-code passthrough (`--fallback=auto|always|never`, `--no-fallback`, `fallback_ignore_plugins`).
 
 ---
@@ -106,6 +106,8 @@ kyto -o junit_family=legacy --junitxml out.xml # Override INI options & legacy/x
 
 ```bash
 kyto -n auto --cov=mypkg --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+kyto --cov=mypkg --cov-context=test --cov-report=html  # Which test ran each line (JSON/HTML contexts)
+kyto --testmon                                 # Run only tests affected by your changes (pytest-testmon)
 kyto --randomly tests/                         # Shuffle tests & reseed RNGs deterministically
 kyto --randomly-seed=last tests/               # Replay the previous random order
 kyto --random-order-bucket=package tests/      # pytest-random-order: shuffle within packages
@@ -146,7 +148,8 @@ kyto --verify tests/                           # Run with kyto, then with pytest
 | `conftest.py` hooks (`addoption`, `configure`, `collection_modifyitems`, `ignore_collect`, `generate_tests`, `runtest_setup`/`call`/`teardown`, `runtest_logreport`, `makereport`, `assertrepr_compare`, `report_header`, `terminal_summary`), incl. `hookwrapper`/`wrapper` | `pytest` / `pluggy` | Built-in |
 | Built-in fixtures (`tmp_path`, `tmpdir`, `capsys`, `capfd`, `monkeypatch`, `caplog`, `recwarn`, `cache`, `request`) | `pytest` core | Built-in |
 | Parallel execution & scheduling (`-n auto`/`N`/`0`, `--maxprocesses`, `--dist load|loadscope|loadfile|loadgroup|worksteal|each|no`, `@pytest.mark.xdist_group`, `worker_id`, `testrun_uid`) | `pytest-xdist` | Built-in |
-| Coverage & shard merging (`--cov`, `term`/`xml`/`json`/`lcov`/`html`, `--cov-fail-under`) | `pytest-cov` | Built-in |
+| Coverage & shard merging (`--cov`, `term`/`xml`/`json`/`lcov`/`html`, `--cov-fail-under`); per-test contexts with `--cov-context=test` (`nodeid\|setup`/`run`/`teardown`, shown in the JSON report's `contexts` and the HTML report) | `pytest-cov` | Built-in |
+| Affected-test selection: `--testmon` deselects tests whose code (function bodies and module-level code they ran) did not change, and reruns failures; `--testmon-noselect`, `--testmon-nocollect`, `--testmon-forceselect`, `--no-testmon`, `--testmon-env`, `environment_expression`, `testmon_ignore_dependencies`. Data in `.kyto_cache/testmon*.json` (not `.testmondata`); `--tmnet` falls back | `pytest-testmon` | Built-in |
 | Mocking (`mocker` fixture) | `pytest-mock` | Built-in |
 | Per-test timeouts (`--timeout`) | `pytest-timeout` | Built-in |
 | Flaky retries (`--reruns`) | `pytest-rerunfailures` | Built-in |
@@ -220,6 +223,7 @@ flowchart LR
 | `src/expr.rs` | Pytest `-k` and `-m` boolean expression parser & evaluator |
 | `src/cache.rs` | `.kyto_cache/` management (`blake3` discovery/rewrite caches, `timings.json`, `lastfailed.json`, `randomly_seed.txt`) |
 | `src/coverage.rs` | Parallel Ruff AST executable-statement analysis, multi-worker shard merging, and `term`/`xml`/`json`/`lcov`/`html` reports |
+| `src/testmon/` | Built-in pytest-testmon: Ruff-parsed block checksums, `.kyto_cache/testmon*.json`, affected-test selection |
 | `src/protocol.rs` | Typed JSON-lines IPC protocol between the Rust coordinator and Python workers |
 | `src/ipc.rs` | Cross-platform IPC transport (Unix domain sockets + authenticated loopback TCP for Windows) |
 | `src/worker/` | Warm worker pool, session & work-stealing schedulers, timeout watchdog, TTY passthrough, and `SIGINT` handling |
@@ -285,6 +289,7 @@ Real PostgreSQL parity with zero stale-DB bugs, eliminating durability, DDL dupl
 
 - [ ] **Warm `fork()` zygote pool (Unix)** — run `django.setup()` / heavy framework & `conftest.py` imports once in a single-threaded parent worker and `os.fork()` children in milliseconds with Copy-on-Write RAM
 - [ ] **Persistent local zygote daemon (`--daemon`)** — keep framework imports warm across targeted runs with sub-millisecond Rust `stat()` invalidation and isolated `fork()`ed children for sub-150 ms local feedback loops
+- [x] **Built-in pytest-testmon (`--testmon`) & per-test coverage contexts (`--cov-context=test`)** — PEP 669 `PY_START` per-test code-object dependencies mapped to Ruff-parsed function/module block checksums (comments and layout ignored), unaffected tests deselected statically (wholly stable files are never imported), failures rerun, package changes rerun all; per-test line contexts in JSON/HTML coverage reports
 - [ ] **Hybrid affected-test runs (`--affected`) & result caching** — combine Rust static AST import graphs with near-zero-overhead PEP 669 `PY_START` executed-file dependency maps and `git diff` to run only impacted tests
 - [ ] **Watch mode (`--watch`)** — sub-100ms edit → re-run loop backed by file watching, `--affected` filtering, and the warm zygote pool
 

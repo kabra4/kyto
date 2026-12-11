@@ -45,6 +45,7 @@ use crate::reporter::{
     GithubAnnotator, JunitOptions, ReportFlags, TerminalReporter, write_junit_xml,
 };
 use crate::rewrite::rewrite_assertions;
+use crate::testmon::TestmonSession;
 use crate::worker::{
     WorkerFallbackRequired, WorkerInitError, build_worker_runtime_config, parse_custom_options,
     run_test_modules,
@@ -102,6 +103,13 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
     if pctx.is_disabled("cov") {
         cli.no_cov = true;
+    }
+    if pctx.is_disabled("testmon") {
+        cli.no_testmon = true;
+        cli.testmon = false;
+        cli.testmon_noselect = false;
+        cli.testmon_nocollect = false;
+        cli.testmon_forceselect = false;
     }
     if pctx.is_disabled("randomly") {
         cli.randomly = false;
@@ -439,6 +447,14 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         }
     };
 
+    // pytest-cov's `--cov-context` has one choice.
+    if let Some(ctx) = cli.cov_context.as_deref().filter(|c| *c != "test") {
+        eprintln!(
+            "kyto: error: argument --cov-context: invalid choice: '{ctx}' (choose from 'test')"
+        );
+        return Ok(exit_code::USAGE_ERROR);
+    }
+
     let junit_options = if cli.junitxml.is_some() {
         match JunitOptions::from_cli_and_config(&cli, &config) {
             Ok(opts) => Some(opts),
@@ -733,6 +749,28 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         );
     }
 
+    // Built-in pytest-testmon: deselect the tests no change can affect.
+    let mut testmon = {
+        let py = match &resolved_py {
+            Some(r) => r.path.clone(),
+            None => worker::resolve_python_executable(cli.python.as_deref(), &config.rootdir)
+                .unwrap_or_else(|_| PathBuf::from("python3")),
+        };
+        let rescan;
+        let site_packages = if plugin_scan.site_packages.is_empty() && cli.testmon_requested() {
+            rescan = scan_installed_pytest_plugins(&py, &config.rootdir, &config.pythonpath, true);
+            &rescan.site_packages
+        } else {
+            &plugin_scan.site_packages
+        };
+        TestmonSession::start(&cli, &config, &py, site_packages)?
+    };
+    if let Some(tm) = testmon.as_mut() {
+        tm.apply_selection(&mut discovery);
+        tm.prioritize(&mut discovery);
+    }
+    let testmon_header: Vec<String> = testmon.iter().map(|tm| tm.header.clone()).collect();
+
     let stepwise_plan = if cli.stepwise_enabled() {
         Some(stepwise::prepare(&cli, &cache, &mut discovery))
     } else {
@@ -820,7 +858,11 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             discovery.cache_hits,
             discovery_dur,
             randomly_seed,
-            &random_order_lines,
+            &random_order_lines
+                .iter()
+                .chain(&testmon_header)
+                .cloned()
+                .collect::<Vec<_>>(),
         );
         let empty_elapsed = total_start.elapsed();
         reporter.print_final_summary(
@@ -834,8 +876,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         if let (Some(xml_path), Some(jopts)) = (&cli.junitxml, &junit_options) {
             write_junit_xml(xml_path, &[], &[], empty_elapsed, jopts)?;
         }
+        // Every test unaffected: a testmon run with nothing to do passes.
+        let testmon_deselected_all = testmon.as_ref().is_some_and(|tm| tm.deselected_any(0));
+        if let Some(tm) = testmon.take() {
+            let _ = tm.finish(&[], &HashSet::new());
+        }
         return Ok(if interrupted.load(Ordering::SeqCst) {
             exit_code::INTERRUPTED_OR_ERROR
+        } else if testmon_deselected_all {
+            exit_code::OK
         } else {
             exit_code::NO_TESTS_COLLECTED
         });
@@ -876,8 +925,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     };
 
     let mut timings = cache.load_timings();
-    let xdist_plan =
-        worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
+    let xdist_plan = worker::cap_auto_workers(xdist_plan, &discovery.modules, num_shards, &timings);
 
     let django_active_for_turbo = !django_opts.disabled
         && (async_hints.django_tags
@@ -957,6 +1005,10 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     runtime_cfg.has_ignore_collect_hook = discovery.has_ignore_collect_hook;
     runtime_cfg.has_scoped_parametrized_fixture = discovery.has_scoped_parametrized_fixture;
     runtime_cfg.has_controller_hooks = has_controller_hooks;
+    if let Some(tm) = &testmon {
+        runtime_cfg.testmon_shard_dir = tm.collect.then(|| tm.shard_dir.clone()).flatten();
+        runtime_cfg.testmon_deselect = tm.runtime_deselect();
+    }
 
     let report_flags = ReportFlags::from_chars(cli.report_chars.as_deref(), cli.disable_warnings);
     let reporter = TerminalReporter::new(
@@ -983,6 +1035,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             let report_header: Vec<String> = report_header
                 .iter()
                 .chain(&random_order_lines)
+                .chain(&testmon_header)
                 .cloned()
                 .collect();
             reporter.set_parallel(actual_workers > 1);
@@ -1110,6 +1163,35 @@ pub fn run(mut cli: Cli) -> Result<i32> {
         stepwise::save(&cli, &cache, plan, &run_outcome.results);
     }
 
+    let testmon_deselected_all = testmon
+        .as_ref()
+        .is_some_and(|tm| tm.deselected_any(run_outcome.runtime_deselected));
+    if let Some(tm) = testmon.take() {
+        // Files that ran in full: a known test of theirs with no result is gone.
+        let narrowed = run_outcome.interrupted
+            || run_outcome.hit_maxfail
+            || k_expr.is_some()
+            || m_expr.is_some()
+            || lf_active
+            || stepwise_plan.is_some()
+            || !cli.deselect.is_empty()
+            || sharded
+            || discovery.has_collection_modifyitems_hook;
+        let complete_files: HashSet<&str> = if narrowed {
+            HashSet::new()
+        } else {
+            discovery
+                .modules
+                .iter()
+                .filter(|m| m.parse_error.is_none() && m.node_selectors.is_empty())
+                .map(|m| m.rel_path.as_str())
+                .collect()
+        };
+        if let Err(err) = tm.finish(&run_outcome.results, &complete_files) {
+            eprintln!("kyto: warning: testmon: could not save data: {err:#}");
+        }
+    }
+
     if !cli.no_cache {
         let full_file_filter_clean = !run_outcome.interrupted
             && !run_outcome.hit_maxfail
@@ -1155,7 +1237,12 @@ pub fn run(mut cli: Cli) -> Result<i32> {
     }
     let non_subtest_count = run_outcome.results.iter().filter(|r| !r.is_subtest).count();
     if non_subtest_count == 0 {
-        return Ok(exit_code::NO_TESTS_COLLECTED);
+        // pytest-testmon turns "no tests collected" into success when it deselected them.
+        return Ok(if testmon_deselected_all {
+            exit_code::OK
+        } else {
+            exit_code::NO_TESTS_COLLECTED
+        });
     }
     let has_collect_err = run_outcome
         .results

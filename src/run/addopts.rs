@@ -387,6 +387,34 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--no-rewrite" => cli.no_rewrite = true,
             "--cov-branch" => cli.cov_branch = true,
             "--no-cov" => cli.no_cov = true,
+            "--testmon" => cli.testmon = true,
+            "--testmon-noselect" => cli.testmon_noselect = true,
+            "--testmon-nocollect" => cli.testmon_nocollect = true,
+            "--testmon-forceselect" => cli.testmon_forceselect = true,
+            "--no-testmon" => cli.no_testmon = true,
+            "--testmon-singleprocess" => cli.testmon_singleprocess = true,
+            "--testmon-env" if i + 1 < addopts.len() => {
+                if cli.testmon_env.is_none() {
+                    cli.testmon_env = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--testmon-env=") => {
+                if cli.testmon_env.is_none() {
+                    cli.testmon_env = Some(tok["--testmon-env=".len()..].to_string());
+                }
+            }
+            "--cov-context" if i + 1 < addopts.len() => {
+                if cli.cov_context.is_none() {
+                    cli.cov_context = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-context=") => {
+                if cli.cov_context.is_none() {
+                    cli.cov_context = Some(tok["--cov-context=".len()..].to_string());
+                }
+            }
             "--randomly" => cli.randomly = true,
             "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
             "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
@@ -1201,6 +1229,30 @@ mod tests {
                 .django_options(false, false, false, true)
                 .fast_pg
         );
+    }
+
+    #[test]
+    fn applies_testmon_and_cov_context_flags_from_addopts() {
+        let mut cli = parse_cli(&["--testmon-env", "cli"]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--testmon",
+                "--testmon-forceselect",
+                "--testmon-env=ini",
+                "--cov-context",
+                "test",
+                "--cov",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        assert!(cli.testmon && cli.testmon_forceselect && cli.testmon_requested());
+        assert_eq!(cli.testmon_env.as_deref(), Some("cli"));
+        assert!(cli.cov_contexts());
+
+        let mut off = parse_cli(&["--no-testmon"]);
+        apply_addopts(&mut off, &to_strings(&["--testmon", "--testmon-nocollect"]));
+        assert!(off.testmon_nocollect && !off.testmon_requested());
     }
 
     #[test]

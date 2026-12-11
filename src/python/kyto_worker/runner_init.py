@@ -241,6 +241,8 @@ class _RunnerInitMixin:
                     self.m_expr = _FilterExpr.parse(cmd["m_expr"])
             if cmd.get("lastfailed_only") is not None:
                 self.lastfailed_set = set(cmd["lastfailed_only"])
+            if cmd.get("testmon_deselect"):
+                self.testmon_deselect = set(cmd["testmon_deselect"])
             if cmd.get("failed_first"):
                 self.failed_first_rank = {nid: i for i, nid in enumerate(cmd["failed_first"])}
             self.deselect_prefixes = tuple(cmd.get("deselect") or ())
@@ -280,17 +282,24 @@ class _RunnerInitMixin:
 
             # 3. Start built-in coverage tracer BEFORE importing conftest.py or test modules
             # so module-level defs/imports inside target packages are measured!
-            if cmd.get("cov_enabled") and cmd.get("cov_shard_path"):
+            # `--testmon` traces too, for the project's own files.
+            cov_shard = cmd.get("cov_shard_path") if cmd.get("cov_enabled") else None
+            testmon_shard = cmd.get("testmon_shard_path") or ""
+            if cov_shard or testmon_shard:
                 from kyto_worker.cov_tracer import _KytoCoverageTracer
 
                 self.cov_tracer = _KytoCoverageTracer(
                     rootdir=self.rootdir,
                     source_roots=cmd.get("cov_source_roots", []),
                     omit_patterns=cmd.get("cov_omit", []),
-                    shard_path=cmd["cov_shard_path"],
+                    shard_path=cov_shard or "",
                     norecursedirs=cmd.get("cov_norecursedirs", []),
                     include_patterns=cmd.get("cov_include", []),
+                    contexts=bool(cmd.get("cov_contexts")),
+                    testmon_path=testmon_shard,
                 )
+                if self.cov_tracer._per_context:
+                    self._ctx_tracer = self.cov_tracer
                 self.cov_tracer.start()
 
             self.user_cache = _UserCache(self.rootdir)
@@ -449,6 +458,7 @@ class _RunnerInitMixin:
                 except Exception:
                     pass
                 self.cov_tracer = None
+                self._ctx_tracer = None
             self.send({"event": "fallback_required", "reason": str(exc)})
         except self.usage_error_types as exc:
             self.send({"event": "init_error", "message": str(exc), "usage_error": True})

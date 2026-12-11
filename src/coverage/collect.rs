@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -209,9 +209,76 @@ pub(super) fn merge_coverage_shards(
     Ok((merged, count))
 }
 
+/// Per-test contexts (`--cov-context=test`): `{file: {line: contexts}}` from the workers'
+/// `*.ctx.jsonl` shards (one JSON object per context: `{"c": label, "f": {file: lines}}`).
+pub(super) fn merge_context_shards(
+    shard_dir: &Path,
+) -> HashMap<PathBuf, BTreeMap<usize, BTreeSet<String>>> {
+    #[derive(Deserialize)]
+    struct ContextLines {
+        c: String,
+        f: HashMap<String, Vec<usize>>,
+    }
+    let mut merged: HashMap<PathBuf, BTreeMap<usize, BTreeSet<String>>> = HashMap::new();
+    let mut canon_cache: HashMap<String, PathBuf> = HashMap::new();
+    let Ok(entries) = fs::read_dir(shard_dir) else {
+        return merged;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.to_string_lossy().ends_with(".ctx.jsonl") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&p) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Ok(rec) = serde_json::from_str::<ContextLines>(line) else {
+                continue;
+            };
+            for (file, lines) in rec.f {
+                let canon = canon_cache
+                    .entry(file)
+                    .or_insert_with_key(|f| canonicalize_lossy(Path::new(f)))
+                    .clone();
+                let by_line = merged.entry(canon).or_default();
+                for ln in lines {
+                    by_line.entry(ln).or_default().insert(rec.c.clone());
+                }
+            }
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_context_shards_by_file_and_line() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src_file = tmp.path().join("mod.py");
+        fs::write(&src_file, "a = 1\nb = 2\n").unwrap();
+        let file = src_file.to_string_lossy().replace('\\', "\\\\");
+        fs::write(
+            tmp.path().join("shard_gw0.json.ctx.jsonl"),
+            format!(
+                "{{\"c\":\"\",\"f\":{{\"{file}\":[1]}}}}\n{{\"c\":\"t.py::a|run\",\"f\":{{\"{file}\":[1,2]}}}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("shard_gw1.json.ctx.jsonl"),
+            format!("{{\"c\":\"t.py::b|setup\",\"f\":{{\"{file}\":[2]}}}}\n"),
+        )
+        .unwrap();
+        let merged = merge_context_shards(tmp.path());
+        let by_line = &merged[&canonicalize_lossy(&src_file)];
+        let names = |ln: usize| by_line[&ln].iter().cloned().collect::<Vec<_>>();
+        assert_eq!(names(1), vec!["", "t.py::a|run"]);
+        assert_eq!(names(2), vec!["t.py::a|run", "t.py::b|setup"]);
+    }
 
     #[test]
     fn merges_multiple_worker_shards() {

@@ -226,6 +226,15 @@ pub enum HostCommand {
         cov_norecursedirs: Vec<String>,
         #[serde(default)]
         cov_shard_path: Option<String>,
+        /// `--cov-context=test`: record the lines of each test phase too.
+        #[serde(default)]
+        cov_contexts: bool,
+        /// `--testmon`: where this worker appends what each test ran.
+        #[serde(default)]
+        testmon_shard_path: Option<String>,
+        /// `--testmon`: node ids of unaffected tests to deselect.
+        #[serde(default)]
+        testmon_deselect: Vec<String>,
         #[serde(default)]
         worker_id: String,
         #[serde(default = "default_import_mode")]

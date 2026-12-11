@@ -491,7 +491,12 @@ class ChildWebhookTests(BaseWebhookTests):
 
     // --collect-only must discover all 13 tests (including mixin, setattr, and transitive subclass).
     let collect_out = Command::new(kyto_bin())
-        .args(["--no-fallback", "--color=no", "--collect-only", "test_parity_regressions.py"])
+        .args([
+            "--no-fallback",
+            "--color=no",
+            "--collect-only",
+            "test_parity_regressions.py",
+        ])
         .current_dir(tmp.path())
         .output()
         .unwrap();
@@ -529,14 +534,12 @@ class ChildWebhookTests(BaseWebhookTests):
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            out.status.success()
-                && stdout.contains("13 passed")
-                && stdout.contains("2 warnings"),
+            out.status.success() && stdout.contains("13 passed") && stdout.contains("2 warnings"),
             "args={args:?} failed:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
         );
     }
 
-    // Installed unused `pytest-testmon` entry point must stay dormant under `--fallback=auto`.
+    // An installed `pytest-testmon` entry point runs natively under `--fallback=auto`.
     let fake_site = temp_dir();
     let dist_info = fake_site.path().join("pytest_testmon-2.2.0.dist-info");
     fs::create_dir_all(&dist_info).unwrap();
@@ -546,7 +549,11 @@ class ChildWebhookTests(BaseWebhookTests):
     )
     .unwrap();
     let out_tm = Command::new(kyto_bin())
-        .args(["--fallback=auto", "--color=no", "test_parity_regressions.py"])
+        .args([
+            "--fallback=auto",
+            "--color=no",
+            "test_parity_regressions.py",
+        ])
         .env("PYTHONPATH", fake_site.path())
         .current_dir(tmp.path())
         .output()

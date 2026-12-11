@@ -120,6 +120,10 @@ class _WorkerRunner(
         self.random_order_bucket: Optional[str] = None
         self.random_order_seed: Optional[str] = None
         self.cov_tracer: Optional[_KytoCoverageTracer] = None
+        # The tracer when it records per test (`--cov-context=test`, `--testmon`).
+        self._ctx_tracer: Optional[_KytoCoverageTracer] = None
+        # `--testmon`: node ids of unaffected tests, deselected wherever they are collected.
+        self.testmon_deselect: Optional[set] = None
         self.worker_id: str = "master"
         self.is_xdist_worker: bool = False
         self.emit_logreports: bool = False

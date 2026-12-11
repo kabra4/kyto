@@ -358,13 +358,19 @@ def test_second_sees_clean_handles(capsys, caplog):
         out_persist.status.success(),
         "persistent handle test failed:\nSTDOUT:\n{stdout_persist}"
     );
-    assert!(stdout_persist.contains("2 passed"), "stdout:\n{stdout_persist}");
+    assert!(
+        stdout_persist.contains("2 passed"),
+        "stdout:\n{stdout_persist}"
+    );
 
     // 3. Zero-hook fast path & batched passing IPC results: 80 passing tests + failure + warning + xfail + skip.
     let batch_file = tmp.path().join("test_batched_fast_path.py");
     let mut body = String::from("import pytest\nimport warnings\n\n");
     for i in 0..80 {
-        body.push_str(&format!("def test_pass_{i:02}():\n    assert {i} + 1 == {}\n\n", i + 1));
+        body.push_str(&format!(
+            "def test_pass_{i:02}():\n    assert {i} + 1 == {}\n\n",
+            i + 1
+        ));
     }
     body.push_str(
         r#"def test_emits_warning():
@@ -399,13 +405,31 @@ def test_real_failure():
         .unwrap();
     let stdout_batch = String::from_utf8_lossy(&out_batch.stdout);
     assert_eq!(out_batch.status.code(), Some(1), "stdout:\n{stdout_batch}");
-    assert!(stdout_batch.contains("81 passed"), "stdout:\n{stdout_batch}");
+    assert!(
+        stdout_batch.contains("81 passed"),
+        "stdout:\n{stdout_batch}"
+    );
     assert!(stdout_batch.contains("2 failed"), "stdout:\n{stdout_batch}");
-    assert!(stdout_batch.contains("1 skipped"), "stdout:\n{stdout_batch}");
-    assert!(stdout_batch.contains("1 xfailed"), "stdout:\n{stdout_batch}");
-    assert!(stdout_batch.contains("1 xpassed"), "stdout:\n{stdout_batch}");
-    assert!(stdout_batch.contains("batched-warning-msg"), "stdout:\n{stdout_batch}");
-    assert!(stdout_batch.contains("XPASS(strict)"), "stdout:\n{stdout_batch}");
+    assert!(
+        stdout_batch.contains("1 skipped"),
+        "stdout:\n{stdout_batch}"
+    );
+    assert!(
+        stdout_batch.contains("1 xfailed"),
+        "stdout:\n{stdout_batch}"
+    );
+    assert!(
+        stdout_batch.contains("1 xpassed"),
+        "stdout:\n{stdout_batch}"
+    );
+    assert!(
+        stdout_batch.contains("batched-warning-msg"),
+        "stdout:\n{stdout_batch}"
+    );
+    assert!(
+        stdout_batch.contains("XPASS(strict)"),
+        "stdout:\n{stdout_batch}"
+    );
 
     // 4. Adaptive `-n auto` capping on small suites vs explicit `-n 3`.
     let small_dir = tmp.path().join("small_auto");

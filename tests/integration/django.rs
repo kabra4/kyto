@@ -669,7 +669,11 @@ class Migration(migrations.Migration):
         .iter()
         .filter(|n| n.starts_with("kyto_tpl_") && n.ends_with(".sqlite3"))
         .collect();
-    assert_eq!(tpl_run1.len(), 1, "expected 1 template DB: {files_after_run1:?}");
+    assert_eq!(
+        tpl_run1.len(),
+        1,
+        "expected 1 template DB: {files_after_run1:?}"
+    );
     let clean_markers: Vec<&String> = files_after_run1
         .iter()
         .filter(|n| n.starts_with("kyto_clean_") && n.ends_with(".ok"))
@@ -785,11 +789,7 @@ class Migration(migrations.Migration):
     //    re-clones cleanly from template on consecutive runs so non-idempotent seed fixtures work.
     let tmp2 = temp_dir();
     let d2 = tmp2.path();
-    write(
-        d2,
-        "pyproject.toml",
-        "[tool.kyto]\nfast_db = true\n",
-    );
+    write(d2, "pyproject.toml", "[tool.kyto]\nfast_db = true\n");
     write(
         d2,
         "conftest.py",
@@ -1139,7 +1139,8 @@ class Migration(migrations.Migration):
         let cur = pg_query_kyto_dbs(&py, &format!("kyto_%_{scope_id}_%"));
         if !cur.iter().any(|n| n.contains(&hash1)) {
             assert!(
-                cur.iter().any(|n| n.starts_with(&format!("kyto_tpl_{scope_id}_"))),
+                cur.iter()
+                    .any(|n| n.starts_with(&format!("kyto_tpl_{scope_id}_"))),
                 "new template must remain warm: {cur:?}"
             );
             break;
@@ -1847,7 +1848,9 @@ print(hashlib.blake2b(payload, digest_size=16).hexdigest()[:8])
         ])
         .output()
         .expect("compute scope_id");
-    let scope_id = String::from_utf8_lossy(&scope_out.stdout).trim().to_string();
+    let scope_id = String::from_utf8_lossy(&scope_out.stdout)
+        .trim()
+        .to_string();
     for db in scope_dbs {
         if db.contains(&format!("_{scope_id}_")) {
             cleanup_dbs.push(db);
@@ -2885,7 +2888,12 @@ except ImportError:
     if let Some(path_os) = std::env::var_os("PATH") {
         search_dirs.extend(std::env::split_paths(&path_os));
     }
-    for parent in ["/usr/lib/postgresql", "/opt/homebrew/opt", "/usr/local/opt", "/Library/PostgreSQL"] {
+    for parent in [
+        "/usr/lib/postgresql",
+        "/opt/homebrew/opt",
+        "/usr/local/opt",
+        "/Library/PostgreSQL",
+    ] {
         if let Ok(rd) = fs::read_dir(parent) {
             for entry in rd.flatten() {
                 let bin = entry.path().join("bin");
@@ -2940,7 +2948,11 @@ fn django_fast_pg_sidecar_spawn_reuse_unlogged_and_external_pg_session_options()
             let sock_dir = fs::read_to_string(self.data_dir.join("kyto-pg.json"))
                 .ok()
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| v.get("socket_dir").and_then(|x| x.as_str()).map(String::from));
+                .and_then(|v| {
+                    v.get("socket_dir")
+                        .and_then(|x| x.as_str())
+                        .map(String::from)
+                });
             let _ = Command::new(&self.pg_ctl)
                 .args(["-D"])
                 .arg(&self.data_dir)
@@ -3139,7 +3151,13 @@ def test_dynamic_tenant_schema_tables_are_unlogged():
     let (out1, so1, se1) = run_kyto(
         d,
         &py,
-        &["-n", "2", "--fast-pg", "--fast-db", "tests/test_fast_pg_live.py"],
+        &[
+            "-n",
+            "2",
+            "--fast-pg",
+            "--fast-db",
+            "tests/test_fast_pg_live.py",
+        ],
         &env_fast_pg,
     );
     assert_native(&out1, &so1, &se1, 0);
@@ -3164,7 +3182,13 @@ def test_dynamic_tenant_schema_tables_are_unlogged():
     let (out2, so2, se2) = run_kyto(
         d,
         &py,
-        &["-n", "2", "--fast-pg", "--fast-db", "tests/test_fast_pg_live.py"],
+        &[
+            "-n",
+            "2",
+            "--fast-pg",
+            "--fast-db",
+            "tests/test_fast_pg_live.py",
+        ],
         &env_fast_pg,
     );
     assert_native(&out2, &so2, &se2, 0);
@@ -3176,7 +3200,10 @@ def test_dynamic_tenant_schema_tables_are_unlogged():
         .unwrap()
         .trim()
         .to_string();
-    assert_eq!(pid1, pid2, "second run must reuse the running fast-pg postmaster");
+    assert_eq!(
+        pid1, pid2,
+        "second run must reuse the running fast-pg postmaster"
+    );
     assert_eq!(
         read_nonempty_lines(&counter_file).len(),
         1,
@@ -3214,10 +3241,8 @@ def test_without_fast_db_tables_remain_logged():
     //    and verify `--fast-db` injects per-session `-c synchronous_commit=off -c jit=off`
     //    while preserving existing `-c application_name=...` and creating UNLOGGED tables.
     let ext_pg_dir = d.join("ext_pg_data");
-    let ext_sock_dir = std::path::PathBuf::from(format!(
-        "/tmp/kyto-extpg-test-{}",
-        std::process::id()
-    ));
+    let ext_sock_dir =
+        std::path::PathBuf::from(format!("/tmp/kyto-extpg-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&ext_sock_dir);
     fs::create_dir_all(&ext_sock_dir).unwrap();
 
@@ -3248,7 +3273,14 @@ def test_without_fast_db_tables_remain_logged():
     let init_ok = Command::new(pg_bin.join("initdb"))
         .args(["-D"])
         .arg(&ext_pg_dir)
-        .args(["-U", "postgres", "--auth=trust", "--no-sync", "--encoding=UTF8", "--no-locale"])
+        .args([
+            "-U",
+            "postgres",
+            "--auth=trust",
+            "--no-sync",
+            "--encoding=UTF8",
+            "--no-locale",
+        ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

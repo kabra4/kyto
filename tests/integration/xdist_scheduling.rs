@@ -1353,7 +1353,10 @@ def test_broken(n):
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "expected collection error:\n{stdout}");
+    assert!(
+        !out.status.success(),
+        "expected collection error:\n{stdout}"
+    );
     assert!(
         stdout.contains("52 passed") && stdout.contains("1 error"),
         "expected 52 passed + 1 error:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
@@ -1399,7 +1402,9 @@ def test_broken(n):
         if i == 5 {
             body.push_str("def test_05_hang():\n    time.sleep(10)\n\n");
         } else {
-            body.push_str(&format!("def test_{i:02}_fast():\n    assert {i} == {i}\n\n"));
+            body.push_str(&format!(
+                "def test_{i:02}_fast():\n    assert {i} == {i}\n\n"
+            ));
         }
     }
     write(dt, "test_batch_timeout.py", &body);
@@ -1417,7 +1422,10 @@ def test_broken(n):
         .output()
         .unwrap();
     let stdout_to = String::from_utf8_lossy(&out_to.stdout);
-    assert!(!out_to.status.success(), "expected timeout failure:\n{stdout_to}");
+    assert!(
+        !out_to.status.success(),
+        "expected timeout failure:\n{stdout_to}"
+    );
     assert!(
         stdout_to.contains("1 failed") && stdout_to.contains("23 passed"),
         "batched worksteal timeout must complete all remaining 23 tests:\nSTDOUT:\n{stdout_to}\nSTDERR:\n{}",
@@ -1603,7 +1611,9 @@ def test_slow(request, worker_id):
     );
     let load_firsts = first_per_worker(&trace_path);
     assert!(
-        load_firsts.iter().any(|n| n == "test_99_slow.py::test_slow"),
+        load_firsts
+            .iter()
+            .any(|n| n == "test_99_slow.py::test_slow"),
         "expected test_99_slow.py to be first dispatched unit under --dist=load, firsts={load_firsts:?}"
     );
 
