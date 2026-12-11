@@ -2576,3 +2576,766 @@ def test_02_pg_clean_after_fk_violation():
         "expected IntegrityError on PG deferred FK.\nSTDOUT:\n{so2}\nSTDERR:\n{se2}"
     );
 }
+
+#[test]
+fn django_fast_pg_helpers_unlogged_patch_options_merge_and_missing_pg_fallback() {
+    let Some(py) = find_django_python() else {
+        return;
+    };
+    let tmp = temp_dir();
+    let d = tmp.path();
+    write_django_project(d);
+
+    write(
+        d,
+        "tests/test_fast_pg_unit.py",
+        r#"import copy
+import pytest
+from django.conf import settings
+from django.db import connection
+from django.db.backends.base.schema import BaseDatabaseSchemaEditor
+from kyto_worker.django_fast_pg import (
+    apply_fast_pg_database_settings,
+    merge_pg_fast_session_options,
+    rewrite_create_table_unlogged,
+)
+from polls.models import Question
+
+
+def test_merge_pg_fast_session_options():
+    assert merge_pg_fast_session_options(None) == "-c synchronous_commit=off -c jit=off"
+    assert merge_pg_fast_session_options("") == "-c synchronous_commit=off -c jit=off"
+    assert (
+        merge_pg_fast_session_options("-c search_path=tenant1")
+        == "-c search_path=tenant1 -c synchronous_commit=off -c jit=off"
+    )
+    # Respects explicit user settings without duplicating or overwriting them.
+    assert (
+        merge_pg_fast_session_options("-c synchronous_commit=on")
+        == "-c synchronous_commit=on -c jit=off"
+    )
+    assert (
+        merge_pg_fast_session_options("-c synchronous_commit=off -c jit=off")
+        == "-c synchronous_commit=off -c jit=off"
+    )
+
+
+def test_rewrite_create_table_unlogged_guards():
+    assert (
+        rewrite_create_table_unlogged("CREATE TABLE %(table)s (%(definition)s)")
+        == "CREATE UNLOGGED TABLE %(table)s (%(definition)s)"
+    )
+    assert (
+        rewrite_create_table_unlogged("CREATE TABLE IF NOT EXISTS foo (id int)")
+        == "CREATE UNLOGGED TABLE IF NOT EXISTS foo (id int)"
+    )
+    # Already unlogged / temp / foreign / partitioned tables stay safe.
+    assert (
+        rewrite_create_table_unlogged("CREATE UNLOGGED TABLE foo (id int)")
+        == "CREATE UNLOGGED TABLE foo (id int)"
+    )
+    assert (
+        rewrite_create_table_unlogged("CREATE TEMP TABLE foo (id int)")
+        == "CREATE TEMP TABLE foo (id int)"
+    )
+    assert (
+        rewrite_create_table_unlogged("CREATE TEMPORARY TABLE foo (id int)")
+        == "CREATE TEMPORARY TABLE foo (id int)"
+    )
+    assert (
+        rewrite_create_table_unlogged("CREATE FOREIGN TABLE foo (id int)")
+        == "CREATE FOREIGN TABLE foo (id int)"
+    )
+    assert (
+        rewrite_create_table_unlogged("CREATE TABLE foo (id int) PARTITION BY RANGE (id)")
+        == "CREATE TABLE foo (id int) PARTITION BY RANGE (id)"
+    )
+    # If a custom subclass appended PARTITION BY after sql_create_table was rewritten, UNLOGGED is stripped.
+    assert (
+        rewrite_create_table_unlogged("CREATE UNLOGGED TABLE foo (id int) PARTITION BY RANGE (id)")
+        == "CREATE TABLE foo (id int) PARTITION BY RANGE (id)"
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_schema_editor_unlogged_only_for_postgresql_and_custom_subclasses():
+    # SQLite must remain regular CREATE TABLE under --fast-db.
+    assert connection.vendor == "sqlite"
+    with connection.schema_editor(collect_sql=True) as sqlite_editor:
+        assert not sqlite_editor.sql_create_table.upper().startswith("CREATE UNLOGGED")
+        sql, _ = sqlite_editor.table_sql(Question)
+        assert sql.upper().startswith("CREATE TABLE ")
+        assert "UNLOGGED" not in sql.upper()
+
+    # Fake PostgreSQL connection verifies BaseDatabaseSchemaEditor + custom subclasses.
+    class FakePgConn:
+        vendor = "postgresql"
+        features = connection.features
+        ops = connection.ops
+
+        def __getattr__(self, name):
+            return getattr(connection, name)
+
+    pg_conn = FakePgConn()
+
+    class CustomPgEditor(BaseDatabaseSchemaEditor):
+        sql_create_table = "CREATE TABLE %(table)s (%(definition)s)"
+
+    class PartitionedPgEditor(BaseDatabaseSchemaEditor):
+        def table_sql(self, model):
+            sql, params = super().table_sql(model)
+            return sql + " PARTITION BY RANGE (id)", params
+
+    ed = BaseDatabaseSchemaEditor(pg_conn, collect_sql=True)
+    assert ed.sql_create_table.startswith("CREATE UNLOGGED TABLE ")
+    sql, _ = ed.table_sql(Question)
+    assert sql.startswith("CREATE UNLOGGED TABLE ")
+
+    custom_ed = CustomPgEditor(pg_conn, collect_sql=True)
+    assert custom_ed.sql_create_table.startswith("CREATE UNLOGGED TABLE ")
+    custom_sql, _ = custom_ed.table_sql(Question)
+    assert custom_sql.startswith("CREATE UNLOGGED TABLE ")
+
+    with PartitionedPgEditor(pg_conn, collect_sql=True) as part_ed:
+        part_ed.create_model(Question)
+        assert any(
+            s.startswith("CREATE TABLE ") and "UNLOGGED" not in s and "PARTITION BY RANGE (id)" in s
+            for s in part_ed.collected_sql
+        ), part_ed.collected_sql
+
+    # RunSQL-style single CREATE TABLE via execute() is rewritten for PG, but not PARTITION BY / TEMP.
+    captured = []
+    class FakeCursor:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def execute(self, sql, params=None): captured.append(sql)
+    pg_conn.cursor = lambda: FakeCursor()
+    ed_exec = BaseDatabaseSchemaEditor(pg_conn, collect_sql=False, atomic=False)
+    ed_exec.execute("CREATE TABLE custom_tbl (id int)")
+    ed_exec.execute("CREATE TEMP TABLE tmp_tbl (id int)")
+    ed_exec.execute("CREATE TABLE part_tbl (id int) PARTITION BY LIST (id)")
+    assert captured == [
+        "CREATE UNLOGGED TABLE custom_tbl (id int)",
+        "CREATE TEMP TABLE tmp_tbl (id int)",
+        "CREATE TABLE part_tbl (id int) PARTITION BY LIST (id)",
+    ]
+
+
+def test_apply_fast_pg_database_settings_external_and_sidecar():
+    orig = copy.deepcopy(settings.DATABASES)
+    try:
+        settings.DATABASES["pg_ext"] = {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": "app",
+            "HOST": "db.internal",
+            "PORT": "5432",
+            "USER": "appuser",
+            "PASSWORD": "secret",
+            "OPTIONS": {
+                "sslmode": "require",
+                "connect_timeout": 5,
+                "options": "-c search_path=public",
+            },
+        }
+        settings.DATABASES["pg_tenant"] = {
+            "ENGINE": "app.postgresql_backend",
+            "NAME": "tenants",
+            "HOST": "127.0.0.1",
+            "PORT": "5432",
+            "USER": "tenantuser",
+            "PASSWORD": "pw",
+            "OPTIONS": {"sslmode": "verify-full", "sslrootcert": "/tmp/ca.pem"},
+        }
+
+        # 1. External PG under --fast-db injects synchronous_commit=off and jit=off without touching SQLite.
+        apply_fast_pg_database_settings({"fast_db": True}, after_setup=False)
+        assert (
+            settings.DATABASES["pg_ext"]["OPTIONS"]["options"]
+            == "-c search_path=public -c synchronous_commit=off -c jit=off"
+        )
+        assert settings.DATABASES["pg_ext"]["OPTIONS"]["sslmode"] == "require"
+        assert (
+            settings.DATABASES["pg_tenant"]["OPTIONS"]["options"]
+            == "-c synchronous_commit=off -c jit=off"
+        )
+        assert "options" not in (settings.DATABASES["default"].get("OPTIONS") or {})
+
+        # 2. Managed sidecar (--fast-pg) redirects PG aliases to Unix socket and strips SSL/TCP options.
+        apply_fast_pg_database_settings(
+            {
+                "fast_db": True,
+                "fast_pg": True,
+                "fast_pg_socket_dir": "/tmp/kyto-pg-test-sock",
+                "fast_pg_port": 5432,
+                "fast_pg_user": "postgres",
+            },
+            after_setup=False,
+        )
+        for alias in ("pg_ext", "pg_tenant"):
+            cfg = settings.DATABASES[alias]
+            assert cfg["HOST"] == "/tmp/kyto-pg-test-sock"
+            assert cfg["PORT"] == "5432"
+            assert cfg["USER"] == "postgres"
+            assert cfg["PASSWORD"] == ""
+            assert "sslmode" not in (cfg.get("OPTIONS") or {})
+            assert "sslrootcert" not in (cfg.get("OPTIONS") or {})
+        assert settings.DATABASES["pg_ext"]["OPTIONS"]["connect_timeout"] == 5
+        # SQLite alias stays untouched.
+        assert settings.DATABASES["default"]["ENGINE"] == "django.db.backends.sqlite3"
+    finally:
+        settings.DATABASES = orig
+"#,
+    );
+
+    // 1. Run with `--fast-db` (SQLite project): unit tests + UNLOGGED patch verification pass.
+    let (out, so, se) = run_kyto(d, &py, &["--fast-db", "tests/test_fast_pg_unit.py"], &[]);
+    assert_native(&out, &so, &se, 0);
+    assert!(so.contains("4 passed"), "STDOUT:\n{so}\nSTDERR:\n{se}");
+
+    // 2. `--fast-pg` with missing PG binaries (`KYTO_PG_BIN` pointing at empty dir) warns cleanly
+    //    and falls back to the configured database instead of crashing the run.
+    let empty_bin = d.join("empty_pg_bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    let (out2, so2, se2) = run_kyto(
+        d,
+        &py,
+        &["--fast-pg", "--fast-db", "tests/test_fast_pg_unit.py"],
+        &[("KYTO_PG_BIN", empty_bin.as_path())],
+    );
+    assert_native(&out2, &so2, &se2, 0);
+    assert!(so2.contains("4 passed"), "STDOUT:\n{so2}\nSTDERR:\n{se2}");
+    assert!(
+        se2.contains("kyto: warning: --fast-pg:"),
+        "expected fallback warning when PG binaries are absent.\nSTDERR:\n{se2}"
+    );
+    assert!(
+        !so2.contains("fast-pg: unix"),
+        "header must not advertise fast-pg when sidecar fell back.\nSTDOUT:\n{so2}"
+    );
+
+    // 3. `[tool.kyto] fast_pg = true` in pyproject.toml + `--no-fast-pg` override.
+    // Remove `pytest.ini` so `pyproject.toml` is the active config source.
+    let _ = fs::remove_file(d.join("pytest.ini"));
+    write(
+        d,
+        "pyproject.toml",
+        "[tool.pytest.ini_options]\nDJANGO_SETTINGS_MODULE = \"myproj.settings\"\n\n[tool.kyto]\nfast_pg = true\n",
+    );
+    let (out3, so3, se3) = run_kyto(
+        d,
+        &py,
+        &["--fast-db", "tests/test_fast_pg_unit.py"],
+        &[("KYTO_PG_BIN", empty_bin.as_path())],
+    );
+    assert_native(&out3, &so3, &se3, 0);
+    assert!(
+        se3.contains("kyto: warning: --fast-pg:"),
+        "expected [tool.kyto] fast_pg=true to activate fast-pg.\nSTDERR:\n{se3}"
+    );
+
+    let (out4, so4, se4) = run_kyto(
+        d,
+        &py,
+        &["--fast-db", "--no-fast-pg", "tests/test_fast_pg_unit.py"],
+        &[("KYTO_PG_BIN", empty_bin.as_path())],
+    );
+    assert_native(&out4, &so4, &se4, 0);
+    assert!(
+        !se4.contains("--fast-pg:"),
+        "--no-fast-pg must suppress fast_pg = true from config.\nSTDERR:\n{se4}"
+    );
+}
+
+#[cfg(unix)]
+fn find_django_psycopg_python_and_pg_bin() -> Option<(String, std::path::PathBuf)> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(explicit) = std::env::var("KYTO_TEST_PG_PYTHON")
+        && !explicit.is_empty()
+    {
+        candidates.push(explicit);
+    }
+    candidates.extend(find_pytest_python());
+    candidates.extend(["python3", "python"].iter().map(|s| s.to_string()));
+
+    let probe = r#"
+import sys
+import django
+if django.VERSION < (4, 2):
+    sys.exit(1)
+try:
+    import psycopg
+except ImportError:
+    import psycopg2
+"#;
+    let py = candidates.into_iter().find(|cand| {
+        Command::new(cand)
+            .args(["-c", probe])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })?;
+
+    // Check if local PostgreSQL server binaries (initdb/postgres/pg_ctl) exist on this host.
+    let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(env_bin) = std::env::var("KYTO_PG_BIN")
+        && !env_bin.is_empty()
+    {
+        search_dirs.push(std::path::PathBuf::from(env_bin));
+    }
+    if let Some(path_os) = std::env::var_os("PATH") {
+        search_dirs.extend(std::env::split_paths(&path_os));
+    }
+    for parent in ["/usr/lib/postgresql", "/opt/homebrew/opt", "/usr/local/opt", "/Library/PostgreSQL"] {
+        if let Ok(rd) = fs::read_dir(parent) {
+            for entry in rd.flatten() {
+                let bin = entry.path().join("bin");
+                if bin.is_dir() {
+                    search_dirs.push(bin);
+                }
+            }
+        }
+    }
+    search_dirs.push(std::path::PathBuf::from(
+        "/Applications/Postgres.app/Contents/Versions/latest/bin",
+    ));
+
+    let pg_bin = search_dirs.into_iter().find(|dir| {
+        dir.join("initdb").is_file()
+            && dir.join("postgres").is_file()
+            && dir.join("pg_ctl").is_file()
+    })?;
+
+    Some((py, pg_bin))
+}
+
+#[cfg(unix)]
+#[test]
+fn django_fast_pg_sidecar_spawn_reuse_unlogged_and_external_pg_session_options() {
+    let Some((py, pg_bin)) = find_django_psycopg_python_and_pg_bin() else {
+        eprintln!("skipping: no Python with Django+psycopg and local PostgreSQL binaries found");
+        return;
+    };
+
+    // PostgreSQL refuses to run as root (e.g. inside root Docker containers).
+    if let Ok(out) = Command::new("id").arg("-u").output()
+        && String::from_utf8_lossy(&out.stdout).trim() == "0"
+    {
+        eprintln!("skipping: cannot start PostgreSQL sidecar as root");
+        return;
+    }
+
+    let tmp = temp_dir();
+    let d = tmp.path();
+    write_django_project(d);
+
+    let pg_data_dir = d.join("managed_pg_data");
+    let pg_ctl_path = pg_bin.join("pg_ctl");
+
+    struct ManagedPgCleanup {
+        pg_ctl: std::path::PathBuf,
+        data_dir: std::path::PathBuf,
+    }
+    impl Drop for ManagedPgCleanup {
+        fn drop(&mut self) {
+            let sock_dir = fs::read_to_string(self.data_dir.join("kyto-pg.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.get("socket_dir").and_then(|x| x.as_str()).map(String::from));
+            let _ = Command::new(&self.pg_ctl)
+                .args(["-D"])
+                .arg(&self.data_dir)
+                .args(["-m", "immediate", "-w", "-t", "5", "stop"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if let Some(sd) = sock_dir
+                && sd.starts_with("/tmp/kyto-pg-")
+            {
+                let _ = fs::remove_dir_all(sd);
+            }
+        }
+    }
+    let _pg_cleanup = ManagedPgCleanup {
+        pg_ctl: pg_ctl_path.clone(),
+        data_dir: pg_data_dir.clone(),
+    };
+
+    // Point settings.DATABASES at an unreachable TCP port + SSL require so only `--fast-pg`
+    // Unix-socket redirection can make these tests pass.
+    write(
+        d,
+        "myproj/settings.py",
+        r#"SECRET_KEY = "not-a-secret"
+DEBUG = True
+INSTALLED_APPS = [
+    "django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions",
+    "django.contrib.messages", "django.contrib.admin", "polls",
+]
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_fast_pg_default",
+        "HOST": "127.0.0.1",
+        "PORT": "1",
+        "USER": "unreachable_user",
+        "PASSWORD": "unreachable_password",
+        "OPTIONS": {"sslmode": "require"},
+    },
+    "logs": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_fast_pg_logs",
+        "HOST": "127.0.0.1",
+        "PORT": "1",
+        "USER": "unreachable_user",
+        "PASSWORD": "unreachable_password",
+        "OPTIONS": {"sslmode": "verify-full"},
+    },
+}
+ROOT_URLCONF = "myproj.urls"
+MIDDLEWARE = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+]
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates", "DIRS": [], "APP_DIRS": True,
+    "OPTIONS": {"context_processors": [
+        "django.template.context_processors.request",
+        "django.contrib.auth.context_processors.auth",
+        "django.contrib.messages.context_processors.messages",
+    ]},
+}]
+USE_TZ = True
+STATIC_URL = "/static/"
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
+"#,
+    );
+
+    let counter_file = d.join("migration_runs.log");
+    write(
+        d,
+        "polls/migrations/0001_initial.py",
+        r#"import pathlib
+from django.db import migrations, models
+
+
+def _record_run(apps, schema_editor):
+    if schema_editor.connection.alias == "default":
+        p = pathlib.Path(__file__).resolve().parents[2] / "migration_runs.log"
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write("migrated\n")
+
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = []
+    operations = [
+        migrations.CreateModel(
+            name="Question",
+            fields=[
+                ("id", models.AutoField(primary_key=True, serialize=False)),
+                ("text", models.CharField(max_length=200)),
+            ],
+        ),
+        migrations.RunSQL(
+            "CREATE TABLE polls_custom_raw (id serial PRIMARY KEY, label text)",
+            reverse_sql="DROP TABLE IF EXISTS polls_custom_raw",
+        ),
+        migrations.RunSQL(
+            "CREATE TABLE polls_part_events (id int) PARTITION BY RANGE (id)",
+            reverse_sql="DROP TABLE IF EXISTS polls_part_events",
+        ),
+        migrations.RunPython(_record_run, migrations.RunPython.noop),
+    ]
+"#,
+    );
+
+    write(
+        d,
+        "tests/test_fast_pg_live.py",
+        r#"import os
+import pytest
+from django.db import connection, connections
+from polls.models import Question
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_sidecar_unix_socket_tuning_and_unlogged_tables():
+    # Connected over Unix domain socket, not TCP.
+    sock_dir = os.environ.get("KYTO_FAST_PG_SOCKET", "")
+    assert sock_dir.startswith("/"), f"expected Unix socket dir, got {sock_dir!r}"
+    assert connection.settings_dict["HOST"] == sock_dir
+    assert connections["logs"].settings_dict["HOST"] == sock_dir
+
+    with connection.cursor() as cur:
+        for param, expected in (
+            ("fsync", "off"),
+            ("synchronous_commit", "off"),
+            ("full_page_writes", "off"),
+            ("jit", "off"),
+            ("autovacuum", "off"),
+            ("track_activities", "off"),
+            ("track_counts", "off"),
+        ):
+            cur.execute(f"SHOW {param}")
+            assert cur.fetchone()[0] == expected, f"SHOW {param}"
+
+        # Tables created under --fast-db must be UNLOGGED ('u'), including RunSQL tables.
+        # Partitioned table remains 'p' (PostgreSQL forbids UNLOGGED partitioned tables).
+        cur.execute(
+            "SELECT relname, relpersistence FROM pg_class "
+            "WHERE relname IN ('polls_question', 'django_migrations', 'polls_custom_raw', 'polls_part_events')"
+        )
+        pers = dict(cur.fetchall())
+        assert pers["polls_question"] == "u", pers
+        assert pers["django_migrations"] == "u", pers
+        assert pers["polls_custom_raw"] == "u", pers
+        assert pers["polls_part_events"] == "p", pers
+
+    # RunSQL-style table referencing an UNLOGGED Django model via FK succeeds without PG 42P16 error.
+    with connection.schema_editor() as editor:
+        editor.execute(
+            "CREATE TABLE polls_fk_child (id serial PRIMARY KEY, question_id int REFERENCES polls_question(id))"
+        )
+    with connection.cursor() as cur:
+        cur.execute("SELECT relpersistence FROM pg_class WHERE relname = 'polls_fk_child'")
+        assert cur.fetchone() == ("u",)
+
+    # Both default and logs aliases work against the sidecar.
+    q = Question.objects.create(text="sidecar-ok")
+    assert Question.objects.filter(pk=q.pk).count() == 1
+    with connections["logs"].cursor() as cur:
+        cur.execute("SELECT 1")
+        assert cur.fetchone() == (1,)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_dynamic_tenant_schema_tables_are_unlogged():
+    # Simulates django-tenants dynamic schema creation + schema_editor table creation.
+    with connection.cursor() as cur:
+        cur.execute("CREATE SCHEMA tenant_alpha")
+        cur.execute("SET search_path TO tenant_alpha, public")
+    try:
+        with connection.schema_editor() as editor:
+            editor.create_model(Question)
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT c.relpersistence FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'tenant_alpha' AND c.relname = 'polls_question'"
+            )
+            assert cur.fetchone() == ("u",)
+    finally:
+        with connection.cursor() as cur:
+            cur.execute("SET search_path TO public")
+            cur.execute("DROP SCHEMA IF EXISTS tenant_alpha CASCADE")
+"#,
+    );
+
+    let env_fast_pg = [("KYTO_FAST_PG_DIR", pg_data_dir.as_path())];
+
+    // 1. Cold run: spawns managed sidecar, runs migrations once across -n 2, clones via FILE_COPY.
+    let (out1, so1, se1) = run_kyto(
+        d,
+        &py,
+        &["-n", "2", "--fast-pg", "--fast-db", "tests/test_fast_pg_live.py"],
+        &env_fast_pg,
+    );
+    assert_native(&out1, &so1, &se1, 0);
+    assert!(so1.contains("2 passed"), "STDOUT:\n{so1}\nSTDERR:\n{se1}");
+    assert!(so1.contains("fast-pg: unix"), "STDOUT:\n{so1}");
+    assert!(so1.contains("fast-db:"), "STDOUT:\n{so1}");
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "cold --fast-pg --fast-db run must migrate once across -n 2"
+    );
+
+    let pid1 = fs::read_to_string(pg_data_dir.join("postmaster.pid"))
+        .expect("postmaster.pid missing")
+        .lines()
+        .next()
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // 2. Warm run: reuses the exact same running sidecar PID AND warm --fast-db DBs (0 migrations).
+    let (out2, so2, se2) = run_kyto(
+        d,
+        &py,
+        &["-n", "2", "--fast-pg", "--fast-db", "tests/test_fast_pg_live.py"],
+        &env_fast_pg,
+    );
+    assert_native(&out2, &so2, &se2, 0);
+    assert!(so2.contains("2 passed"), "STDOUT:\n{so2}\nSTDERR:\n{se2}");
+    let pid2 = fs::read_to_string(pg_data_dir.join("postmaster.pid"))
+        .expect("postmaster.pid missing on run 2")
+        .lines()
+        .next()
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(pid1, pid2, "second run must reuse the running fast-pg postmaster");
+    assert_eq!(
+        read_nonempty_lines(&counter_file).len(),
+        1,
+        "warm --fast-pg --fast-db run must run 0 migrations"
+    );
+
+    // 3. `--fast-pg` WITHOUT `--fast-db`: reuses sidecar, tables stay regular logged ('p').
+    write(
+        d,
+        "tests/test_fast_pg_only.py",
+        r#"import pytest
+from django.db import connection
+
+
+@pytest.mark.django_db
+def test_without_fast_db_tables_remain_logged():
+    with connection.cursor() as cur:
+        cur.execute("SELECT relpersistence FROM pg_class WHERE relname = 'polls_question'")
+        assert cur.fetchone() == ("p",)
+"#,
+    );
+    let (out3, so3, se3) = run_kyto(
+        d,
+        &py,
+        &["--fast-pg", "tests/test_fast_pg_only.py"],
+        &env_fast_pg,
+    );
+    assert_native(&out3, &so3, &se3, 0);
+    assert!(so3.contains("1 passed"), "STDOUT:\n{so3}\nSTDERR:\n{se3}");
+    assert!(so3.contains("fast-pg: unix"), "STDOUT:\n{so3}");
+    assert!(!so3.contains("fast-db:"), "STDOUT:\n{so3}");
+
+    // 4. External PostgreSQL under `--fast-db` (WITHOUT `--fast-pg`):
+    //    Start a separate plain Postgres instance with `synchronous_commit=on` and `jit=on`
+    //    and verify `--fast-db` injects per-session `-c synchronous_commit=off -c jit=off`
+    //    while preserving existing `-c application_name=...` and creating UNLOGGED tables.
+    let ext_pg_dir = d.join("ext_pg_data");
+    let ext_sock_dir = std::path::PathBuf::from(format!(
+        "/tmp/kyto-extpg-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&ext_sock_dir);
+    fs::create_dir_all(&ext_sock_dir).unwrap();
+
+    struct ExtPgCleanup {
+        pg_ctl: std::path::PathBuf,
+        data_dir: std::path::PathBuf,
+        sock_dir: std::path::PathBuf,
+    }
+    impl Drop for ExtPgCleanup {
+        fn drop(&mut self) {
+            let _ = Command::new(&self.pg_ctl)
+                .args(["-D"])
+                .arg(&self.data_dir)
+                .args(["-m", "immediate", "-w", "-t", "5", "stop"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = fs::remove_dir_all(&self.sock_dir);
+        }
+    }
+    let _ext_cleanup = ExtPgCleanup {
+        pg_ctl: pg_ctl_path.clone(),
+        data_dir: ext_pg_dir.clone(),
+        sock_dir: ext_sock_dir.clone(),
+    };
+
+    let init_ok = Command::new(pg_bin.join("initdb"))
+        .args(["-D"])
+        .arg(&ext_pg_dir)
+        .args(["-U", "postgres", "--auth=trust", "--no-sync", "--encoding=UTF8", "--no-locale"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(init_ok, "failed to init temporary external PG");
+
+    let ext_sock_str = ext_sock_dir.to_string_lossy().to_string();
+    fs::write(
+        ext_pg_dir.join("postgresql.auto.conf"),
+        format!(
+            "listen_addresses = ''\n\
+             unix_socket_directories = '{}'\n\
+             port = 5432\n\
+             synchronous_commit = on\n\
+             jit = on\n",
+            ext_sock_str.replace('\'', "''")
+        ),
+    )
+    .unwrap();
+    let start_ok = Command::new(&pg_ctl_path)
+        .args(["-D"])
+        .arg(&ext_pg_dir)
+        .args(["-l"])
+        .arg(ext_pg_dir.join("pg.log"))
+        .args(["-w", "-t", "15", "start"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(start_ok, "failed to start temporary external PG");
+
+    write(
+        d,
+        "myproj/settings_ext.py",
+        &format!(
+            r#"from myproj.settings import *
+DATABASES = {{
+    "default": {{
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "kyto_ext_pg_db",
+        "HOST": {ext_sock_str:?},
+        "PORT": "5432",
+        "USER": "postgres",
+        "PASSWORD": "",
+        "OPTIONS": {{"options": "-c application_name=kyto_ext_app"}},
+    }},
+}}
+"#
+        ),
+    );
+    write(
+        d,
+        "tests/test_ext_pg_fast_db.py",
+        r#"import pytest
+from django.db import connection
+
+
+@pytest.mark.django_db
+def test_external_pg_fast_db_session_options_and_unlogged():
+    with connection.cursor() as cur:
+        cur.execute("SHOW synchronous_commit")
+        assert cur.fetchone() == ("off",)
+        cur.execute("SHOW jit")
+        assert cur.fetchone() == ("off",)
+        cur.execute("SHOW application_name")
+        assert cur.fetchone() == ("kyto_ext_app",)
+        cur.execute("SELECT relpersistence FROM pg_class WHERE relname = 'polls_question'")
+        assert cur.fetchone() == ("u",)
+"#,
+    );
+
+    let (out4, so4, se4) = run_kyto(
+        d,
+        &py,
+        &[
+            "--ds=myproj.settings_ext",
+            "--fast-db",
+            "tests/test_ext_pg_fast_db.py",
+        ],
+        &[],
+    );
+    assert_native(&out4, &so4, &se4, 0);
+    assert!(so4.contains("1 passed"), "STDOUT:\n{so4}\nSTDERR:\n{se4}");
+    assert!(so4.contains("fast-db:"), "STDOUT:\n{so4}");
+    assert!(!so4.contains("fast-pg:"), "STDOUT:\n{so4}");
+}

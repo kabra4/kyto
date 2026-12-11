@@ -149,13 +149,22 @@ pub struct Cli {
     #[arg(long = "fail-on-template-vars")]
     pub fail_on_template_vars: bool,
 
-    /// Django turbo DB mode: schema-hash template DB pool, zero-wait teardown, and dirty-table transactional flush
+    /// Django turbo DB mode: schema-hash template DB pool, zero-wait teardown, dirty-table flush,
+    /// PostgreSQL per-session fast options, and UNLOGGED tables
     #[arg(long = "fast-db", overrides_with = "no_fast_db")]
     pub fast_db: bool,
 
     /// Disable `--fast-db` even if enabled in project config or addopts
     #[arg(long = "no-fast-db", overrides_with = "fast_db")]
     pub no_fast_db: bool,
+
+    /// Spawn/reuse a managed ephemeral RAM/Unix-socket PostgreSQL sidecar tuned for tests
+    #[arg(long = "fast-pg", overrides_with = "no_fast_pg")]
+    pub fast_pg: bool,
+
+    /// Disable `--fast-pg` even if enabled in project config or addopts
+    #[arg(long = "no-fast-pg", overrides_with = "fast_pg")]
+    pub no_fast_pg: bool,
 
     /// Run doctests in all .py modules
     #[arg(long = "doctest-modules")]
@@ -688,6 +697,7 @@ impl Cli {
         disabled: bool,
         explicitly_enabled: bool,
         config_fast_db: bool,
+        config_fast_pg: bool,
     ) -> DjangoOptions {
         DjangoOptions {
             disabled,
@@ -700,6 +710,10 @@ impl Cli {
             liveserver: self.liveserver.clone(),
             fail_on_template_vars: self.fail_on_template_vars,
             fast_db: (self.fast_db || config_fast_db) && !self.no_fast_db,
+            fast_pg: (self.fast_pg || config_fast_pg) && !self.no_fast_pg,
+            fast_pg_socket_dir: None,
+            fast_pg_port: None,
+            fast_pg_user: None,
             schema_hash: None,
         }
     }

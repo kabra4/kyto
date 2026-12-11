@@ -276,6 +276,9 @@ impl KytoConfig {
         if let Some(b) = toml_bool(tbl.get("fast_db")) {
             self.fast_db = b;
         }
+        if let Some(b) = toml_bool(tbl.get("fast_pg")) {
+            self.fast_pg = b;
+        }
         if let Some(v) = tbl.get("env") {
             if let Some(arr) = v.as_array() {
                 for item in arr {
