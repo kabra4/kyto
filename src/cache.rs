@@ -175,8 +175,10 @@ impl TimingsCache {
                 complete_files.contains(rel_path) && !collect_error_files.contains(rel_path);
             if is_complete {
                 let prev_file = self.files.get(rel_path).copied();
-                self.files
-                    .insert(rel_path.to_string(), round_ms(ema_ms(prev_file, file_obs_ms)));
+                self.files.insert(
+                    rel_path.to_string(),
+                    round_ms(ema_ms(prev_file, file_obs_ms)),
+                );
 
                 // Prune renamed/deleted tests within this completely executed file.
                 let prefix = format!("{rel_path}::");

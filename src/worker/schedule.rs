@@ -86,7 +86,10 @@ pub fn cap_auto_workers(
     } else {
         0
     };
-    let mut cap = count_cap.max(duration_cap).min(estimated_items.max(1)).max(1);
+    let mut cap = count_cap
+        .max(duration_cap)
+        .min(estimated_items.max(1))
+        .max(1);
     if plan.dist_mode == DistMode::LoadFile {
         cap = cap.min(modules.len().max(1));
     } else if plan.dist_mode == DistMode::LoadScope && !any_dynamic {
@@ -700,8 +703,7 @@ impl WorkStealQueues {
             ItemEstimates::build(&items, timings)
         };
         let has_valid_affinity = !shuffle_active
-            && pre_collected_owner
-                .is_some_and(|owners| owners.values().any(|&owner| owner < w));
+            && pre_collected_owner.is_some_and(|owners| owners.values().any(|&owner| owner < w));
 
         if estimates.is_none() && !has_valid_affinity {
             if let Some(seed) = randomly_seed
@@ -760,7 +762,12 @@ impl WorkStealQueues {
         };
 
         let ff_rank: HashMap<&str, usize> = failed_first
-            .map(|ff| ff.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect())
+            .map(|ff| {
+                ff.iter()
+                    .enumerate()
+                    .map(|(i, s)| (s.as_str(), i))
+                    .collect()
+            })
             .unwrap_or_default();
 
         let mut failed_items: Vec<(usize, WeightedItem)> = Vec::new();
@@ -933,19 +940,12 @@ impl WorkStealQueues {
     #[cfg(test)]
     pub fn pop_or_steal(&mut self, worker_idx: usize) -> Option<ScheduledItemInfo> {
         self.ensure_local_or_steal(worker_idx)?;
-        self.deques
-            .get_mut(worker_idx)?
-            .pop_front()
-            .map(|w| w.item)
+        self.deques.get_mut(worker_idx)?.pop_front().map(|w| w.item)
     }
 
     /// Pop a contiguous same-module batch from `worker_idx`'s deque (shrinking near the tail
     /// so peers can still steal freely), or steal half of the busiest peer's deque first.
-    pub fn pop_batch_or_steal(
-        &mut self,
-        worker_idx: usize,
-        max_batch: usize,
-    ) -> Option<WorkUnit> {
+    pub fn pop_batch_or_steal(&mut self, worker_idx: usize, max_batch: usize) -> Option<WorkUnit> {
         self.ensure_local_or_steal(worker_idx)?;
         let local = self.deques.get_mut(worker_idx)?;
         let avail = local.len();
@@ -994,11 +994,7 @@ impl WorkStealQueues {
     }
 
     fn ensure_local_or_steal(&mut self, worker_idx: usize) -> Option<()> {
-        if self
-            .deques
-            .get(worker_idx)
-            .is_some_and(|dq| !dq.is_empty())
-        {
+        if self.deques.get(worker_idx).is_some_and(|dq| !dq.is_empty()) {
             return Some(());
         }
 
@@ -1326,21 +1322,24 @@ mod tests {
             .into_iter()
             .map(|f| make_selected_module(f, 1, None, false))
             .collect();
-        let capped_slow = cap_auto_workers(auto_plan(DistMode::Load, 16), &small_slow, 1, &slow_timings);
+        let capped_slow =
+            cap_auto_workers(auto_plan(DistMode::Load, 16), &small_slow, 1, &slow_timings);
         assert_eq!(capped_slow.workers, 4);
 
         // Small suite (20 tests across 4 files) -> ceil(20/8) = 3 workers
         let small: Vec<_> = (0..4)
             .map(|i| make_selected_module(&format!("test_{i}.py"), 5, None, false))
             .collect();
-        let capped_small = cap_auto_workers(auto_plan(DistMode::Load, 16), &small, 1, &empty_timings);
+        let capped_small =
+            cap_auto_workers(auto_plan(DistMode::Load, 16), &small, 1, &empty_timings);
         assert_eq!(capped_small.workers, 3);
 
         // Large suite (160 tests) -> keeps full CPU count
         let large: Vec<_> = (0..16)
             .map(|i| make_selected_module(&format!("test_{i}.py"), 10, None, false))
             .collect();
-        let capped_large = cap_auto_workers(auto_plan(DistMode::Load, 10), &large, 1, &empty_timings);
+        let capped_large =
+            cap_auto_workers(auto_plan(DistMode::Load, 10), &large, 1, &empty_timings);
         assert_eq!(capped_large.workers, 10);
 
         // Sharding divides estimated work before capping
@@ -1352,17 +1351,33 @@ mod tests {
             make_selected_module("test_a.py", 50, None, false),
             make_selected_module("test_b.py", 50, None, false),
         ];
-        let capped_lf = cap_auto_workers(auto_plan(DistMode::LoadFile, 10), &two_big_files, 1, &empty_timings);
+        let capped_lf = cap_auto_workers(
+            auto_plan(DistMode::LoadFile, 10),
+            &two_big_files,
+            1,
+            &empty_timings,
+        );
         assert_eq!(capped_lf.workers, 2);
 
         // LoadScope caps to distinct scopes on static suites
-        let one_scope = vec![make_selected_module("test_a.py", 40, Some("TestOnly"), false)];
-        let capped_ls = cap_auto_workers(auto_plan(DistMode::LoadScope, 10), &one_scope, 1, &empty_timings);
+        let one_scope = vec![make_selected_module(
+            "test_a.py",
+            40,
+            Some("TestOnly"),
+            false,
+        )];
+        let capped_ls = cap_auto_workers(
+            auto_plan(DistMode::LoadScope, 10),
+            &one_scope,
+            1,
+            &empty_timings,
+        );
         assert_eq!(capped_ls.workers, 1);
 
         // Dynamic modules are estimated conservatively
         let dynamic = vec![make_selected_module("test_dyn.py", 4, None, true)];
-        let capped_dyn = cap_auto_workers(auto_plan(DistMode::Load, 10), &dynamic, 1, &empty_timings);
+        let capped_dyn =
+            cap_auto_workers(auto_plan(DistMode::Load, 10), &dynamic, 1, &empty_timings);
         assert_eq!(capped_dyn.workers, 4);
 
         // Explicit `-n 8` (is_auto = false) is never capped
@@ -1370,7 +1385,10 @@ mod tests {
             is_auto: false,
             ..auto_plan(DistMode::Load, 8)
         };
-        assert_eq!(cap_auto_workers(explicit, &tiny, 1, &empty_timings).workers, 8);
+        assert_eq!(
+            cap_auto_workers(explicit, &tiny, 1, &empty_timings).workers,
+            8
+        );
 
         // `--dist=each` is never capped even under `-n auto`
         let each = cap_auto_workers(auto_plan(DistMode::Each, 6), &tiny, 1, &empty_timings);
@@ -1413,7 +1431,10 @@ mod tests {
             Some(&timings),
         );
         let labels: Vec<&str> = units.iter().map(|u| u.label.as_str()).collect();
-        assert_eq!(labels, vec!["c_slow.py", "b_med.py", "d_new.py", "a_fast.py"]);
+        assert_eq!(
+            labels,
+            vec!["c_slow.py", "b_med.py", "d_new.py", "a_fast.py"]
+        );
 
         // `--ff` prioritizes failed unit first while preserving LPT order for remaining units.
         let ff = vec!["a_fast.py::test_1".to_string()];
@@ -1427,7 +1448,10 @@ mod tests {
             Some(&timings),
         );
         let ff_labels: Vec<&str> = ff_units.iter().map(|u| u.label.as_str()).collect();
-        assert_eq!(ff_labels, vec!["a_fast.py", "c_slow.py", "b_med.py", "d_new.py"]);
+        assert_eq!(
+            ff_labels,
+            vec!["a_fast.py", "c_slow.py", "b_med.py", "d_new.py"]
+        );
 
         // `--randomly` disables LPT and stays deterministic for a fixed seed.
         let r1 = build_work_units(
@@ -1458,15 +1482,7 @@ mod tests {
                 items.push(it);
             }
         }
-        let units = build_work_units(
-            DistMode::Load,
-            &items,
-            4,
-            None,
-            None,
-            false,
-            Some(&timings),
-        );
+        let units = build_work_units(DistMode::Load, &items, 4, None, None, false, Some(&timings));
         // test_09.py splits into 5 single-test units (400ms each) scheduled first;
         // the 9 fast files stay whole (1 unit each, 5ms).
         assert_eq!(units.len(), 5 + 9);
@@ -1525,7 +1541,10 @@ mod tests {
         let w2 = q.worker_nodeids(2);
 
         // Pre-collected dynamic modules stay on their pre-collecting workers.
-        assert!(w0.iter().all(|n| n.starts_with("dyn_0.py::") || n.starts_with("static_")));
+        assert!(
+            w0.iter()
+                .all(|n| n.starts_with("dyn_0.py::") || n.starts_with("static_"))
+        );
         assert!(w0.iter().any(|n| n.starts_with("dyn_0.py::")));
         assert!(w1.iter().any(|n| n.starts_with("dyn_1.py::")));
         // Worker 2 (which pre-collected nothing) receives static work immediately!

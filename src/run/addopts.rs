@@ -122,6 +122,7 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
     let cli_had_fallback = cli.fallback.is_some() || cli.no_fallback;
     let cli_had_migrations_flag = cli.nomigrations || cli.migrations;
     let cli_had_fast_db_flag = cli.fast_db || cli.no_fast_db;
+    let cli_had_fast_pg_flag = cli.fast_pg || cli.no_fast_pg;
 
     let mut custom_tokens = Vec::new();
     let mut i = 0;
@@ -325,6 +326,18 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
                     cli.no_fast_db = true;
                 }
             }
+            "--fast-pg" => {
+                if !cli_had_fast_pg_flag {
+                    cli.fast_pg = true;
+                    cli.no_fast_pg = false;
+                }
+            }
+            "--no-fast-pg" => {
+                if !cli_had_fast_pg_flag {
+                    cli.fast_pg = false;
+                    cli.no_fast_pg = true;
+                }
+            }
             "--ds" | "--dc" | "--liveserver" if i + 1 < addopts.len() => {
                 set_django_value(cli, tok, &addopts[i + 1]);
                 i += 1;
@@ -388,6 +401,34 @@ pub(super) fn apply_addopts(cli: &mut Cli, addopts: &[String]) -> Vec<String> {
             "--no-rewrite" => cli.no_rewrite = true,
             "--cov-branch" => cli.cov_branch = true,
             "--no-cov" => cli.no_cov = true,
+            "--testmon" => cli.testmon = true,
+            "--testmon-noselect" => cli.testmon_noselect = true,
+            "--testmon-nocollect" => cli.testmon_nocollect = true,
+            "--testmon-forceselect" => cli.testmon_forceselect = true,
+            "--no-testmon" => cli.no_testmon = true,
+            "--testmon-singleprocess" => cli.testmon_singleprocess = true,
+            "--testmon-env" if i + 1 < addopts.len() => {
+                if cli.testmon_env.is_none() {
+                    cli.testmon_env = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--testmon-env=") => {
+                if cli.testmon_env.is_none() {
+                    cli.testmon_env = Some(tok["--testmon-env=".len()..].to_string());
+                }
+            }
+            "--cov-context" if i + 1 < addopts.len() => {
+                if cli.cov_context.is_none() {
+                    cli.cov_context = Some(addopts[i + 1].clone());
+                }
+                i += 1;
+            }
+            _ if tok.starts_with("--cov-context=") => {
+                if cli.cov_context.is_none() {
+                    cli.cov_context = Some(tok["--cov-context=".len()..].to_string());
+                }
+            }
             "--randomly" => cli.randomly = true,
             "--randomly-dont-reorganize" => cli.randomly_dont_reorganize = true,
             "--randomly-dont-reset-seed" => cli.randomly_dont_reset_seed = true,
@@ -1161,45 +1202,91 @@ mod tests {
             ]),
         );
         assert!(custom.is_empty(), "{custom:?}");
-        let opts = cli.django_options(false, false, false);
+        let opts = cli.django_options(false, false, false, false);
         assert_eq!(opts.ds.as_deref(), Some("proj.settings"));
         assert_eq!(opts.dc.as_deref(), Some("Dev"));
         assert!(opts.reuse_db && opts.create_db && opts.nomigrations && opts.fail_on_template_vars);
         assert_eq!(opts.liveserver.as_deref(), Some("localhost:8081"));
 
         // CLI values win over addopts; `--migrations` on the CLI beats `--nomigrations` in addopts.
-        let mut cli_ovr = parse_cli(&["--ds", "cli.settings", "--migrations", "--no-fast-db"]);
+        let mut cli_ovr = parse_cli(&[
+            "--ds",
+            "cli.settings",
+            "--migrations",
+            "--no-fast-db",
+            "--no-fast-pg",
+        ]);
         let custom_ovr = apply_addopts(
             &mut cli_ovr,
-            &to_strings(&["--ds=ini.settings", "--no-migrations", "--fast-db"]),
+            &to_strings(&[
+                "--ds=ini.settings",
+                "--no-migrations",
+                "--fast-db",
+                "--fast-pg",
+            ]),
         );
         assert!(custom_ovr.is_empty());
-        let opts = cli_ovr.django_options(false, false, true);
+        let opts = cli_ovr.django_options(false, false, true, true);
         assert_eq!(opts.ds.as_deref(), Some("cli.settings"));
         assert!(!opts.nomigrations);
         assert!(!opts.fast_db);
+        assert!(!opts.fast_pg);
 
         // On the CLI the last of `--nomigrations` / `--migrations` wins, like pytest.
         assert!(
             parse_cli(&["--migrations", "--nomigrations"])
-                .django_options(false, false, false)
+                .django_options(false, false, false, false)
                 .nomigrations
         );
         assert!(
             !parse_cli(&["--nomigrations", "--migrations"])
-                .django_options(false, false, false)
+                .django_options(false, false, false, false)
                 .nomigrations
         );
         assert!(
             parse_cli(&["--no-fast-db", "--fast-db"])
-                .django_options(false, false, false)
+                .django_options(false, false, false, false)
                 .fast_db
         );
         assert!(
             !parse_cli(&["--fast-db", "--no-fast-db"])
-                .django_options(false, false, true)
+                .django_options(false, false, true, false)
                 .fast_db
         );
+        assert!(
+            parse_cli(&["--no-fast-pg", "--fast-pg"])
+                .django_options(false, false, false, false)
+                .fast_pg
+        );
+        assert!(
+            !parse_cli(&["--fast-pg", "--no-fast-pg"])
+                .django_options(false, false, false, true)
+                .fast_pg
+        );
+    }
+
+    #[test]
+    fn applies_testmon_and_cov_context_flags_from_addopts() {
+        let mut cli = parse_cli(&["--testmon-env", "cli"]);
+        let custom = apply_addopts(
+            &mut cli,
+            &to_strings(&[
+                "--testmon",
+                "--testmon-forceselect",
+                "--testmon-env=ini",
+                "--cov-context",
+                "test",
+                "--cov",
+            ]),
+        );
+        assert!(custom.is_empty(), "{custom:?}");
+        assert!(cli.testmon && cli.testmon_forceselect && cli.testmon_requested());
+        assert_eq!(cli.testmon_env.as_deref(), Some("cli"));
+        assert!(cli.cov_contexts());
+
+        let mut off = parse_cli(&["--no-testmon"]);
+        apply_addopts(&mut off, &to_strings(&["--testmon", "--testmon-nocollect"]));
+        assert!(off.testmon_nocollect && !off.testmon_requested());
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod runner;
 mod shard;
 mod socket;
 mod split;
+mod testmon;
 mod vcr;
 mod verify;
 mod warnings;

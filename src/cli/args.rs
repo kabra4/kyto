@@ -149,13 +149,22 @@ pub struct Cli {
     #[arg(long = "fail-on-template-vars")]
     pub fail_on_template_vars: bool,
 
-    /// Django turbo DB mode: schema-hash template DB pool, zero-wait teardown, and dirty-table transactional flush
+    /// Django turbo DB mode: schema-hash template DB pool, zero-wait teardown, dirty-table flush,
+    /// PostgreSQL per-session fast options, and UNLOGGED tables
     #[arg(long = "fast-db", overrides_with = "no_fast_db")]
     pub fast_db: bool,
 
     /// Disable `--fast-db` even if enabled in project config or addopts
     #[arg(long = "no-fast-db", overrides_with = "fast_db")]
     pub no_fast_db: bool,
+
+    /// Spawn/reuse a managed ephemeral RAM/Unix-socket PostgreSQL sidecar tuned for tests
+    #[arg(long = "fast-pg", overrides_with = "no_fast_pg")]
+    pub fast_pg: bool,
+
+    /// Disable `--fast-pg` even if enabled in project config or addopts
+    #[arg(long = "no-fast-pg", overrides_with = "fast_pg")]
+    pub no_fast_pg: bool,
 
     /// Run doctests in all .py modules
     #[arg(long = "doctest-modules")]
@@ -351,6 +360,38 @@ pub struct Cli {
     /// Disable coverage even if enabled via addopts
     #[arg(long = "no-cov")]
     pub no_cov: bool,
+
+    /// Dynamic coverage contexts: "test" records which test phase ran each line (pytest-cov)
+    #[arg(long = "cov-context", value_name = "CONTEXT")]
+    pub cov_context: Option<String>,
+
+    /// Select tests affected by changes and record new dependency data (pytest-testmon)
+    #[arg(long = "testmon")]
+    pub testmon: bool,
+
+    /// testmon: record dependency data and run affected tests first, deselecting nothing
+    #[arg(long = "testmon-noselect")]
+    pub testmon_noselect: bool,
+
+    /// testmon: select affected tests without recording new data
+    #[arg(long = "testmon-nocollect")]
+    pub testmon_nocollect: bool,
+
+    /// testmon: select affected tests even with -k, -m, --lf or node ids
+    #[arg(long = "testmon-forceselect")]
+    pub testmon_forceselect: bool,
+
+    /// Turn testmon off, even when enabled from config
+    #[arg(long = "no-testmon")]
+    pub no_testmon: bool,
+
+    /// testmon: keep separate dependency data per environment name
+    #[arg(long = "testmon-env", value_name = "ENV")]
+    pub testmon_env: Option<String>,
+
+    /// testmon: don't track subprocesses (kyto never does; accepted for compatibility)
+    #[arg(long = "testmon-singleprocess")]
+    pub testmon_singleprocess: bool,
 
     /// Randomize test order and reseed RNGs per test (pytest-randomly compatibility)
     #[arg(long = "randomly")]
@@ -716,6 +757,7 @@ impl Cli {
         disabled: bool,
         explicitly_enabled: bool,
         config_fast_db: bool,
+        config_fast_pg: bool,
     ) -> DjangoOptions {
         DjangoOptions {
             disabled,
@@ -728,6 +770,10 @@ impl Cli {
             liveserver: self.liveserver.clone(),
             fail_on_template_vars: self.fail_on_template_vars,
             fast_db: (self.fast_db || config_fast_db) && !self.no_fast_db,
+            fast_pg: (self.fast_pg || config_fast_pg) && !self.no_fast_pg,
+            fast_pg_socket_dir: None,
+            fast_pg_port: None,
+            fast_pg_user: None,
             schema_hash: None,
         }
     }
@@ -892,6 +938,20 @@ impl Cli {
 
     pub fn coverage_enabled(&self) -> bool {
         !self.no_cov && !self.cov.is_empty()
+    }
+
+    /// `--cov-context=test` with coverage on.
+    pub fn cov_contexts(&self) -> bool {
+        self.coverage_enabled() && self.cov_context.as_deref() == Some("test")
+    }
+
+    /// pytest-testmon is asked for (and not turned off by `--no-testmon`).
+    pub fn testmon_requested(&self) -> bool {
+        !self.no_testmon
+            && (self.testmon
+                || self.testmon_noselect
+                || self.testmon_nocollect
+                || self.testmon_forceselect)
     }
 
     pub fn randomly_enabled(&self) -> bool {

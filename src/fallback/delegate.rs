@@ -42,7 +42,8 @@ pub fn build_pytest_args(raw_args: &[String]) -> Vec<String> {
                 continue;
             }
             "--no-cache" | "--static-collect" | "--randomly" | "--no-fallback"
-            | "--show-rewrite" | "--verify" | "--fast-db" | "--no-fast-db" => {
+            | "--show-rewrite" | "--verify" | "--fast-db" | "--no-fast-db" | "--fast-pg"
+            | "--no-fast-pg" => {
                 i += 1;
                 continue;
             }
@@ -252,6 +253,10 @@ mod tests {
             "--randomly",
             "--no-fallback",
             "--verify",
+            "--fast-db",
+            "--no-fast-db",
+            "--fast-pg",
+            "--no-fast-pg",
             "--fallback=always",
             "--fallback",
             "auto",

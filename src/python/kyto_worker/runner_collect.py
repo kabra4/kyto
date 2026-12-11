@@ -241,6 +241,9 @@ class _RunnerCollectMixin:
                     if keep and self.lastfailed_set is not None and node.nodeid not in self.lastfailed_set:
                         keep = False
                         dt_deselected += 1
+                    if keep and self.testmon_deselect is not None and node.nodeid in self.testmon_deselect:
+                        keep = False
+                        dt_deselected += 1
                     if keep:
                         dt_nodes.append(node)
                 if apply_hooks:
@@ -296,6 +299,9 @@ class _RunnerCollectMixin:
                         deselected += 1
                         continue
                 if self.lastfailed_set is not None and node.nodeid not in self.lastfailed_set:
+                    deselected += 1
+                    continue
+                if self.testmon_deselect is not None and node.nodeid in self.testmon_deselect:
                     deselected += 1
                     continue
                 nodes.append(node)
@@ -581,6 +587,9 @@ class _RunnerCollectMixin:
 
                     # Apply --lf exact nodeid filter
                     if self.lastfailed_set is not None and full_nodeid not in self.lastfailed_set:
+                        deselected += 1
+                        continue
+                    if self.testmon_deselect is not None and full_nodeid in self.testmon_deselect:
                         deselected += 1
                         continue
 

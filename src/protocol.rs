@@ -43,9 +43,22 @@ pub struct DjangoOptions {
     pub liveserver: Option<String>,
     #[serde(default)]
     pub fail_on_template_vars: bool,
-    /// `--fast-db` / `[tool.kyto] fast_db = true`: content-addressed schema-hash template DB pool.
+    /// `--fast-db` / `[tool.kyto] fast_db = true`: content-addressed schema-hash template DB pool,
+    /// dirty-table flush, external PG per-session tuning, and UNLOGGED tables.
     #[serde(default)]
     pub fast_db: bool,
+    /// `--fast-pg` / `[tool.kyto] fast_pg = true`: managed ephemeral RAM/Unix-socket Postgres sidecar.
+    #[serde(default)]
+    pub fast_pg: bool,
+    /// Unix socket directory of the managed `--fast-pg` sidecar (when running).
+    #[serde(default)]
+    pub fast_pg_socket_dir: Option<String>,
+    /// Port of the managed `--fast-pg` sidecar (when running).
+    #[serde(default)]
+    pub fast_pg_port: Option<u16>,
+    /// Superuser role of the managed `--fast-pg` sidecar (when running).
+    #[serde(default)]
+    pub fast_pg_user: Option<String>,
     /// Rust-computed `blake3` hash of Django migrations/models/settings/config (when `fast_db`).
     #[serde(default)]
     pub schema_hash: Option<String>,
@@ -213,6 +226,15 @@ pub enum HostCommand {
         cov_norecursedirs: Vec<String>,
         #[serde(default)]
         cov_shard_path: Option<String>,
+        /// `--cov-context=test`: record the lines of each test phase too.
+        #[serde(default)]
+        cov_contexts: bool,
+        /// `--testmon`: where this worker appends what each test ran.
+        #[serde(default)]
+        testmon_shard_path: Option<String>,
+        /// `--testmon`: node ids of unaffected tests to deselect.
+        #[serde(default)]
+        testmon_deselect: Vec<String>,
         #[serde(default)]
         worker_id: String,
         #[serde(default = "default_import_mode")]

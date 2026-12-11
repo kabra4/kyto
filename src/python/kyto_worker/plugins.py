@@ -38,6 +38,7 @@ _KYTO_BUILTIN_PLUGINS = frozenset({
     "pytest-freezer", "freezer",
     "pytest-freezegun", "freezegun",
     "pytest-socket", "socket",
+    "pytest-testmon", "testmon",
     "hypothesis", "hypothesispytest",
     "cacheprovider", "capture", "logging", "junitxml", "warnings",
     "pythonpath", "monkeypatch", "tmpdir", "fixtures", "mark",
@@ -57,7 +58,6 @@ _KYTO_DORMANT_PLUGINS = frozenset({
     "benchmark", "pytest-benchmark",
     "playwright", "pytest-playwright",
     "platformdirs",
-    "testmon", "pytest-testmon",
 })
 
 

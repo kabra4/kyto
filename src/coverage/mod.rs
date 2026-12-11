@@ -9,12 +9,13 @@ mod terminal;
 use anyhow::{Context, Result};
 use owo_colors::OwoColorize;
 use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{KytoConfig, absolutize};
 use crate::discover::make_rel_path;
-use collect::{collect_target_py_files, merge_coverage_shards};
+use collect::{collect_target_py_files, merge_context_shards, merge_coverage_shards};
 use report_files::{write_cobertura_xml, write_html_report, write_json_report, write_lcov_report};
 use terminal::print_terminal_coverage;
 
@@ -34,6 +35,8 @@ pub struct CoverageSession {
     pub reports: Vec<CovReportSpec>,
     pub fail_under: Option<f64>,
     pub branch: bool,
+    /// `--cov-context=test`: record which test phase ran each line.
+    pub contexts: bool,
     pub shard_dir: PathBuf,
 }
 
@@ -87,6 +90,7 @@ impl CoverageSession {
             reports,
             fail_under: cli.cov_fail_under.or(config.coverage.fail_under),
             branch: cli.cov_branch || config.coverage.branch,
+            contexts: cli.cov_contexts(),
             shard_dir,
         })
     }
@@ -107,6 +111,11 @@ impl CoverageSession {
         quiet: u8,
     ) -> Result<(CoverageSummary, bool)> {
         let (merged_hits, shards_merged) = merge_coverage_shards(&self.shard_dir)?;
+        let merged_contexts = if self.contexts {
+            merge_context_shards(&self.shard_dir)
+        } else {
+            Default::default()
+        };
         let _ = fs::remove_dir_all(&self.shard_dir);
 
         let target_files = collect_target_py_files(
@@ -123,15 +132,27 @@ impl CoverageSession {
                 let source = fs::read_to_string(&abs_path).ok()?;
                 let spans = extract_executable_statements(&source, &self.exclude_lines);
                 let hits = merged_hits.get(&abs_path);
+                let line_contexts = merged_contexts.get(&abs_path);
 
                 let mut executed_lines = Vec::new();
                 let mut missing_lines = Vec::new();
+                let mut contexts = BTreeMap::new();
                 for span in &spans {
                     let is_hit = hits
                         .map(|set| set.range(span.start_line..=span.end_line).next().is_some())
                         .unwrap_or(false);
                     if is_hit {
                         executed_lines.push(span.start_line);
+                        if let Some(by_line) = line_contexts {
+                            let names: BTreeSet<&String> = by_line
+                                .range(span.start_line..=span.end_line)
+                                .flat_map(|(_, names)| names)
+                                .collect();
+                            if !names.is_empty() {
+                                contexts
+                                    .insert(span.start_line, names.into_iter().cloned().collect());
+                            }
+                        }
                     } else {
                         missing_lines.push(span.start_line);
                     }
@@ -144,6 +165,7 @@ impl CoverageSession {
                     total_stmts: spans.len(),
                     executed_lines,
                     missing_lines,
+                    contexts,
                 })
             })
             .collect();
@@ -164,6 +186,7 @@ impl CoverageSession {
             total_missed,
             total_percent,
             shards_merged,
+            show_contexts: self.contexts,
         };
 
         for spec in &self.reports {

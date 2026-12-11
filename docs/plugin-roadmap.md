@@ -2,7 +2,7 @@
 
 Audit of test plugins (`pytest` built-in and third-party `pytest11` entry points) used by 10 of the largest Python repositories that `kyto` does not natively support yet.
 
-> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, `pytest-freezegun`, `pytest-socket`, and `hypothesis`.
+> **Currently supported natively** (see `src/fallback/plugins.rs`): `pytest-xdist`, `pytest-cov`, `pytest-mock`, `pytest-timeout`, `pytest-rerunfailures`, `pytest-randomly`, `pytest-random-order`, `pytest-env`, `pytest-dotenv`, `pytest-subtests`, `pytest-asyncio`, `anyio`, `pytest-django`, `pytest-sugar`, `pytest-rich`, `pytest-github-actions-annotate-failures`, `pytest-shard`, `pytest-fail-slow`, `pytest-recording`, `pytest-vcr`, `pytest-responses`, `requests-mock`, `respx`, `time-machine`, `pytest-freezer`, `pytest-freezegun`, `pytest-socket`, `pytest-testmon`, and `hypothesis`.
 
 ---
 

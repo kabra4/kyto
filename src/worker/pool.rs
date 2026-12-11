@@ -403,10 +403,8 @@ where
                 .unwrap()
                 .extend(ctrl.init_warnings.drain(..));
         }
-        *runtime_info.lock().unwrap() = Some((
-            ctrl.python_version.clone(),
-            ctrl.pytest_version.clone(),
-        ));
+        *runtime_info.lock().unwrap() =
+            Some((ctrl.python_version.clone(), ctrl.pytest_version.clone()));
         ready_emitted.store(true, Ordering::SeqCst);
         on_ready(&ctrl.report_header, num_workers);
         let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
@@ -645,8 +643,9 @@ where
                                         if !rec.is_subtest {
                                             completed_nodeids.push(rec.nodeid.clone());
                                             if rec.outcome.is_failure() {
-                                                let new_f =
-                                                    failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                                let new_f = failures_count
+                                                    .fetch_add(1, Ordering::SeqCst)
+                                                    + 1;
                                                 if let Some(mf) = cfg.maxfail {
                                                     if new_f >= mf {
                                                         stop_flag.store(true, Ordering::SeqCst);
@@ -889,10 +888,8 @@ where
                 .unwrap()
                 .extend(ctrl.init_warnings.drain(..));
         }
-        *runtime_info.lock().unwrap() = Some((
-            ctrl.python_version.clone(),
-            ctrl.pytest_version.clone(),
-        ));
+        *runtime_info.lock().unwrap() =
+            Some((ctrl.python_version.clone(), ctrl.pytest_version.clone()));
         ready_emitted.store(true, Ordering::SeqCst);
         on_ready(&ctrl.report_header, num_workers);
         let errs = std::mem::take(&mut *pending_parse_errors.lock().unwrap());
@@ -1409,59 +1406,64 @@ where
         let jobs_ref = &jobs;
         let interrupted_ref = &interrupted;
 
-        let results: Vec<Result<(PreSpawnedWorker, Vec<WarningRecord>, ScheduleCollectionOutput)>> =
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(pre_count);
-                for widx in 0..pre_count {
-                    let worker_id = format!("gw{widx}");
-                    let sent_all_clone = sent_all.clone();
-                    handles.push(scope.spawn(move || {
-                        let mut worker = WorkerProcess::spawn_xdist_worker(
-                            cfg,
-                            worker_script,
-                            initial_conftests,
-                            &worker_id,
-                            false,
-                            emit_logreports,
-                            interrupted_ref,
-                        )?;
-                        let mut collect_warnings = Vec::new();
-                        let noop_log = |_: &str, _: &str, _: &str| {};
-                        let live_log_cb: &dyn Fn(&str, &str, &str) = if widx == 0 {
-                            on_live_log_ref
-                        } else {
-                            &noop_log
-                        };
-                        let col = worker.collect_for_schedule(
-                            jobs_ref.clone(),
-                            true,
-                            interrupted_ref,
-                            &mut |w| {
-                                if widx == 0 {
-                                    collect_warnings.push(w);
-                                }
-                            },
-                            live_log_cb,
-                        )?;
-                        Ok((
-                            PreSpawnedWorker {
-                                process: worker,
-                                sent_modules: sent_all_clone,
-                                session_loaded: true,
-                            },
-                            collect_warnings,
-                            col,
-                        ))
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("pre-collect worker panicked")))
-                    })
-                    .collect()
-            });
+        let results: Vec<
+            Result<(
+                PreSpawnedWorker,
+                Vec<WarningRecord>,
+                ScheduleCollectionOutput,
+            )>,
+        > = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(pre_count);
+            for widx in 0..pre_count {
+                let worker_id = format!("gw{widx}");
+                let sent_all_clone = sent_all.clone();
+                handles.push(scope.spawn(move || {
+                    let mut worker = WorkerProcess::spawn_xdist_worker(
+                        cfg,
+                        worker_script,
+                        initial_conftests,
+                        &worker_id,
+                        false,
+                        emit_logreports,
+                        interrupted_ref,
+                    )?;
+                    let mut collect_warnings = Vec::new();
+                    let noop_log = |_: &str, _: &str, _: &str| {};
+                    let live_log_cb: &dyn Fn(&str, &str, &str) = if widx == 0 {
+                        on_live_log_ref
+                    } else {
+                        &noop_log
+                    };
+                    let col = worker.collect_for_schedule(
+                        jobs_ref.clone(),
+                        true,
+                        interrupted_ref,
+                        &mut |w| {
+                            if widx == 0 {
+                                collect_warnings.push(w);
+                            }
+                        },
+                        live_log_cb,
+                    )?;
+                    Ok((
+                        PreSpawnedWorker {
+                            process: worker,
+                            sent_modules: sent_all_clone,
+                            session_loaded: true,
+                        },
+                        collect_warnings,
+                        col,
+                    ))
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("pre-collect worker panicked")))
+                })
+                .collect()
+        });
 
         let mut first_err: Option<anyhow::Error> = None;
         let mut canonical_items = Vec::new();
@@ -1719,9 +1721,7 @@ where
                 .iter()
                 .filter(|r| !r.is_subtest && r.outcome.is_failure())
                 .count();
-            let summary_input = ctrl
-                .has_terminal_summary
-                .then(|| summary_results(&results));
+            let summary_input = ctrl.has_terminal_summary.then(|| summary_results(&results));
             let mut proc = ctrl.into_process();
             let out = proc.shutdown_with_summary_and_counts(
                 exitstatus,
@@ -1811,10 +1811,8 @@ where
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
 
     if let Some(ctrl) = controller.as_ref() {
-        *runtime_info.lock().unwrap() = Some((
-            ctrl.python_version.clone(),
-            ctrl.pytest_version.clone(),
-        ));
+        *runtime_info.lock().unwrap() =
+            Some((ctrl.python_version.clone(), ctrl.pytest_version.clone()));
         ready_emitted.store(true, Ordering::SeqCst);
         on_ready(&ctrl.report_header, num_workers);
 
@@ -1894,9 +1892,12 @@ where
             std::thread::scope(|scope| {
                 for mut pre in extra {
                     scope.spawn(move || {
-                        let _ = pre
-                            .process
-                            .shutdown_with_summary(0, None, interrupted_ref, on_live_log_ref);
+                        let _ = pre.process.shutdown_with_summary(
+                            0,
+                            None,
+                            interrupted_ref,
+                            on_live_log_ref,
+                        );
                     });
                 }
             });
@@ -2191,8 +2192,9 @@ where
                                         if !rec.is_subtest {
                                             completed_nodeids.push(rec.nodeid.clone());
                                             if rec.outcome.is_failure() {
-                                                let new_f =
-                                                    failures_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                                let new_f = failures_count
+                                                    .fetch_add(1, Ordering::SeqCst)
+                                                    + 1;
                                                 if let Some(mf) = cfg.maxfail {
                                                     if new_f >= mf {
                                                         stop_flag.store(true, Ordering::SeqCst);

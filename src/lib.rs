@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod reporter;
 pub mod rewrite;
 pub mod split;
+pub mod testmon;
 pub mod verify;
 pub mod worker;
 

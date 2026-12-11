@@ -431,6 +431,8 @@ class DjangoPlugin:
         self.runner = runner
         self.opts = dict(opts or {})
         self.fast_db = bool(self.opts.get("fast_db"))
+        self.fast_pg = bool(self.opts.get("fast_pg"))
+        self.fast_pg_socket_dir = str(self.opts.get("fast_pg_socket_dir") or "")
         self.blocker = DjangoDbBlocker(_ispytest=True)
         self.blocker._on_external_unblock = self._drain_idle_tx_pool
         self.report_header: List[str] = []
@@ -579,6 +581,10 @@ class DjangoPlugin:
 
             with _handle_import_error(scan_outcome):
                 dj_settings.DATABASES  # noqa: B018 - force-load the settings module
+            if self.fast_db or self.fast_pg_socket_dir:
+                from kyto_worker.django_fast_pg import apply_fast_pg_database_settings
+
+                apply_fast_pg_database_settings(self.opts, after_setup=False)
         self.setup_django()
 
     def setup_django(self) -> None:
@@ -589,11 +595,19 @@ class DjangoPlugin:
 
         if not django.conf.settings.configured:
             return
+        if self.fast_db or self.fast_pg_socket_dir:
+            from kyto_worker.django_fast_pg import apply_fast_pg_database_settings
+
+            apply_fast_pg_database_settings(self.opts, after_setup=False)
         import django.apps
 
         if not django.apps.apps.ready:
             django.setup()
         self._django_configured = True
+        if self.fast_db or self.fast_pg_socket_dir:
+            from kyto_worker.django_fast_pg import apply_fast_pg_database_settings
+
+            apply_fast_pg_database_settings(self.opts, after_setup=True)
         self._refresh_sites_cache()
         self._ensure_tx_pool_installed()
         if not getattr(self, "_blocked", False):
@@ -601,8 +615,10 @@ class DjangoPlugin:
             self._blocked = True
         if self.fast_db:
             from kyto_worker.django_dirty_flush import install_dirty_table_flush
+            from kyto_worker.django_fast_pg import install_unlogged_tables_patch
 
             install_dirty_table_flush(self)
+            install_unlogged_tables_patch()
 
     def pytest_unconfigure(self, config: Any) -> None:
         if getattr(self, "_blocked", False):
@@ -616,8 +632,10 @@ class DjangoPlugin:
             self._tx_pool_installed = False
         if self.fast_db:
             from kyto_worker.django_dirty_flush import uninstall_dirty_table_flush
+            from kyto_worker.django_fast_pg import uninstall_unlogged_tables_patch
 
             uninstall_dirty_table_flush()
+            uninstall_unlogged_tables_patch()
         self._django_configured = False
         self._sites_installed = None
         self._site_model = None
@@ -634,6 +652,8 @@ class DjangoPlugin:
         if self.fast_db and header:
             sh = self.opts.get("schema_hash")
             header.append(f"fast-db: {sh[:8]}" if sh else "fast-db: on")
+        if self.fast_pg_socket_dir and header:
+            header.append("fast-pg: unix")
         if header:
             return ["django: " + ", ".join(header)]
         return None
@@ -850,6 +870,10 @@ class DjangoPlugin:
             if django_db_keepdb and not django_db_createdb:
                 setup_kwargs["keepdb"] = True
             verbosity = int(getattr(request.config.option, "verbose", 0) or 0)
+            if plugin.fast_db or plugin.fast_pg_socket_dir:
+                from kyto_worker.django_fast_pg import apply_fast_pg_database_settings
+
+                apply_fast_pg_database_settings(plugin.opts, after_setup=True)
             aliases, serialized_aliases = _get_databases_for_setup(plugin.known_nodes(request.node))
             if plugin.fast_db:
                 from kyto_worker.django_dirty_flush import (
@@ -857,8 +881,10 @@ class DjangoPlugin:
                     invalidate_metadata_cache,
                 )
                 from kyto_worker.django_fast_db import prepare_fast_db_aliases, teardown_fast_dbs
+                from kyto_worker.django_fast_pg import install_unlogged_tables_patch
 
                 install_dirty_table_flush(plugin)
+                install_unlogged_tables_patch()
                 plugin._snapshot_base_db_names()
                 setup_kwargs["nomigrations"] = not django_db_use_migrations
                 has_custom_setup = (

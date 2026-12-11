@@ -835,16 +835,8 @@ def pytest_sessionfinish(session, exitstatus):
     )
     .unwrap();
 
-    fs::write(
-        d.join("test_a.py"),
-        "def test_pass_1():\n    assert True\n",
-    )
-    .unwrap();
-    fs::write(
-        d.join("test_b.py"),
-        "def test_pass_2():\n    assert True\n",
-    )
-    .unwrap();
+    fs::write(d.join("test_a.py"), "def test_pass_1():\n    assert True\n").unwrap();
+    fs::write(d.join("test_b.py"), "def test_pass_2():\n    assert True\n").unwrap();
 
     // 1. Passing run overridden to custom exit code 42 (both sequential and -n 2).
     for extra in [vec![], vec!["-n", "2"]] {
@@ -1099,7 +1091,10 @@ def test_teardown_err(bad_teardown):
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!stderr.contains("falling back"), "args={args:?}\nSTDERR:\n{stderr}");
+        assert!(
+            !stderr.contains("falling back"),
+            "args={args:?}\nSTDERR:\n{stderr}"
+        );
         assert_eq!(
             out.status.code(),
             Some(23),

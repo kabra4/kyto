@@ -303,6 +303,9 @@ impl KytoConfig {
             "fast_db" => {
                 self.fast_db = parse_ini_bool(v);
             }
+            "fast_pg" => {
+                self.fast_pg = parse_ini_bool(v);
+            }
             "env" => {
                 if is_override {
                     self.env.clear();
