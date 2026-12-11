@@ -1,0 +1,21 @@
+src/python/kyto_worker/django_tx_pool.py
+  s_409b8abe280f5b::t_89e7837bf5c605 226-230,241,274,1357-1363
+tests/integration/django.rs
+  s_409b8abe280f5b::t_3077a7cb4193b8 2325-2404,2661-2740
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d29c073768d29e70245383049fca9a28d0b74819",
+  "prompts": {},
+  "sessions": {
+    "s_409b8abe280f5b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069cf025-ce7e-4f65-a9d3-b9783f8e6224",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Akbar <akbar@datatruck.io>"
+    }
+  }
+}
